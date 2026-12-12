@@ -228,6 +228,65 @@ class ExecutorGapTests(ExecutorBase):
                       [(p, b) for p, b in self.api.calls])
 
 
+class ExecutorPickTests(ExecutorBase):
+    """R14570 (R14531-2): this machine's own model / effort, never the card's; a refused one is left out next time."""
+
+    def setUp(self):
+        super().setUp()
+        acc = os.path.join(self.tmp.name, 'accounts.json')
+        with open(acc, 'w', encoding='utf-8') as fh:
+            fh.write('{"current": null, "accounts": {}, "model": "m-own"}')
+        p = unittest.mock.patch.dict(os.environ, {'AB_ACCOUNTS': acc})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def refuse(self, inst, **flag):
+        self.rt.turns[inst]['running'] = False
+        self.rt.turns[inst]['tele'] = dict({'ended': True, 'ok': False, 'session': 's', 'cost_usd': 0.0,
+                                            'error': 'refused'}, **flag)
+
+    def starts(self):
+        return [c for c in self.rt.calls if c['op'] == 'start']
+
+    def test_starts_on_this_machines_defaults_not_the_cards_picks(self):
+        self.card(model='m-owner', effort='max')
+        self.tick()
+        (c,) = self.starts()
+        self.assertEqual((c['env'].get('AB_MODEL'), c['env'].get('AB_EFFORT')), ('m-own', 'medium'))
+        self.assertNotIn('Note from this machine', c['brief'])
+
+    def test_a_refused_model_starts_again_without_it_and_the_instance_is_told(self):
+        rid = self.card()
+        self.tick()
+        self.refuse('fake-1', model_unavailable=True)
+        acts = self.tick()
+        self.assertIn('model_blocked', [a['action'] for a in acts])
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'stopped')
+        for _ in range(2):
+            self.tick()
+        c = self.starts()[-1]
+        self.assertEqual(c['instance'], 'fake-2')
+        self.assertEqual(self.host.fold()[rid]['instance'], self.on_host('fake-2'))
+        from brickyard.accounts import CLI_DEFAULT_MODEL
+        self.assertEqual(c['env'].get('AB_MODEL'), CLI_DEFAULT_MODEL)   # not accounts.json's again
+        self.assertIn('default model m-own was refused', c['brief'])
+        self.assertIn('explain', c['brief'])
+        self.assertTrue(self.reg().instances['fake-2'].get('model_cli'))
+
+    def test_a_refused_effort_starts_again_without_effort(self):
+        self.card()
+        self.tick()
+        self.refuse('fake-1', effort_unavailable=True)
+        self.tick()
+        for _ in range(2):
+            self.tick()
+        c = self.starts()[-1]
+        self.assertEqual(c['instance'], 'fake-2')
+        self.assertNotIn('AB_EFFORT', c['env'])
+        self.assertEqual(c['env'].get('AB_MODEL'), 'm-own')
+        self.assertIn('default effort medium was refused', c['brief'])
+
+
 class PortTests(unittest.TestCase):
     def test_wire_names_fit_the_hosts_instance_rule(self):
         from brickyard.memberwork import INST_RE

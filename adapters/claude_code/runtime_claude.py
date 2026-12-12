@@ -788,7 +788,7 @@ class ClaudeRuntime(Runtime):
         # R12789: on another vendor's endpoint the stored default is a Claude model: leave it to api.env's
         # ANTHROPIC_MODEL instead
         mdl = self.model or env.get('AB_MODEL') or (None if self.api else accounts.model())
-        if mdl:
+        if mdl and mdl != accounts.CLI_DEFAULT_MODEL:   # R14570: the stored default was refused: the CLI's own
             a += ['--model', mdl]
         # R4221: the effort picked for the instance's item (AB_EFFORT, set by the daemon: default medium)
         eff = self.effort or env.get('AB_EFFORT')

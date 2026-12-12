@@ -2667,6 +2667,9 @@ class ClaudeAdapterTests(unittest.TestCase):
         rt = self.rc.ClaudeRuntime(exe='C:/bin/claude.exe', dry_run=True, model='m-fixed')
         a = rt.build_args('x', self.tmp.name, dict(self.env, AB_MODEL='m-big'), False)
         self.assertEqual(a[a.index('--model') + 1], 'm-fixed')
+        from brickyard.accounts import CLI_DEFAULT_MODEL   # R14570: the stored default was refused: no --model
+        self.assertNotIn('--model', self.rt.build_args('x', self.tmp.name, dict(self.env, AB_MODEL=CLI_DEFAULT_MODEL),
+                                                       True))
 
     def test_item_effort_flag_and_refusal(self):   # R4221: AB_EFFORT -> --effort; a refusal is marked
         a = self.rt.build_args('x', self.tmp.name, dict(self.env, AB_EFFORT='high'), True)

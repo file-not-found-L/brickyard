@@ -94,3 +94,36 @@ class ExecutorSteps:
                     break
         if self.executor and not self.dry:
             self.heartbeats()   # a new instance's lease from its first minute (no-op when nothing new)
+
+    def own_picks(self, acct, wl, inst):
+        """R14570 (R14531-2): the model and effort an executor's new instance runs at -- this machine's own
+        defaults, never the card's (by the user's rule model and effort are each person's setting; the host sends
+        none with a member card, memberwork._row): accounts.json `model` (none = the CLI's own; none either when
+        the runtime has its own model or another vendor's endpoint) and the adapter's `default_effort`. One the
+        account refused lately (model_refused / effort_refused, as on the owner's machine) is left out: the model
+        then as AB_MODEL accounts.CLI_DEFAULT_MODEL (the adapter would otherwise fall back to accounts.json's
+        again), the effort as no --effort. -> (model or None, cli_default, effort or None, note for the brief)."""
+        from .. import accounts
+        mdl = None if getattr(self.rt, 'model', None) or getattr(self.rt, 'api', None) else accounts.model()
+        notes, cli = [], False
+        if mdl and self.model_blocked(acct, mdl):
+            self.log('model_skipped', workload=wl, instance=inst, model=mdl, account=acct,
+                     reason=f'account {acct or "default"} may not use this machine\'s default model {mdl}: '
+                            f'starts on the CLI\'s own default')
+            notes.append(f'this machine\'s default model {mdl} was refused for its account lately, so you run on '
+                         f'the CLI\'s own default model')
+            mdl, cli = None, True
+        eff = self.start_effort(None, None, acct, mdl, wl, inst)
+        if eff is None:
+            from ..adapters import default_effort
+            rt = self.pol.get('runtime')
+            dflt = default_effort(rt.get('adapter') if isinstance(rt, dict) else None, mdl)
+            if dflt:     # start_effort left the default out: it was refused there lately
+                self.log('effort_skipped', workload=wl, instance=inst, effort=dflt, model=mdl, account=acct,
+                         reason=f'effort {dflt} was refused on model {mdl or "(default)"} lately: starts without '
+                                f'--effort (the CLI\'s own)')
+                notes.append(f'this machine\'s default effort {dflt} was refused lately, so you run without '
+                             f'--effort (the CLI\'s own)')
+        note = (f'Note from this machine\'s executor: {"; ".join(notes)}. Say so in one sentence in explain when '
+                f'you hand in.') if notes else ''
+        return mdl, cli, eff, note

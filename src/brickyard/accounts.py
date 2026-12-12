@@ -60,6 +60,11 @@ def model():
     return load().get('model')
 
 
+# R14570: AB_MODEL meaning "no --model at all" (the CLI's own default), not this file's `model`: a member's
+# executor sets it when that `model` was refused for the account, so the adapter does not fall back to it again
+CLI_DEFAULT_MODEL = 'cli-default'
+
+
 def set_model(name, allowed=()):
     """Choose the worker model (None / '' = the CLI's default); `allowed` = the adapter manifest's list.
     Applies to the next worker that starts."""

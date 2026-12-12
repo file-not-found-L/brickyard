@@ -8,6 +8,7 @@ from ..control.common import iso
 from ..control.reconcile import decide
 from ..handoff import PRED_ENV, handoffs, successor_pending
 from .. import knowledge as kn
+from ..accounts import CLI_DEFAULT_MODEL
 from . import briefs, worktrees
 from .policy import CLASS_OF_KIND
 from .registry import plan_limit_current, runtime_dir
@@ -38,6 +39,8 @@ class StartSteps:
         mdl = (self.reg.instances.get(inst) or {}).get('model')
         if mdl:     # R883: the model of the item it was started for; the adapter reads it on every turn
             env['AB_MODEL'] = mdl
+        elif (self.reg.instances.get(inst) or {}).get('model_cli'):   # R14570: no --model (own_picks)
+            env['AB_MODEL'] = CLI_DEFAULT_MODEL
         eff = (self.reg.instances.get(inst) or {}).get('effort')
         if eff:     # R4221: likewise its effort (the item's, else the adapter's default)
             env['AB_EFFORT'] = eff
@@ -212,6 +215,8 @@ class StartSteps:
         (the runtime's own, else the settings drawer's, as the adapter's build_args); None = the CLI's own."""
         if rec.get('model_seen') or rec.get('model'):
             return rec.get('model_seen') or rec.get('model')
+        if rec.get('model_cli'):     # R14570: started without --model (its default was refused)
+            return None
         if getattr(self.rt, 'model', None):
             return self.rt.model
         if getattr(self.rt, 'api', None):
@@ -710,8 +715,6 @@ class StartSteps:
             first = this
         st['step'] = '定模型、账号和档位'
         lim = self.limits()
-        # R883: the item's model (a rotation successor keeps its predecessor's)
-        mdl = self.item_model(pre['id']) if pre else (pred or {}).get('model')
         acct = self.start_account(pre['id'] if pre else None, pred)   # R1336: earlier work keeps its account
         if self.pins_accounts():
             env['AB_ACCOUNT'] = acct or DEFAULT_ACCOUNT
@@ -720,13 +723,22 @@ class StartSteps:
                      reason=f'runs under account {acct or DEFAULT_ACCOUNT} (where '
                             f'{pre["id"] if pre else predecessor} was worked on before), not the selected '
                             f'{self.account() or DEFAULT_ACCOUNT}')
-        if mdl and self.model_blocked(acct, mdl):   # R1336: refused there lately: the default model instead
-            self.log('model_skipped', workload=wl, instance=inst, model=mdl, account=acct,
-                     reason=f'account {acct or DEFAULT_ACCOUNT} may not use model {mdl}: starts on the default model')
-            mdl = None
-        if mdl:
-            env['AB_MODEL'] = mdl
-        eff = self.start_effort(pre['id'] if pre else None, pred, acct, mdl, wl, inst)   # R4221
+        cli = False
+        if self.executor:   # R14570: a member's executor: this machine's own model and effort, never the card's
+            mdl, cli, eff, note = self.own_picks(acct, wl, inst)
+            if note:        # the instance says the fallback in explain
+                first, brief = first + '\n\n' + note, brief + '\n\n' + note
+        else:
+            # R883: the item's model (a rotation successor keeps its predecessor's)
+            mdl = self.item_model(pre['id']) if pre else (pred or {}).get('model')
+            if mdl and self.model_blocked(acct, mdl):   # R1336: refused there lately: the default model instead
+                self.log('model_skipped', workload=wl, instance=inst, model=mdl, account=acct,
+                         reason=f'account {acct or DEFAULT_ACCOUNT} may not use model {mdl}: starts on the default '
+                                f'model')
+                mdl = None
+            eff = self.start_effort(pre['id'] if pre else None, pred, acct, mdl, wl, inst)   # R4221
+        if mdl or cli:
+            env['AB_MODEL'] = mdl or CLI_DEFAULT_MODEL
         if eff:
             env['AB_EFFORT'] = eff
         st['step'] = '登记实例'
@@ -741,6 +753,8 @@ class StartSteps:
                'workdir': workdir}
         if mdl:
             rec['model'] = mdl
+        if cli:
+            rec['model_cli'] = True     # R14570: env_for hands AB_MODEL CLI_DEFAULT_MODEL on every turn
         if eff:
             rec['effort'] = eff
         if acct:
