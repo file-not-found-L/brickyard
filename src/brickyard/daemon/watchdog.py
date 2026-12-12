@@ -12,7 +12,9 @@ tree); for 3.5 hours nothing ran and nothing noticed. Three parts:
               (30m; at least 3 intervals; R10370-1), then it is stopped and started again, and the user gets a board
               notice and a Windows notification. The console is started again when its process is gone.
   `install-watchdog` / `uninstall-watchdog`  register / remove that scheduled task for the current user
-              (an install-class change: only on the user's approval).
+              by hand. The console's Start registers it for its family on its own (ensure_task: clicking Start
+              is the approval) and Terminate removes it (remove_task), on any machine that starts a family,
+              whoever's it is: host / member is a role per family, not a kind of machine.
 
 Nothing here kills a process unless its pid AND creation time match the record (a reused pid is left alone).
 """
