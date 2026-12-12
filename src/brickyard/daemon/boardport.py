@@ -22,6 +22,8 @@ What the executor calls of v3 (memberwork; R14595 aligned both sides and tests t
   deliver      {id, to, via}    -> {handed} = Board.hand_over (a user's answer handed to `instance:<inst>` or a card);
                                    /api/member/hand_over is another call (claims between two instances)
   resolve_proc {pid, note}      -> {ids} = Board.resolve_proc on this member's own proc: waits
+  resolve_restart {id, head}    -> {id, met, state, why?} R14600: this executor runs `head`; the host meets the
+                                   card's restart:daemon when head has the commit its branch landed as
 The Board methods the executor never calls (grant, reopen, release_user_wait, cancel, append, the settle family)
 raise NotImplementedError: they are the host daemon's global work."""
 import json
@@ -65,6 +67,7 @@ class RemoteBoard:
         self.local_ids = local_ids or (lambda: ())
         self.root = os.path.abspath(self.cfg.get('root') or '.')   # briefs name it; nothing is read there
         self.seq = 0
+        self.code_head = None   # R14600: the commit this executor process started on (cmd_executor), None: unknown
         self._events = []
         self._items = {}        # id -> the host's row as last sent (not localized: ours may grow)
         self._mine = set()      # instances claimed through this port (before the registry records them)
@@ -198,6 +201,11 @@ class RemoteBoard:
 
     def resolve_proc(self, pid, note=None):
         return list(self.call('/api/member/resolve_proc', {'pid': int(pid), 'note': note}).get('ids') or [])
+
+    def resolve_restart(self, item_id, head):
+        """R14600: this executor runs the code of `head`: the host meets card `item_id`'s restart:daemon when that
+        code has the card's change (memberwork.resolve_restart) -> its reply {id, met, state, why?}."""
+        return self.call('/api/member/resolve_restart', {'id': item_id, 'head': head})
 
     def ran(self, item_id, instance, model, effort):
         return None     # R14213's model record: the host has no call for it yet (a record only)

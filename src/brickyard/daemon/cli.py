@@ -467,6 +467,9 @@ def cmd_executor(a, fdir):
     member name and the settings file come from the runner's config, this machine's budget overrides the policy,
     and status.json is rewritten after every tick for the member's console."""
     from .boardport import RemoteBoard, remote_config
+    from . import loaded
+    # R14600: the code this process runs, read before prepare() pulls the clone (what it imported is the old HEAD's)
+    head = loaded.current_head()
     home, over = None, None
     if a.member:
         from .. import memberhome
@@ -482,6 +485,7 @@ def cmd_executor(a, fdir):
     pol = load_policy(fdir, over)
     rt = make_runtime(a, pol)
     port = RemoteBoard(remote_config(a.remote), clock=_now)
+    port.code_head = head
     try:
         while True:
             err = None

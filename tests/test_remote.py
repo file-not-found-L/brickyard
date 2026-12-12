@@ -96,7 +96,9 @@ class RemoteAbTest(ServerBase):
         it = self.items()[out.strip()]
         self.assertEqual((it['parent'], it['assignee'], it['from']), (cid, 'alice', 'scripts'))
 
-    def test_done_hands_in_fields_and_pushes_the_card_branch(self):
+    def code_worktree(self):
+        """-> (origin, wt): a bare origin with master and the member's worktree cloned from it; the host's
+        workload has a code repo (R9181: a hand-in with a branch needs one, memberwork.merge_record)."""
         origin = os.path.join(self.tmp.name, 'origin.git')
         subprocess.run(['git', 'init', '--bare', '-b', 'master', origin], check=True, capture_output=True)
         wt = os.path.join(self.member, 'wt')
@@ -111,15 +113,21 @@ class RemoteAbTest(ServerBase):
         git(wt, 'fetch', 'origin')
         from brickyard.daemon.policy import read_policy_raw
         from polfile import write_policy
-        # R9181: a hand-in with a branch needs the workload's code repo on the host (memberwork.merge_record)
         repo = os.path.join(self.tmp.name, 'repo').replace('\\', '/')
         write_policy(self.fdir, dict(read_policy_raw(self.fdir), worktrees={'scripts': {'repo': repo}}))
-        cid = self.claimed_card()
+        self.write_cfg(worktree=wt)
+        return origin, wt
+
+    def commit_card(self, wt, cid):
         with open(os.path.join(wt, 'a.txt'), 'w') as fh:
             fh.write('b\n')
         git(wt, 'add', 'a.txt')
-        sha = git(wt, 'commit', '-m', f'{cid}: change a')
-        self.write_cfg(worktree=wt)
+        return git(wt, 'commit', '-m', f'{cid}: change a')
+
+    def test_done_hands_in_fields_and_pushes_the_card_branch(self):
+        origin, wt = self.code_worktree()
+        cid = self.claimed_card()
+        sha = self.commit_card(wt, cid)
         rc, out, err = self.ab('done', cid, '--fields-file', self.fields())
         self.assertEqual(rc, 0, err)
         it = self.items()[cid]
@@ -197,10 +205,25 @@ class RemoteAbTest(ServerBase):
         self.assertEqual(rc, 2)
         self.assertIn('basis[].from or changes', err)
         rc, out, err = self.ab('wait', cid, '--on', 'restart:daemon', '--fields-file', self.fields())
-        self.assertEqual(rc, 2)                   # restart: not on the member API yet (R14600)
-        self.assertIn('restart:daemon', err)
+        self.assertEqual(rc, 2)                   # R14600: no worktree commit, so no change a restart could load
+        self.assertIn('no commit past master', err)
         self.assertEqual(self.items()[cid]['state'], 'claimed')
         self.assertFalse(self.items()[cid].get('waiting'))
+
+    def test_restart_wait_pushes_the_card_branch_and_hands_it_in(self):
+        """R14600: as `ab done`: the worktree goes to ab/<id> and the host records it to merge while the card waits."""
+        origin, wt = self.code_worktree()
+        cid = self.claimed_card()
+        sha = self.commit_card(wt, cid)
+        rc, out, err = self.ab('wait', cid, '--on', 'restart:daemon', '--fields-file', self.fields())
+        self.assertEqual(rc, 0, err)
+        self.assertIn('restart:daemon', out)
+        it = self.items()[cid]
+        self.assertEqual((it['state'], it['delivery'], it['merge']['state'], it['waiting']['commit']),
+                         ('claimed', {'member': 'alice', 'branch': f'ab/{cid}', 'commit': sha}, 'pending', sha))
+        heads = subprocess.run(['git', '-C', origin, 'for-each-ref', '--format=%(refname) %(objectname)'],
+                               capture_output=True, text=True).stdout
+        self.assertIn(f'refs/heads/ab/{cid} {sha}', heads)
 
     def test_note_read_and_cause_go_to_the_host(self):
         cid = self.claimed_card()

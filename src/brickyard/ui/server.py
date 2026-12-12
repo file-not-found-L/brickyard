@@ -105,11 +105,14 @@ POST /api/member/show      {api, id}                  -> {id, text (`ab show`, n
 POST /api/member/post      {api, instance, kind, to, title, body, parent?, refs?, after?, options?, recommend?}
 R14518 (api 3; instances are always the member's own m.<member>.*, cards those in memberwork.in_scope):
 POST /api/member/items     {api, since?, hold_s?}     -> {seq, items, events}: the cards in this member's scope changed
-                           after seq `since`, cut to memberwork.ITEM_KEYS, and their raw events after it
-                           (EVENT_KEYS, R14595) (held like cards, waking on any board write)
+                           after seq `since`, cut to memberwork.ITEM_KEYS (and MERGE_KEYS of `merge`, R14600), and
+                           their raw events after it (EVENT_KEYS, R14595) (held like cards, waking on any board write)
 POST /api/member/wait      {api, id | idle, instance, on, fields?, resume?, deadline_s?, commit?, count_pattern?,
-                           note?} -> `ab wait` on a card that instance holds; the host daemon settles it; proc:<pid>
-                           the member's executor meets (R14595); restart: refused (R14600)
+                           note?, delivery?} -> `ab wait` on a card that instance holds; the host daemon settles it;
+                           proc:<pid> the member's executor meets (R14595); R14600: restart: needs delivery
+                           {branch, commit}, taken by the merge train as done's
+POST /api/member/resolve_restart {api, id, head} -> {id, met, state, why?}: R14600, the executor runs `head`; the
+                           host meets the card's restart:daemon when `head` has the commit its branch landed as
 POST /api/member/hand_over {api, from_instance, to_instance, ids?} -> {moved, skipped}: claims to another instance
 POST /api/member/deliver   {api, id, to, via}         -> {handed}: Board.hand_over of a user's answer in scope (R14595)
 POST /api/member/resolve_proc {api, pid, note?}       -> {ids}: the member's own proc:<pid> waits met (R14595)

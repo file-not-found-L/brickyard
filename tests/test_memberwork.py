@@ -289,6 +289,55 @@ class MemberRunnerApiTest(ServerBase):
         self.assertEqual(got[cid]['state'], 'open')             # the host settled it: back for a fresh instance
         self.assertEqual(self.call('/api/member/cards')[1]['ready'][0]['id'], cid)
 
+    def test_restart_wait_hands_in_and_executor_meets_it(self):
+        """R14600: a member's restart:daemon wait carries its branch (delivery + pending merge, so the train takes it
+        while the card waits); the host's own restart waits skip it; the member's executor meets it through
+        resolve_restart once the code it runs has the commit the branch landed as (judged in the host's repo)."""
+        import subprocess
+        from brickyard.daemon.policy import read_policy_raw
+        from polfile import write_policy
+
+        def git(*a):
+            p = subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *a], capture_output=True,
+                               text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout.strip()
+        repo = os.path.join(self.tmp.name, 'repo').replace('\\', '/')
+        git('init', '-q', '-b', 'master', repo)
+        for n in ('old', 'landed'):
+            git('-C', repo, 'commit', '-q', '--allow-empty', '-m', n)
+        landed = git('-C', repo, 'rev-parse', 'HEAD')
+        old = git('-C', repo, 'rev-parse', 'HEAD~1')
+        write_policy(self.fdir, dict(read_policy_raw(self.fdir), worktrees={'scripts': {'repo': repo}}))
+        cid = self.claimed()
+        body = {'id': cid, 'instance': 'r', 'on': ['restart:daemon'], 'fields': self.FIELDS}
+        bad = self.call('/api/member/wait', body)
+        self.assertEqual(bad[0], 400, bad)                      # nothing handed in: no change to load
+        self.assertIn('delivery', bad[1]['error'])
+        code, res = self.call('/api/member/wait', dict(body, delivery={'branch': f'ab/{cid}', 'commit': SHA}))
+        self.assertEqual((code, res.get('pending')), (200, ['restart:daemon']), res)
+        it = self.items()[cid]
+        self.assertEqual((it['delivery'], it['merge']['state'], it['waiting']['commit']),
+                         ({'member': 'alice', 'branch': f'ab/{cid}', 'commit': SHA}, 'pending', SHA))
+        from brickyard.daemon.core import Tick
+        from brickyard.daemon.policy import load_policy
+        cands = Tick.delivery_candidates(mock.Mock(reg=mock.Mock(data={}), items=self.items(), family_dir=self.fdir,
+                                                   pol=load_policy(self.fdir)))
+        self.assertEqual([i['item'] for _, i in cands], [cid])  # the train takes it while the card waits
+        self.assertEqual(self.board.resolve_restarts('daemon', 1e12, loaded=lambda it: True), 0)   # not the host's
+        self.assertEqual(self.call('/api/member/resolve_restart', {'id': cid, 'head': landed}, auth=self.bob)[0],
+                         403)                                   # not bob's card
+        code, res = self.call('/api/member/resolve_restart', {'id': cid, 'head': landed})
+        self.assertEqual((code, res['met']), (200, False), res)     # its branch has not landed
+        self.board.mark_merge(cid, 'merged', landed=landed)
+        row = {r['id']: r for r in self.call('/api/member/items')[1]['items']}[cid]
+        self.assertEqual(row['merge'], {'state': 'merged', 'landed': landed, 'branch': f'ab/{cid}'})   # no repo path
+        code, res = self.call('/api/member/resolve_restart', {'id': cid, 'head': old})
+        self.assertEqual((code, res['met']), (200, False), res)     # an executor on older code
+        code, res = self.call('/api/member/resolve_restart', {'id': cid, 'head': landed})
+        self.assertEqual((code, res['met'], res['state']), (200, True, 'done'), res)
+        self.assertEqual(self.call('/api/member/resolve_restart', {'id': cid, 'head': landed})[0], 409)
+
     def test_hand_over_between_own_instances(self):
         a, b = self.claimed('r1', 'one'), self.claimed('r1', 'two')
         code, res = self.call('/api/member/hand_over', {'from_instance': 'r1', 'to_instance': 'r2', 'ids': [a, 'R99']})

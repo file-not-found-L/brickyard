@@ -207,6 +207,28 @@ class ExecutorGapTests(ExecutorBase):
         self.assertIn(('/api/member/resolve_proc', {'pid': 999999, 'note': unittest.mock.ANY}),
                       [(p, b) for p, b in self.api.calls])
 
+    def test_restart_wait_is_asked_once_its_branch_landed_and_again_on_new_code(self):
+        """R14600: the executor asks the host to meet its restart:daemon with the code it runs (port.code_head),
+        only once the card's branch landed, once per head."""
+        rid = self.card()
+        self.tick()
+        self.host.wait(rid, self.on_host('fake-1'), ['restart:daemon'], 'live once loaded', 'c' * 40,
+                       extra={'merge': {'repo': 'r', 'base': 'master', 'branch': f'ab/{rid}', 'shas': ['c' * 40]}})
+        self.rt.finish('fake-1')
+        self.port.code_head = 'a' * 40
+
+        def asked():
+            return [b for p, b in self.api.calls if p.endswith('/resolve_restart')]
+        self.tick()
+        self.assertEqual(asked(), [])                   # its branch has not landed yet
+        self.host.mark_merge(rid, 'merged', landed='b' * 40)
+        self.tick()
+        self.tick()
+        self.assertEqual(asked(), [{'id': rid, 'head': 'a' * 40}])     # once for this head
+        self.port.code_head = 'b' * 40                  # restarted on newer code
+        self.tick()
+        self.assertEqual(asked()[-1], {'id': rid, 'head': 'b' * 40})
+
 
 class ExecutorPickTests(ExecutorBase):
     """R14570 (R14531-2): this machine's own model / effort, never the card's; a refused one is left out next time."""

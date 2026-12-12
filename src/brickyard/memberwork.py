@@ -295,16 +295,7 @@ def done(fdir, member, body):
         if bad:
             raise MemberApiError(f'basis {bad}', 400)
         extra = {'conclusion': conclusion, 'basis': basis}
-    branch, commit = body.get('branch'), body.get('commit')
-    if branch or commit:
-        if not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
-            raise MemberApiError('branch: the card branch you pushed, ab/R<id> (ab/R<id>-<suffix> allowed)', 400)
-        if not branch.startswith(f'ab/{it["id"]}') or branch[len(it['id']) + 3:][:1] not in ('', '-', '/'):
-            raise MemberApiError(f'branch {branch} is not {it["id"]}\'s (ab/{it["id"]})', 400)
-        if not (isinstance(commit, str) and SHA_RE.fullmatch(commit.lower())):
-            raise MemberApiError('commit: the full 40-character sha at the tip of that branch', 400)
-        extra['delivery'] = {'member': member, 'branch': branch, 'commit': commit.lower()}
-        extra['merge'] = merge_record(fdir, it, branch, commit.lower())
+    extra.update(delivery_of(fdir, member, it, body.get('branch'), body.get('commit')))
     know = body.get('knowledge_delivery')       # not `knowledge`: that is the result field of the same name
     if know is not None:
         if not (isinstance(know, dict) and know.get('branch') == f'ab/{it["id"]}'
@@ -363,6 +354,21 @@ def show(fdir, member, item_id):
     out['notes'] = [{'from': n.get('from'), 'text': no_paths(n.get('text') or '')}
                     for n in it.get('notes') or () if n.get('from') in HUMAN]
     return {'id': it['id'], 'text': no_paths('\n'.join(item_lines(it, items))), 'item': out}
+
+
+def delivery_of(fdir, member, it, branch, commit):
+    """-> the event fields of a hand-in's card branch: {} without one, else `delivery` {member, branch, commit} and
+    a pending `merge` record (merge_record). `done` takes one; R14600: so does a `wait` on a restart (wait)."""
+    if not (branch or commit):
+        return {}
+    if not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
+        raise MemberApiError('branch: the card branch you pushed, ab/R<id> (ab/R<id>-<suffix> allowed)', 400)
+    if not branch.startswith(f'ab/{it["id"]}') or branch[len(it['id']) + 3:][:1] not in ('', '-', '/'):
+        raise MemberApiError(f'branch {branch} is not {it["id"]}\'s (ab/{it["id"]})', 400)
+    if not (isinstance(commit, str) and SHA_RE.fullmatch(commit.lower())):
+        raise MemberApiError('commit: the full 40-character sha at the tip of that branch', 400)
+    return {'delivery': {'member': member, 'branch': branch, 'commit': commit.lower()},
+            'merge': merge_record(fdir, it, branch, commit.lower())}
 
 
 def merge_record(fdir, it, branch, commit):
@@ -456,9 +462,8 @@ NOTE_KEYS = ('seq', 't', 'from', 'text', 'child')
 # done / cancel / note on a question, their text, who wrote them); same whitelist rule as ITEM_KEYS
 EVENT_KEYS = ('seq', 't', 'op', 'id', 'kind', 'type', 'to', 'from', 'by', 'instance', 'title', 'text', 'result',
               'fields', 'reason', 'child', 'on', 'via', 'state', 'parent')
-# R14595: a restart: wait still names a process the member's executor cannot meet yet (R14600: its commit reaches
-# the host's merge queue only with a delivery). proc:<pid> is accepted: the executor meets it (resolve_proc).
-WAIT_REFUSED = ('restart:',)
+# R14600: what the executor reads of a card's merge record (not repo: a host path): its restart wait's progress
+MERGE_KEYS = ('state', 'landed', 'branch')
 
 
 def _mine(member, instance):
@@ -495,6 +500,9 @@ def item_view(it):
     out.setdefault('updated', it.get('seq'))
     w = it.get('waiting')
     out['waiting'] = {k: _clean(w.get(k)) for k in WAIT_KEYS if k in w} if w else None
+    m = it.get('merge')
+    if isinstance(m, dict):
+        out['merge'] = {k: m[k] for k in MERGE_KEYS if m.get(k) is not None}
     for k in ('notes', 'child_results'):
         out[k] = [{f: _clean(n.get(f)) for f in NOTE_KEYS if n.get(f) is not None} for n in it.get(k) or ()]
     return out
@@ -571,10 +579,15 @@ def _as_workload(items, instance, it):
 
 def wait(fdir, member, body):
     """R14518: `ab wait` for a card this member's instance holds: {id, instance, on (list or 'a,b'), fields?,
-    resume?, deadline_s?, commit?, count_pattern?}. Board.wait writes it; the host daemon settles it (core_waits:
-    settle, gates, deadline, user waits) and the executor reads the outcome in `items`. Refused: restart: (R14600)
-    and a `user` wait with no card to the user in this claim (as `ab wait`). R14595: proc:<pid> is a process on the
+    resume?, deadline_s?, commit?, count_pattern?, delivery?}. Board.wait writes it; the host daemon settles it
+    (core_waits: settle, gates, deadline, user waits) and the executor reads the outcome in `items`. Refused: a
+    `user` wait with no card to the user in this claim (as `ab wait`). R14595: proc:<pid> is a process on the
     member's machine: the host's kept_procs skips it (Board.proc_gates), the executor meets it (resolve_proc).
+    R14600: a restart: wait hands the change in, `delivery` {branch, commit} as `done`'s (delivery_of: the card
+    records delivery + a pending merge record, so the merge train takes it while the card waits); `commit` defaults
+    to that commit. restart:daemon = the member's executor (it meets it once it runs the landed commit:
+    resolve_restart; the host's own restart waits skip it, Board.resolve_restarts); restart:console = the host's
+    console, the one a member's board is shown in, met by the host daemon as any card's.
     `idle` with no `id` (`ab proc add --keep`): the one card the instance holds that waits on nothing, else
     {id: None}; `note`: the line the wait finishes with."""
     from .board_waits import claim_questions
@@ -596,10 +609,14 @@ def wait(fdir, member, body):
     if not isinstance(on, list) or not all(isinstance(x, str) for x in on):
         raise MemberApiError('on: a list of wait conditions (child:<id>, after:<id>, children, user, ...)', 400)
     on = [x.strip() for x in on if x.strip()]
-    bad = [x for x in on if x.startswith(WAIT_REFUSED)]
-    if bad:
-        raise MemberApiError(f'on: {", ".join(bad)}: a member instance\'s restart wait is not on the member API yet '
-                             '(R14600); hand the card in and name the restart in explain', 400)
+    restarts = [x for x in on if x.startswith('restart:')]
+    dlv = body.get('delivery')
+    if restarts and not (isinstance(dlv, dict) and dlv.get('branch') and dlv.get('commit')):
+        # R14600: what a restart is to load is the card's branch, and only the host's merge train puts it on master
+        raise MemberApiError(f'on: {", ".join(restarts)} waits for your change to be live, so the wait hands the '
+                             f'change in: delivery {{branch: ab/{it["id"]} pushed to the host, commit: its full sha}} '
+                             '(the member `ab wait` sends it when the worktree has a commit past master; nothing '
+                             'committed: no restart to wait for)', 400)
     if 'user' in on and not claim_questions(items, it):
         raise MemberApiError(f'not waiting: {it["id"]} posted no card to the user in this claim, so a `user` wait '
                              'has nothing the user can answer: post the question first, then wait on after:<its id>',
@@ -613,10 +630,13 @@ def wait(fdir, member, body):
         if bad:
             raise MemberApiError(f'fields: {bad[0][0]} {bad[0][1]}', 400)
         extra['fields'] = norm_fields(fields)
+    if restarts:    # R14600: as done: the merge train takes it while the card waits (core_merges.delivery_candidates)
+        extra.update(delivery_of(fdir, member, it, dlv['branch'], dlv['commit']))
     deadline = body.get('deadline_s')
     if deadline is not None and (not isinstance(deadline, int) or isinstance(deadline, bool) or deadline <= 0):
         raise MemberApiError('deadline_s: whole seconds > 0', 400)
-    commit = body.get('commit')
+    # the change the restart loads; the train rebases it, and the wait is judged by the commit it landed as
+    commit = body.get('commit') or (extra['delivery']['commit'] if restarts else None)
     if commit is not None and not (isinstance(commit, str) and SHA_RE.fullmatch(commit.lower())):
         raise MemberApiError('commit: a full 40-character sha', 400)
     from .cli import dependency_waits      # R601: a children / child: / after: wait always resumes, as `ab wait`
@@ -769,6 +789,47 @@ def guard(fdir, member, body):
             'held': _clean(causegate.held_facts(root, instance))}
 
 
+def resolve_restart(fdir, member, body, run=None):
+    """R14600: the member's executor runs the code of `head` (the HEAD of the clone it started on, a commit of the
+    host's code repo): meet the `restart:daemon` wait of card `id` when that code has the card's change. Only a card in
+    this member's scope whose wait is one of their instances' (m.<member>.*). Judged here, by the host's own repo
+    (loaded.card_loaded: the commit the train landed the card as is an ancestor of `head`); the executor's word
+    alone meets nothing. -> {id, met, state, why?}; not met is a normal answer (the executor asks again once it runs
+    newer code)."""
+    from .board import AUTO
+    from .daemon import loaded
+    head = str(body.get('head') or '').lower()
+    if not SHA_RE.fullmatch(head):
+        raise MemberApiError('head: the full sha of the code your executor started on', 400)
+    b = _board(fdir)
+    items = b.fold()
+    it = _scoped(items, member, body.get('id'))
+    w = it.get('waiting') or {}
+    key = 'restart:daemon'
+    if not (it['state'] == 'claimed' and key in (w.get('on') or ()) and key not in (w.get('resolved') or {})):
+        raise Conflict(f'{it["id"]} is not waiting on {key} ({it["state"]})')
+    if not _mine(member, w.get('instance')):
+        raise MemberApiError(f'{it["id"]} waits for {w.get("instance")}, not one of your instances: its '
+                             f'{key} is that daemon\'s', 403)
+    verdict = loaded.card_loaded(it, {'head': head}, repo=(it.get('merge') or {}).get('repo') or None, run=run)
+    if verdict is not True:
+        kind = loaded.restart_target(it)[0]
+        why = ('its branch has not landed yet' if kind == 'pending' else
+               f'{head[:12]} does not have its change' if verdict is False else
+               'the host cannot place it (no landed commit, or a sha its repo does not have)')
+        return {'id': it['id'], 'met': False, 'state': it['state'], 'why': why}
+
+    def still(items):
+        x = items.get(it['id']) or {}
+        ww = x.get('waiting') or {}
+        if not (x.get('state') == 'claimed' and ww.get('t') == w.get('t') and key not in (ww.get('resolved') or {})):
+            raise Conflict(f'{it["id"]} is no longer in that wait')
+    b.append({'op': 'resolve', 'id': it['id'], 'on': key, 'instance': AUTO, 'member': member, 'head': head,
+              'commit_loaded': (it.get('merge') or {}).get('landed') or w.get('commit')}, still)
+    b.settle()
+    return {'id': it['id'], 'met': True, 'state': b.fold()[it['id']]['state']}
+
+
 def assign(fdir, item_id, member, now=None):
     """The owner's POST /api/assign: name a current member (None/'' = back to the owner's daemon)."""
     member = (member or '').strip() or None
@@ -798,6 +859,7 @@ ROUTES = {
     '/api/member/read': read,
     '/api/member/cause': cause,            # R14520
     '/api/member/guard': guard,            # R14520: the instance's file-write hooks
+    '/api/member/resolve_restart': resolve_restart,    # R14600: the executor runs a card's change
 }
 VERSION_PATH = '/api/member/version'
 

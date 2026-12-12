@@ -340,8 +340,10 @@ def _run(cfg, a, js):
 def wait(cfg, a, js=False):
     """R14520: `ab wait` on a member's machine: the same checks of the fields as `ab done` (_checks), then
     /api/member/wait; the host daemon settles the wait and the executor sees the outcome in /api/member/items.
-    R14595: proc:<pid> goes to the host too (the executor's kept_procs meets it on this machine, resolve_proc);
-    restart: is still refused by the host (R14600)."""
+    R14595: proc:<pid> goes to the host too (the executor's kept_procs meets it on this machine, resolve_proc).
+    R14600: a restart: wait pushes the worktree to ab/<id> first (delivery, as done) and sends it along;
+    restart:daemon is then met by this machine's executor once it runs the commit the host's train landed it as,
+    restart:console by the host (its console)."""
     from .cli import _dur
     item_id = a.id.strip().upper()
     on = [x.strip() for v in a.on for x in v.split(',') if x.strip()]
@@ -357,6 +359,14 @@ def wait(cfg, a, js=False):
     for k in ('commit', 'count_pattern'):
         if getattr(a, k):
             body[k] = getattr(a, k)
+    if any(x.startswith('restart:') for x in on):
+        # R14600: a restart loads what is on master, and only the host's merge train puts the change there: the
+        # wait hands it in as `ab done` does (pushed to ab/<id>); the host records it and the train takes it
+        branch, sha = delivery(cfg, item_id)
+        if not branch:
+            raise RemoteError(f'not waiting: {item_id} has no commit past master in your worktree, so no restart '
+                              'can load a change of it: `ab done` (or wait on something else)', 2)
+        body['delivery'] = {'branch': branch, 'commit': sha}
     res = call(cfg, '/api/member/wait', body)
     left = ', '.join(res.get('pending') or [])
     print(json.dumps(res, ensure_ascii=False) if js else

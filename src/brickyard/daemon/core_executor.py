@@ -165,6 +165,36 @@ class ExecutorSteps:
         if self.executor and not self.dry:
             self.heartbeats()   # a new instance's lease from its first minute (no-op when nothing new)
 
+    def member_restarts(self):
+        """R14600: the `restart:daemon` waits of this member's instances are this executor's (the host skips them,
+        Board.resolve_restarts): once a card's branch has landed (its merge record merged) ask the host to meet the
+        wait with the commit this process started on (port.code_head); the host judges it by its own repo. A card
+        asked about with this head and refused is not asked again until the executor runs other code (a restart
+        on a newer master, which a member's runner / launcher does)."""
+        head = getattr(self.board, 'code_head', None)
+        if not self.executor or self.dry or not head or not hasattr(self.board, 'resolve_restart'):
+            return
+        asked = self.reg.data.setdefault('restart_asked', {})
+        live = set()
+        for it in self.items.values():
+            w = it.get('waiting') or {}
+            m = it.get('merge') or {}
+            if not (it['state'] == 'claimed' and 'restart:daemon' in (w.get('on') or ())
+                    and 'restart:daemon' not in (w.get('resolved') or {}) and m.get('state') == 'merged'):
+                continue
+            live.add(it['id'])
+            if asked.get(it['id']) == head:
+                continue
+            try:
+                got = self.board.resolve_restart(it['id'], head)
+            except Exception as e:      # the host is unreachable or the wait moved on: the next tick looks again
+                self.log('member_restart', ok=False, item=it['id'], head=head, reason=repr(e)[:200])
+                continue
+            asked[it['id']] = head
+            self.log('member_restart', ok=True, item=it['id'], head=head, met=got.get('met'), why=got.get('why'))
+        for i in [i for i in asked if i not in live]:
+            del asked[i]
+
     def own_picks(self, acct, wl, inst):
         """R14570 (R14531-2): the model and effort an executor's new instance runs at -- this machine's own
         defaults, never the card's (by the user's rule model and effort are each person's setting; the host sends

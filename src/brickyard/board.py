@@ -388,6 +388,8 @@ class Board:
                     it['commits'] = _merge_commits(it.get('commits'), e['commits'])
                 if e.get('merge'):       # R8198: see done; shown once the card is closed
                     it['merge'] = dict(e['merge'], state='pending', t=e['t'])
+                if e.get('delivery'):    # R14600: a member's restart wait hands its branch in (memberwork.wait)
+                    it['delivery'] = dict(e['delivery'])
             elif op == 'wait_deadline':      # R2353: a deadline set on a wait already parked (from its start)
                 if it['waiting']:
                     it['waiting']['deadline_s'] = e.get('deadline_s')
@@ -982,11 +984,15 @@ class Board:
         `loaded(card)` says the process has its change (True; loaded.card_loaded: the commit its branch landed
         as), whenever the wait was posted (board R331: the restart often comes first); False keeps it waiting;
         R12137: None (can't tell) keeps it too (the console lists it as such), never guessed by time. Only a wait
-        with neither (or no `loaded`) falls back to: posted before the start. -> how many."""
+        with neither (or no `loaded`) falls back to: posted before the start. -> how many.
+        R14600: a member instance's (m.*) restart:daemon is their executor's, not this daemon's: skipped (the executor
+        meets it, memberwork.resolve_restart)."""
         key, n = f'restart:{proc}', 0
         for it in self.fold().values():
             w = it.get('waiting')
             if not (w and it['state'] == 'claimed' and key in w['on'] and key not in w['resolved']):
+                continue
+            if proc == 'daemon' and str(w.get('instance') or '').startswith('m.'):
                 continue
             judged = bool(loaded and (w.get('commit') or it.get('merge')))
             verdict = loaded(it) if judged else None

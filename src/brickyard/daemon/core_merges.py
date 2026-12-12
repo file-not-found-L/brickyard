@@ -7,7 +7,7 @@ self.pol, self.git, self.merge_runner ...), set up in Tick.__init__ / Tick.run. 
 import functools
 import os
 
-from ..board import AUTO, Conflict, awaiting_merge, merge_tracked
+from ..board import AUTO, Conflict, merge_tracked
 from .. import knowledge as kn, release
 from ..procs import proc_ctime, proc_exe, same_process
 from . import console, headclock, mergequeue, worktrees
@@ -565,7 +565,9 @@ class MergeSteps:
         out = []
         for it in sorted(self.items.values(), key=lambda i: i['seq']):
             d, m = it.get('delivery'), it.get('merge') or {}
-            if not d or awaiting_merge(it) != 'pending' or m.get('branch') != d.get('branch') or not m.get('repo'):
+            # R14600: a card still waiting on a restart handed its branch in too (memberwork.wait): merge_tracked
+            if (not d or m.get('state') != 'pending' or not merge_tracked(it) or m.get('branch') != d.get('branch')
+                    or not m.get('repo')):
                 continue
             e = known.get(it['id']) or {}
             if e.get('commit') == d['commit']:
@@ -615,7 +617,8 @@ class MergeSteps:
         why = delivery_return_text(it, d, res)
         try:
             self.board.drop_merge(item_id, why, 'daemon', AUTO)
-            self.board.reopen(item_id)
+            if it.get('state') == 'done':   # R14600: a card waiting on a restart goes back to open by its dropped
+                self.board.reopen(item_id)  # merge (Board.release_dropped_waits, the merge-landings step)
         except Conflict as e:           # changed under us (cancelled, redone): nothing to hand back
             self.log('merge_failed', error=str(e)[:200], **kw)
             return
