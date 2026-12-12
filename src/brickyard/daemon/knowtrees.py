@@ -26,10 +26,30 @@ from . import worktrees
 LAND, DROP, WAIT = 'land', 'drop', 'wait'
 
 
-def ensure(plan_dir, iid, run=worktrees.git):
+MEMBER_BRANCH = 'ab/'   # R14569: on a member's executor a card's knowledge branch is ab/<id> (remote.knowledge_delivery)
+
+
+def member_base(repo):
+    """R14569 -> what a member's card knowledge branch starts from and is compared with at `ab done`
+    (remote.knowledge_delivery's knowledge_base): origin/<the branch the knowledge clone has checked out>."""
+    return 'origin/' + kn.repo_branch(repo)
+
+
+def _member_start(repo, iid, run):
+    """R14569 (memberhome.KnowledgeRepo.worktree's rule): the ab/<iid> an earlier run pushed, else member_base, else
+    the checked-out branch (a clone with no origin)."""
+    for ref in (f'refs/remotes/origin/{MEMBER_BRANCH}{iid}', 'refs/remotes/' + member_base(repo)):
+        rc, _ = run(['-C', repo, 'rev-parse', '--verify', '-q', ref + '^{commit}'])
+        if rc == 0:
+            return ref[len('refs/remotes/'):]
+    return kn.repo_branch(repo)
+
+
+def ensure(plan_dir, iid, run=worktrees.git, member=False):
     """-> card `iid`'s knowledge worktree (posix), made from the repository's branch when missing (its branch
     `card/<iid>` when it is left from an earlier instance); '' without a knowledge repository. Raises RuntimeError
-    when git refuses."""
+    when git refuses. R14569: `member` (a member's executor) names the branch ab/<iid>, as the host takes it, and
+    starts it from what an earlier run pushed, else from origin's branch (_member_start)."""
     repo = kn.knowledge_repo(plan_dir)
     if not repo or not iid:
         return ''
@@ -37,10 +57,15 @@ def ensure(plan_dir, iid, run=worktrees.git):
     if have:
         return have
     path = kn.card_path(plan_dir, iid)
-    br = kn.CARD_BRANCH + iid
+    br = (MEMBER_BRANCH if member else kn.CARD_BRANCH) + iid
     run(['-C', repo, 'worktree', 'prune'])      # a folder deleted by hand: git's record of it goes first
     rc, _ = run(['-C', repo, 'rev-parse', '--verify', '-q', 'refs/heads/' + br])
-    args = ['worktree', 'add', path, br] if rc == 0 else ['worktree', 'add', '-b', br, path, kn.repo_branch(repo)]
+    if rc == 0:
+        args = ['worktree', 'add', path, br]
+    elif member:
+        args = ['worktree', 'add', '--no-track', '-b', br, path, _member_start(repo, iid, run)]
+    else:
+        args = ['worktree', 'add', '-b', br, path, kn.repo_branch(repo)]
     rc, out = run(['-C', repo] + args)
     if rc != 0:
         raise RuntimeError(f'git worktree add {path} failed: {out[-300:]}')
@@ -135,6 +160,16 @@ def drop(plan_dir, iid, run=worktrees.git):
     repo = kn.knowledge_repo(plan_dir)
     ok, msg = remove(repo, kn.card_path(plan_dir, iid), iid, run)
     return {'status': 'dropped' if ok else 'failed', 'files': [], 'output': msg}
+
+
+def member_drop(plan_dir, iid, run=worktrees.git, patch_dir=None):
+    """R14569: on a member's executor, card `iid` is done (its `ab done` pushed the knowledge to the host) or
+    cancelled: its knowledge worktree and local ab/<iid> go. -> (removed, message)."""
+    repo = kn.knowledge_repo(plan_dir)
+    if not repo:
+        return True, 'no knowledge repository'
+    return worktrees.discard({'path': kn.card_path(plan_dir, iid), 'repo': repo, 'branch': MEMBER_BRANCH + iid},
+                             run, patch_dir=patch_dir)
 
 
 def member_ref(ns, iid):

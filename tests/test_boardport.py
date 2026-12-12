@@ -287,6 +287,128 @@ class ExecutorPickTests(ExecutorBase):
         self.assertIn('default effort medium was refused', c['brief'])
 
 
+def git(*args, cwd=None):
+    import subprocess
+    p = subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', *args], cwd=cwd,
+                       capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if p.returncode:
+        raise AssertionError(f'git {" ".join(args)}: {p.stderr or p.stdout}')
+    return p.stdout.strip()
+
+
+class ExecutorWorktreeTests(ExecutorBase):
+    """R14569 (R14531-1): a member's worktrees are its card's, ab/<id>, as the host's git service and the remote
+    `ab done` take them (core_executor's module doc). Bare repositories stand in for the host's code and knowledge."""
+
+    def setUp(self):
+        super().setUp()
+        t = self.tmp.name
+        self.code = self._host_repo('code.git', 'a.txt')
+        self.home = os.path.join(t, 'home')
+        self.clone = os.path.join(self.home, 'repo')
+        git('clone', '-q', self.code, self.clone)
+        kbare = self._host_repo('knowledge.git', 'knowledge/x.md')
+        self.kclone = os.path.join(t, 'proj', '.planning', 'fam--scripts', '.brickyard')   # the plan's knowledge
+        git('clone', '-q', kbare, self.kclone)
+        write_policy(self.fam, dict({'scale_by_backlog': True, 'worktrees': {'*': {'repo': self.clone}}},
+                                    **self.policy))
+
+    def _host_repo(self, name, path):
+        bare = os.path.join(self.tmp.name, name)
+        git('init', '-q', '--bare', bare)
+        seed = os.path.join(self.tmp.name, name + '-seed')
+        git('init', '-q', seed)
+        os.makedirs(os.path.dirname(os.path.join(seed, path)), exist_ok=True)
+        with open(os.path.join(seed, path), 'w', encoding='utf-8') as fh:
+            fh.write('one\n')
+        git('-C', seed, 'add', '-A')
+        git('-C', seed, 'commit', '-q', '-m', 'one')
+        git('-C', seed, 'push', '-q', bare, 'HEAD:refs/heads/master')
+        git('-C', bare, 'symbolic-ref', 'HEAD', 'refs/heads/master')
+        return bare
+
+    def wt(self, rid):
+        return os.path.join(self.home, 'wt', rid).replace('\\', '/')
+
+    def kwt(self, rid):
+        return os.path.join(os.path.dirname(self.kclone), '_runtime', 'kwt', rid).replace('\\', '/')
+
+    def branches(self, repo):
+        return git('-C', repo, 'branch', '--format=%(refname:short)').split()
+
+    def test_a_claimed_card_gets_an_ab_branch_worktree_from_origins_base(self):
+        rid = self.card()
+        self.tick()
+        rec = self.reg().instances['fake-1']
+        self.assertEqual(rec['worktree'], {'path': self.wt(rid), 'branch': f'ab/{rid}', 'base': 'origin/master',
+                                           'repo': self.clone.replace('\\', '/'), 'card': rid})
+        self.assertEqual(git('-C', self.wt(rid), 'rev-parse', 'HEAD'), git('-C', self.clone, 'rev-parse', 'origin/master'))
+        env = [c for c in self.rt.calls if c['op'] == 'start'][0]['env']
+        self.assertEqual((env['AB_WORKTREE'], env['AB_WORKTREE_BRANCH'], env['AB_WORKTREE_BASE']),
+                         (self.wt(rid), f'ab/{rid}', 'origin/master'))
+        self.assertEqual(env['AB_KNOWLEDGE_HOME'], self.kwt(rid))
+        self.assertEqual(git('-C', self.kwt(rid), 'branch', '--show-current'), f'ab/{rid}')
+        self.assertEqual(rec['kworktree'], {'path': self.kwt(rid), 'branch': f'ab/{rid}', 'base': 'origin/master'})
+
+    def test_it_starts_from_the_branch_an_earlier_run_pushed(self):
+        rid = self.card()
+        seed = self.code + '-seed'
+        with open(os.path.join(seed, 'a.txt'), 'w', encoding='utf-8') as fh:
+            fh.write('two\n')
+        git('-C', seed, 'commit', '-q', '-am', 'two')
+        git('-C', seed, 'push', '-q', self.code, f'HEAD:refs/heads/ab/{rid}')
+        git('-C', self.clone, 'fetch', '-q', 'origin')
+        self.tick()
+        self.assertEqual(git('-C', self.wt(rid), 'rev-parse', 'HEAD'), git('-C', seed, 'rev-parse', 'HEAD'))
+
+    def test_a_done_cards_worktrees_and_branches_go_when_its_instance_ends(self):
+        rid = self.card()
+        self.tick()
+        self.host.done(rid, self.on_host('fake-1'), 'ok')
+        self.rt.finish('fake-1')
+        self.tick()
+        rec = self.reg().instances['fake-1']
+        self.assertEqual(rec['state'], 'stopped')
+        self.assertIs(rec['worktree_released'], True)
+        self.assertFalse(os.path.exists(self.wt(rid)))
+        self.assertNotIn(f'ab/{rid}', self.branches(self.clone))
+        self.assertFalse(os.path.exists(self.kwt(rid)))
+        self.assertNotIn(f'ab/{rid}', self.branches(self.kclone))
+
+    def test_an_unfinished_card_keeps_its_worktree_for_its_next_run(self):
+        rid = self.card()
+        self.tick()
+        with open(os.path.join(self.wt(rid), 'a.txt'), 'w', encoding='utf-8') as fh:
+            fh.write('half\n')
+        git('-C', self.wt(rid), 'commit', '-q', '-am', 'half')
+        sha = git('-C', self.wt(rid), 'rev-parse', 'HEAD')
+        self.host.release(rid, self.on_host('fake-1'))     # e.g. the lease ran out: the card is open again
+        self.rt.finish('fake-1')
+        self.tick()
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'stopped')
+        self.assertTrue(os.path.isdir(self.wt(rid)))
+        self.tick()
+        rec = self.reg().instances['fake-2']                # the same card claimed again: the same worktree
+        self.assertEqual((rec['preclaimed'], rec['worktree']['path']), (rid, self.wt(rid)))
+        self.assertEqual(git('-C', self.wt(rid), 'rev-parse', 'HEAD'), sha)
+
+    def test_a_kept_worktree_goes_once_its_card_is_settled(self):
+        from brickyard.daemon import knowtrees, worktrees
+        from brickyard.daemon.policy import load_policy
+        mine = self.card('mine')
+        rid = self.card(assignee='bob', parent=mine)   # in ann's view (its parent is hers), never claimed here
+        cfg = worktrees.config(load_policy(self.fam), {}, 'scripts')
+        worktrees.card_create(cfg, rid)                # a tree left from an earlier run
+        knowtrees.ensure(os.path.dirname(self.kclone), rid, member=True)
+        self.tick()
+        self.assertTrue(os.path.isdir(self.wt(rid)))        # still open: kept
+        self.host.cancel(rid, 'user', 'not needed')
+        self.tick()
+        self.assertFalse(os.path.exists(self.wt(rid)))
+        self.assertNotIn(f'ab/{rid}', self.branches(self.clone))
+        self.assertFalse(os.path.exists(self.kwt(rid)))
+
+
 class PortTests(unittest.TestCase):
     def test_wire_names_fit_the_hosts_instance_rule(self):
         from brickyard.memberwork import INST_RE

@@ -255,6 +255,10 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
     def drop_worktree(self, rec):
         """At the end of an instance whose worktree no successor took: remove it if clean and merged."""
         wt = rec.get('worktree')
+        if self.executor:     # R14569: a member's worktrees are its card's (core_executor)
+            self.drop_card_trees(rec)
+            if (wt or {}).get('card'):
+                return
         if self.dry or not wt or rec.get('worktree_to') or rec.get('worktree_released') is not None:
             return
         pred = self.reg.instances.get(rec.get('worktree_from') or '')
@@ -310,6 +314,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         whose reason was never stored). Common practice for files in use on Windows: wait and delete again."""
         if self.dry:
             return
+        self.card_trees_sweep()     # R14569: a member's executor (no-op on the owner's machine)
         for rec in self.reg.instances.values():
             wt = rec.get('worktree')
             if (not wt or rec.get('worktree_released') is not False or rec.get('worktree_to') or rec.get('merging')

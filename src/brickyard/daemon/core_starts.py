@@ -649,7 +649,9 @@ class StartSteps:
         src = pred or (fix[1] if fix else None)    # whose worktree it takes over (R769: a failed merge's owner)
         # R3556: an item the user did not authorize (`modify: no`) gets no worktree
         ro = None if fix else self.unauthorized_start(wl, pred, will_pre)
-        if not self.dry and not ro:
+        # R14569: on a member's executor a fresh instance's worktree is its card's (ab/<id>): made once it is claimed
+        per_card = bool(self.executor) and src is None
+        if not self.dry and not ro and not per_card:
             try:
                 wt = self.take_worktree(wl, inst, src)
             except RuntimeError as e:   # no worktree, no start: it would edit a shared checkout (R261)
@@ -662,12 +664,13 @@ class StartSteps:
             pre = self.preclaim(wl, inst, env, plan_dir, only=fix[0]['id'] if fix else None, modify=not ro)
             if ro and not pre and pred is None:   # the unauthorized item went to someone else: start as any other
                 ro = None
-                try:
-                    wt = self.new_worktree(wl, inst)
-                except RuntimeError as e:
-                    self.no_worktree(wl, inst, name, reason, e)
-                    return None
-                env = self.env_for(wl, inst, plan_dir, wt, predecessor)
+                if not per_card:
+                    try:
+                        wt = self.new_worktree(wl, inst)
+                    except RuntimeError as e:
+                        self.no_worktree(wl, inst, name, reason, e)
+                        return None
+                    env = self.env_for(wl, inst, plan_dir, wt, predecessor)
                 pre = self.preclaim(wl, inst, env, plan_dir)
             if fix and not pre:     # someone else got the [merge] item: give the worktree back, take a new one
                 fix[1].pop('worktree_to', None)
@@ -687,13 +690,30 @@ class StartSteps:
             if not pre and pred is None:   # R7216: every claim lost its race (or failed): no instance, the worktree goes back
                 self.unstart(wl, inst, name, reason, wt, src)
                 return None
+        if per_card and pre and not ro and not self.dry:
+            try:
+                wt = self.card_worktree(wl, pre['id'])
+            except RuntimeError as e:     # no worktree, no start (R261): the card goes back to the queue
+                try:
+                    self.board.release(pre['id'], inst)
+                except Exception as e2:   # logged; the lease then frees it
+                    self.log('release', workload=wl, instance=inst, ok=False, reason=f'{pre["id"]}: {e2!r}'[:200])
+                self.no_worktree(wl, inst, name, reason, e)
+                return None
+            if wt:
+                env = self.env_for(wl, inst, plan_dir, wt, predecessor)
         # R11986: from here on, a step that raises undoes the claim (start_instance -> start_crashed)
         st.update(wl=wl, inst=inst, name=name, pre=pre, wt=wt, src=src, step='建卡片知识工作目录')
         kcard = pre['id'] if pre else (pred or {}).get('kcard')
+        kinfo = None
         if kcard and not self.dry:     # R11131-1: the card's own knowledge worktree, before its brief names it
             kh = self.knowledge_worktree(plan_dir, kcard, wl, inst)
             if kh:
                 env[kn.CARD_HOME_ENV] = kh
+                if self.executor:      # R14569: what the remote `ab done` pushes it from (knowledge_delivery)
+                    from .knowtrees import MEMBER_BRANCH, member_base
+                    kinfo = {'path': kh, 'branch': MEMBER_BRANCH + kcard,
+                             'base': member_base(kn.knowledge_repo(plan_dir))}
         wt_brief = dict(info=wt, merge_queue=bool(self.pol.get('merge_queue')),
                         fix=fix[0]['id'] if fix else None) if wt else None
         # R2049: the start skills, once the item and the worktree are known
@@ -761,6 +781,8 @@ class StartSteps:
             rec['account'] = acct   # R478: whose plan its usage readings and limit holds belong to
         if kcard:
             rec['kcard'] = kcard
+        if kinfo:
+            rec['kworktree'] = kinfo
         if wt:
             rec['worktree'] = wt
             if src and src.get('worktree_to') == inst:
@@ -850,8 +872,8 @@ class StartSteps:
         """R11131-1: -> card `iid`'s knowledge worktree (daemon/knowtrees.ensure), made when missing; '' without a
         knowledge repository, or when git refuses (logged; the instance then reads and writes the main checkout)."""
         from . import knowtrees
-        try:
-            return knowtrees.ensure(plan_dir, iid, run=self.git) if plan_dir else ''
+        try:     # R14569: a member's executor names the branch ab/<id>, as the host takes it
+            return knowtrees.ensure(plan_dir, iid, run=self.git, member=bool(self.executor)) if plan_dir else ''
         except RuntimeError as e:
             self.log('knowledge_worktree_failed', workload=wl, instance=inst, item=iid, error=str(e)[:300])
             return ''

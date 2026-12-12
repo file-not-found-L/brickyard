@@ -24,6 +24,15 @@ another's commit (and in its Rewind). With `worktrees` in policy.json the daemon
   instance worked on is settled: done and merged, or cancelled (R12436; then uncommitted changes go with it,
   saved first as a patch under _runtime/patches for PATCH_KEEP_DAYS); otherwise kept, and the user is told.
 The daemon itself runs the git commands: an instance can't (`git worktree` is outside its tools).
+
+R14569 (R14531-1): a member's executor (Tick.executor) names a worktree after its CARD, not its instance, as the
+runner did: the host's git service and the remote `ab done` take only `ab/<card id>`. card_create makes
+`<card_dir>/<id>` on branch `ab/<id>` once the card is claimed (start: the worktree a stopped run left, else the
+local branch, else the `origin/ab/<id>` an earlier run pushed, else origin/<base>); at the instance's end it goes
+(card_drop) only when the card is done or cancelled, else it stays for the next run of the same card. The key `*`
+of `worktrees` is every workload's (the executor does not know the host's workload names in advance):
+    "worktrees": {"*": {"repo": "<home>/repo", "dir": "<home>/wt", "base": "main"}}
+(`dir` default <repo's folder>/wt; `base` default origin's default branch; a base origin has becomes origin/<base>).
 """
 import os
 import subprocess
@@ -44,14 +53,81 @@ def _posix(p):
 def config(pol, raw, wl):
     """-> the workload's worktree config with defaults filled in, or None. `raw` = policy.json as read."""
     allw = (pol or {}).get('worktrees') or (raw or {}).get('worktrees') or {}
-    c = allw.get(wl) if isinstance(allw, dict) else None
+    c = (allw.get(wl) or allw.get(ANY)) if isinstance(allw, dict) else None
     if not isinstance(c, dict) or not c.get('repo'):
         return None
     repo = os.path.abspath(c['repo'])
     return {'repo': repo, 'base': c.get('base') or 'master', 'dir': os.path.abspath(c.get('dir') or os.path.dirname(repo)),
             'name': c.get('name') or (os.path.basename(repo) + '-wt-{short}'),
             'branch': c.get('branch') or '{workload}/{short}',
-            'test': c.get('test'), 'test_timeout': c.get('test_timeout')}   # merge queue's full suite (R373)
+            'test': c.get('test'), 'test_timeout': c.get('test_timeout'),   # merge queue's full suite (R373)
+            # R14569: a card worktree's folder and start (card_create)
+            'card_dir': os.path.abspath(c.get('dir') or os.path.join(os.path.dirname(repo), 'wt')),
+            'card_base': c.get('base')}
+
+
+ANY = '*'               # R14569: the `worktrees` key of every workload (a member's executor)
+CARD_BRANCH = 'ab/'     # R14569: a card worktree's branch: ab/<card id> (gitserve and remote.delivery take only it)
+
+
+def _has(repo, ref, run):
+    rc, _ = run(['-C', repo, 'rev-parse', '--verify', '--quiet', ref + '^{commit}'])
+    return rc == 0
+
+
+def card_base(cfg, run=None):
+    """R14569 -> what a card worktree starts from and is compared with: the config's base (origin/<base> when origin
+    has that branch), else origin's default branch (refs/remotes/origin/HEAD), else origin/master, else the
+    config's base as it is."""
+    run = run or git
+    repo, want = cfg['repo'], cfg.get('card_base')
+    if want:
+        return want if want.startswith('origin/') or not _has(repo, f'refs/remotes/origin/{want}', run) \
+            else f'origin/{want}'
+    rc, out = run(['-C', repo, 'symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'])
+    if rc == 0 and out.strip().startswith('origin/') and _has(repo, out.strip(), run):
+        return out.strip()
+    return 'origin/master' if _has(repo, 'refs/remotes/origin/master', run) else cfg['base']
+
+
+def card_path(cfg, iid):
+    return _posix(os.path.join(cfg['card_dir'], iid))
+
+
+def card_create(cfg, iid, run=None):
+    """R14569 (memberhome.Repo.worktree's rule) -> the worktree info of card `iid` ({path, branch: ab/<iid>, base,
+    repo, card}): the one a stopped run left (still on ab/<iid>), else made from the local branch ab/<iid>, else from
+    origin/ab/<iid> (an earlier run pushed it), else from card_base. Raises RuntimeError when git refuses."""
+    run = run or git
+    repo, branch, path = cfg['repo'], CARD_BRANCH + iid, card_path(cfg, iid)
+    info = {'path': path, 'branch': branch, 'base': card_base(cfg, run), 'repo': _posix(repo), 'card': iid}
+    if os.path.isdir(path) and not is_shell(path):
+        rc, out = run(['-C', path, 'rev-parse', '--abbrev-ref', 'HEAD'])
+        if rc == 0 and out.strip() == branch:
+            return info
+    run(['-C', repo, 'worktree', 'prune'])      # a folder deleted by hand: git's record of it goes first
+    if is_shell(path):                           # what an interrupted remove left: nothing of git's in it
+        try:
+            _rm_tree(path)
+        except OSError as e:
+            raise RuntimeError(f'cannot clear the leftover folder {path}: {e}') from None
+    os.makedirs(cfg['card_dir'], exist_ok=True)
+    if _has(repo, f'refs/heads/{branch}', run):
+        args = ['worktree', 'add', path, branch]
+    else:
+        pushed = f'refs/remotes/origin/{branch}'
+        args = ['worktree', 'add', '--no-track', '-b', branch, path,
+                f'origin/{branch}' if _has(repo, pushed, run) else info['base']]
+    rc, out = run(['-C', repo] + args)
+    if rc != 0:
+        raise RuntimeError(f'git worktree add {path} failed: {out[-300:]}')
+    return info
+
+
+def card_drop(info, run=None, patch_dir=None):
+    """R14569: card `info['card']` is done (the host has its pushed ab/<id>) or cancelled: its worktree and local
+    branch go (uncommitted changes saved to `patch_dir` first). -> (removed, message)."""
+    return discard(info, run or git, patch_dir=patch_dir)
 
 
 def stray_keys(pol, workloads):
@@ -62,7 +138,8 @@ def stray_keys(pol, workloads):
     if not isinstance(allw, dict):
         return []
     names = set(workloads or ())
-    return sorted(k for k, c in allw.items() if k not in names and isinstance(c, dict) and c.get('repo'))
+    return sorted(k for k, c in allw.items()
+                  if k not in names and k != ANY and isinstance(c, dict) and c.get('repo'))
 
 
 def git(args, cwd=None, timeout=60):

@@ -16,11 +16,30 @@ until the window resets, so the card is not claimed again and again). One card p
 machine; a card is never claimed at post time.
 
 Heartbeats: one call renews the leases of every live instance (HEARTBEAT_S apart, or at once after a start); when
-the executor stops, the host's fold turns its claims back to open in the member's queue."""
+the executor stops, the host's fold turns its claims back to open in the member's queue.
+
+Worktrees (R14569, the runner's rule): a fresh instance's code worktree is its CARD's, `<card_dir>/<id>` on branch
+ab/<id> (worktrees.card_create, made right after the preclaim; policy `worktrees` key `*` or the workload's names the
+clone), and its knowledge worktree is `<plan>/_runtime/kwt/<id>` on ab/<id> of the knowledge clone (knowtrees.ensure
+member=True): the host's git service and the remote `ab done` take only ab/<id>. When an instance ends
+(drop_card_trees) both go if the card is done or cancelled and no live instance of ours works in them; else they
+stay for the next run of the same card (no content_in check, no patch: nothing here lands on a base). What stayed
+goes once the card is done or cancelled (card_trees_sweep, every tick)."""
+import os
+
+from .. import knowledge as kn
 from ..board import CLAIMABLE, HUMAN, deps_done
 from ..control.reconcile import read_decisions
-from . import clocks
+from . import clocks, worktrees
 from .boardport import HEARTBEAT_S
+from .core_lib import plan_dir_for
+from .policy import read_policy_raw
+
+SETTLED = ('done', 'cancelled')
+
+
+def _norm(p):
+    return os.path.normcase(os.path.normpath(p)) if p else p
 
 
 class ExecutorSteps:
@@ -127,3 +146,94 @@ class ExecutorSteps:
         note = (f'Note from this machine\'s executor: {"; ".join(notes)}. Say so in one sentence in explain when '
                 f'you hand in.') if notes else ''
         return mdl, cli, eff, note
+
+    # ---------- R14569: worktrees named after the card (module doc)
+    def worktree_config(self, wl):
+        raw = read_policy_raw(self.family_dir)
+        return worktrees.config(self.pol, raw if isinstance(raw, dict) else {}, wl)
+
+    def card_worktree(self, wl, iid):
+        """-> card `iid`'s worktree info (worktrees.card_create), None when no `worktrees` entry names a clone.
+        Raises RuntimeError when git refuses."""
+        cfg = self.worktree_config(wl)
+        return worktrees.card_create(cfg, iid, run=self.git) if cfg else None
+
+    def card_settled(self, iid):
+        return (self.items.get(iid) or {}).get('state') in SETTLED
+
+    def _busy(self, me=None):
+        """-> (worktree paths, knowledge cards) the live instances other than `me` work in."""
+        live = [r for r in self.reg.active() if r['id'] != me]
+        return ({_norm((r.get('worktree') or {}).get('path')) for r in live} - {None},
+                {r.get('kcard') for r in live} - {None})
+
+    def drop_card_trees(self, rec):
+        """At an instance's end (finish -> drop_worktree): its card's worktrees go when the card is settled and no
+        other live instance works in them, else they stay for the card's next run. Either way the instance's part
+        ends (worktree_released True: no merge queue, release retry or leftover list here: card_trees_sweep)."""
+        if self.dry:
+            return
+        paths, kcards = self._busy(rec['id'])
+        wt = rec.get('worktree')
+        if wt and wt.get('card') and rec.get('worktree_released') is None and not rec.get('worktree_to'):
+            rec['worktree_released'] = True
+            card = wt['card']
+            if self.card_settled(card) and _norm(wt['path']) not in paths:
+                removed, msg = worktrees.card_drop(wt, run=self.git, patch_dir=self.patch_dir())
+            else:
+                removed, msg = False, (f'kept worktree {wt["path"]} for card {card} '
+                                       f'({(self.items.get(card) or {}).get("state") or "not in view"}): its next '
+                                       'run goes on there')
+            self.log('worktree', workload=rec['workload'], instance=rec['id'], ok=removed, reason=msg)
+        kc = rec.get('kcard')
+        if kc and self.card_settled(kc) and kc not in kcards:
+            from . import knowtrees
+            removed, msg = knowtrees.member_drop(plan_dir_for(self.family_dir, rec['workload']), kc, run=self.git,
+                                                 patch_dir=self.patch_dir())
+            self.log('knowledge_worktree', workload=rec['workload'], instance=rec['id'], item=kc, ok=removed,
+                     reason=msg)
+
+    def card_trees_sweep(self):
+        """The card worktrees (code and knowledge) that stayed at an instance's end, or whose removal failed (a
+        folder Windows held open), go once their card is done or cancelled and no live instance works in them.
+        A failure is logged once per folder and message."""
+        if not self.executor or self.dry:
+            return
+        from . import knowtrees
+        paths, kcards = self._busy()
+        seen, kept = set(), self.reg.data.setdefault('card_trees_kept', {})
+
+        def folders(d):
+            try:
+                return sorted(n for n in os.listdir(d) if os.path.isdir(os.path.join(d, n)))
+            except OSError:
+                return []
+
+        def note(wl, key, removed, msg, **kw):
+            if removed:
+                kept.pop(key, None)
+            elif kept.get(key) == msg:
+                return
+            else:
+                kept[key] = msg
+            self.log('worktree', workload=wl, ok=removed, reason=msg, **kw)
+
+        for wl in sorted(self.wls):
+            cfg = self.worktree_config(wl)
+            if cfg and _norm(cfg['card_dir']) not in seen:
+                seen.add(_norm(cfg['card_dir']))
+                for iid in folders(cfg['card_dir']):
+                    path = worktrees.card_path(cfg, iid)
+                    if self.card_settled(iid) and _norm(path) not in paths:
+                        info = {'path': path, 'branch': worktrees.CARD_BRANCH + iid, 'base': cfg['base'],
+                                'repo': worktrees._posix(cfg['repo']), 'card': iid}
+                        note(wl, path, *worktrees.card_drop(info, run=self.git, patch_dir=self.patch_dir()),
+                             item=iid)
+            pd = plan_dir_for(self.family_dir, wl)
+            kdir = os.path.join(pd, *kn.CARD_DIR) if pd else None
+            if kdir and _norm(kdir) not in seen and kn.knowledge_repo(pd):
+                seen.add(_norm(kdir))
+                for iid in folders(kdir):
+                    if self.card_settled(iid) and iid not in kcards:
+                        note(wl, kn.card_path(pd, iid),
+                             *knowtrees.member_drop(pd, iid, run=self.git, patch_dir=self.patch_dir()), item=iid)
