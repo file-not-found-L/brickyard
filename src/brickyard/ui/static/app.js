@@ -483,8 +483,7 @@ function reloadHold() {
   if (S.inflight) return 'an action is running';
   if (document.querySelector('dialog[open]')) return 'a dialog is open';
   if (!$('#settings').hidden) return 'settings are open';
-  if ([...document.querySelectorAll('#composers > *')].some(c => c._images && c._images.length) ||
-      Object.values(quoteImages).some(l => l && l.length)) return 'images are attached';
+  if (Object.values(boxImages).some(l => l && l.length)) return 'images are attached';   // R14492: every box's
   return '';
 }
 function maybeReload() {
@@ -860,8 +859,7 @@ function renderTasks(st) {
   // as a drawer card (always open, no Expand toggle)
   const html = (list.map(t => taskCard(t)).join('') ||
     `<div class="empty">${empty} Press <b>+ New task</b> to add one.</div>`) + more;
-  rerender($('#tasks'), html);
-  drawAllQuoteChips();   // R2855: redraw Quote image chips from quoteImages (the re-render dropped the old nodes)
+  rerender($('#tasks'), html);   // R14492: a Quote box's image chips are in its html (composerBox), no redraw after
 }
 async function loadMore(b) {
   // offset = the first page the poll carries + every page loaded since; a card that moved pages in between is
@@ -1122,26 +1120,45 @@ const REWIND_STATE = { queued: 'undo queued for the merge queue', merging: 'undo
   conflict: 'undo refused: conflict', tests_failed: 'undo refused: tests failed', merge_failed: 'undo not merged', failed: 'undo not possible' };
 function followUp(t, drawer) {
   // R13079: the drawer's box has its own key (data-src)
-  const k = `${drawer ? 'd' : ''}fu-${t.id}`, id = esc(t.id), mo = modelOptions('');   // R8141: Default; a pick lives in the select (data-k)
-  const eo = effortOptions('', '', ` data-k="${esc(k)}-effort"`);   // R4221; R14186-1: the slider's value keeps its data-k
+  const k = `${drawer ? 'd' : ''}fu-${t.id}`;
   const busy = t.rewind === 'queued' || t.rewind === 'merging';
   const rw = t.state === 'done' && !busy && t.rewind !== 'merged'
     ? `<button class="small" data-rewind="${esc(t.id)}" title="Revert this task's own commits (and its sub-items') through the merge queue. No agent, no redo. A conflict only warns you, listing the lines.">Rewind</button>` : '';
   const rst = t.rewind ? `<div class="meta">${badge(t.rewind, busy ? 'claimed' : t.rewind === 'merged' ? 'done' : 'cancelled')} ${esc(REWIND_STATE[t.rewind] || t.rewind)}</div>` : '';
-  // R2855: a Quote can carry images too (📎 button / paste into its box / drag onto it), like a New task. The
-  // files live in quoteImages[id] (JS, not the DOM) so the poll re-render doesn't eat them; chips redraw after.
-  return rst + `<details class="followup"${fold(`d-${k}`)} data-qi="${id}"><summary>quote</summary>` + quoteDupNote(t) +
-    `<textarea rows="2" data-k="${esc(k)}" data-enter="1" data-qi="${id}" placeholder="Quote: what to do next with this result (Enter sends; empty + Allow changes = make what it proposed)."></textarea>` +
-    `<div class="imgchips" data-qi="${id}" hidden></div>` +
-    `<input type="file" class="imgfile" data-qi="${id}" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>` +
-    `<div class="row"><button class="ghost small addimg" type="button" data-qadd="${id}" title="Attach images (or paste / drop them here)">📎 Image</button>` +
-    // R3576: the Quote's own switch (quoteModify), never the quoted task's authorization; R8385: Plan when the
-    // quoted task is a Plan, else Default
-    modifySelect(`data-qmod="${id}"`, quoteModeOf(t)) +
-    `<select class="model small" data-k="${esc(k)}-model" aria-label="Model" title="Model for the new task"${mo.ms.length ? '' : ' hidden'}>${mo.html}</select>` +
-    `<span class="effort-pick small" title="Reasoning effort for the new task (only the levels the model takes)"${eo.ls.length ? '' : ' hidden'}>${eo.html}</span>` +
-    `<span class="grow"></span><button class="small primary" data-quote="${id}" data-src="${esc(k)}" data-enter-btn="1" title="Send this as a new task that quotes the result">Quote</button></div></details>` +
+  // R14492: the same box as New task (composerBox), only its parameters differ. R3576: the Quote's own switch, never
+  // the quoted task's authorization; R8385: Plan when the quoted task is a Plan, else Default.
+  return rst + `<details class="followup"${fold(`d-${k}`)}><summary>quote</summary>` + quoteDupNote(t) +
+    composerBox({ key: k, send: 'quote', qid: t.id, rows: 2, small: true, modify: t.discuss ? 'discuss' : '',
+      placeholder: 'Quote: what to do next with this result (Enter sends; empty + Allow changes = make what it proposed).',
+      label: 'Quote', title: 'Send this as a new task that quotes the result' }) + `</details>` +
     (t.unread || rw ? `<div class="row"><span class="grow"></span>${rw}${t.unread ? `<button class="small ok" data-read="${esc(t.id)}">Mark read</button>` : ''}</div>` : '');
+}
+// R14492 (R14389-1): ONE box for New task and Quote: text, images (R2820/R2855), Changes / Model / Effort, send and
+// clear after the send. The two differ only in these parameters: o.key (the box's key: its fields' data-k, its
+// images in boxImages), o.send ('task' -> /api/submit, 'quote' -> /api/quote of o.qid), o.rows, o.small, o.modify
+// (the switch to start on), o.model / o.effort (a New task draft's picks; else Default, R8141), o.born
+// (composer_age_ms, R2717), o.placeholder, o.label / o.title (the send button), o.discard (a Discard button).
+// Every field carries data-k, so a column redraw (rerender) and a self-reload (saveDrafts) keep what is in it;
+// every event is delegated (the boxes' events block), so a redraw that re-creates the box loses nothing.
+// Images live here (JS, not the DOM: the Quote's card re-renders every poll; too big for localStorage), by box key.
+const boxImages = {};   // box key -> [{ name, data: a data URL }]
+function boxChips(key) {
+  return (boxImages[key] || []).map((im, i) => `<span class="imgchip"><img src="${im.data}" alt=""><span class="nm">${esc(im.name)}</span>` +
+    `<button type="button" class="rm" data-rmimg="${esc(key)}" data-i="${i}" title="Remove">✕</button></span>`).join('');
+}
+function composerBox(o) {
+  const k = esc(o.key), sm = o.small ? ' small' : '', mo = modelOptions(o.model || '');
+  const eo = effortOptions(mo.sel, o.effort || '', ` data-k="${k}-effort"`);   // R4221; R14186-1: a slider
+  return `<div class="cbox" data-box="${k}" data-send="${o.send}"${o.qid ? ` data-qid="${esc(o.qid)}"` : ''}${o.born ? ` data-born="${o.born}"` : ''}>` +
+    `<textarea rows="${o.rows || 2}" data-k="${k}" data-enter="1" placeholder="${esc(o.placeholder || '')}"></textarea>` +
+    `<div class="imgchips"${(boxImages[o.key] || []).length ? '' : ' hidden'}>${boxChips(o.key)}</div>` +
+    `<input type="file" class="imgfile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>` +
+    `<div class="row"><button class="ghost${sm} addimg" type="button" data-addimg="${k}" title="Attach images (or paste / drop them here)">📎 Image</button>` +
+    modifySelect(`data-k="${k}-mod"`, o.modify || '') +   // R3576/R7652
+    `<select class="model small" data-k="${k}-model" aria-label="Model" title="Model for the new task"${mo.ms.length ? '' : ' hidden'}>${mo.html}</select>` +
+    `<span class="effort-pick small" title="Reasoning effort for the new task (only the levels the model takes)"${eo.ls.length ? '' : ' hidden'}>${eo.html}</span>` +
+    `<span class="grow"></span>` + (o.discard ? `<button class="ghost${sm}" type="button" data-discard="${k}">Discard</button>` : '') +
+    `<button class="${sm.trim()} primary" type="button" data-send-box="${k}" data-src="${k}" data-enter-btn="1" title="${esc(o.title || '')}">${esc(o.label)}</button></div></div>`;
 }
 // R10271 (R10238-2, the user in R10266): a card already Quoted with Allow changes warns as soon as its Quote box is
 // open, before the user sends another authorized Quote (two authorized Quotes split the same checklist twice,
@@ -1215,14 +1232,9 @@ function modifySelect(attr, cur) {
   const o = (v, l) => `<option value="${v}"${(cur || '') === v ? ' selected' : ''}>${l}</option>`;
   return `<select class="modify small" ${attr} aria-label="Changes" title="${MODIFY_TITLE}">${o('', 'Default')}${o('discuss', 'Plan')}${o('allow', 'Allow changes')}</select>`;
 }
-// R8385 (the user, R8347): a Quote of a Plan card starts on Plan, so each round of planning needs no pick; going
-// on to make it stays the user's own pick (Allow changes is never the default, R3576).
-function quoteModeOf(t) {
-  if (!(t.id in quoteModify)) quoteModify[t.id] = t.discuss ? 'discuss' : '';
-  return quoteModify[t.id];
-}
+// R8385 (the user, R8347): a Quote of a Plan card starts on Plan (followUp), so each round of planning needs no
+// pick; going on to make it stays the user's own pick (Allow changes is never the default, R3576).
 function modifyValue(v) { return v === 'allow' ? true : v === 'discuss' ? 'discuss' : false; }
-const quoteModify = {};   // quoted task id -> the Quote box's switch ('' / 'discuss' / 'allow'; JS, not the DOM: the card re-renders)
 const answerModify = {};  // R7096 A: question id -> its answer box's Allow changes switch (off unless ticked)
 // R883: the worker model is picked per task, under the New task / Quote box (the adapter's list, from the
 // state's daemon view). R8141: the three selects of a box (Changes, Model, Effort) look alike: class `small`, a
@@ -1277,90 +1289,82 @@ function refillEffort(mdl) { effortFill(mdl.parentElement && mdl.parentElement.q
 // composers: several open at once, drafts kept in this browser only
 function composers() { return store('composers') || []; }
 function saveComposers(list) { store('composers', list); }
+// R14492: a New task box is composerBox with send 'task' (key `nt-<draft key>`), in a card under #composers,
+// which no poll redraws; its draft (text, Changes, Model, Effort) is saved on every change (saveDraft, from the
+// boxes' events block). R2024: no workload picker: one AI workload per family; `@workload` in the text picks one.
 function addComposer(c) {
-  const tpl = $('#tpl-composer').content.firstElementChild.cloneNode(true);
-  tpl.dataset.key = c.key;
-  // R2024: no workload picker: one AI workload per family; `@workload` in the text still picks one
-  const ta = $('textarea', tpl), mod = $('select.modify', tpl);   // R3576/R7652: the draft's setting, else Default
-  ta.value = c.text || ''; mod.value = c.modify === true ? 'allow' : (c.modify || '');   // true: a draft from before R7652
-  const persist = () => { const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.text = ta.value; x.modify = mod.value; saveComposers(l); } };
-  ta.addEventListener('input', persist);
-  mod.addEventListener('change', persist);
-  tpl._born = c.born || Date.now();   // R2717: composer_age_ms in the trigger record
-  ta.addEventListener('keydown', e => { if (isSubmitKey(e)) { e.preventDefault(); submitComposer(tpl, e); } });
-  const mdl = $('select.model', tpl), mo = modelOptions(c.model || '');   // R883; R8141: the draft's pick, else Default
-  mdl.innerHTML = mo.html; mdl.hidden = !mo.ms.length;
-  mdl.addEventListener('change', () => { const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.model = mdl.value; saveComposers(l); } });
-  const eff = $('.effort-pick', tpl), eo = effortOptions(mdl.value, c.effort || '');   // R4221; R14186-1: a slider
-  eff.innerHTML = eo.html; eff.hidden = !eo.ls.length;
-  eff.addEventListener('input', () => { const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.effort = $('input.effort', eff).value; saveComposers(l); } });
-  $('.submit', tpl).addEventListener('click', e => submitComposer(tpl, e));
-  $('.close', tpl).addEventListener('click', () => removeComposer(c.key));
-  wireImages(tpl, ta);   // R2820: attach images (📎 button / paste / drag-drop) kept in-memory on the element
-  $('#composers').appendChild(tpl);
-  return tpl;
+  const el = document.createElement('div');
+  el.className = 'card composer'; el.dataset.key = c.key;
+  el.innerHTML = composerBox({ key: 'nt-' + c.key, send: 'task', rows: 3, born: c.born || Date.now(),   // R2717
+    modify: c.modify === true ? 'allow' : (c.modify || ''),   // true: a draft from before R7652
+    model: c.model, effort: c.effort,   // R883 / R4221: the draft's picks, else Default (R8141)
+    placeholder: 'Describe the task. Start with @workload to pick one, #type to tag it. (Enter submits, Shift+Enter new line)',
+    label: 'Submit', title: 'Post this as a new task', discard: true });
+  $('textarea', el).value = c.text || '';
+  $('#composers').appendChild(el);
+  return el;
 }
-// R2820: images the user attaches to a New-task composer. Kept only on the live element (`el._images`), not in
-// localStorage (too big). On submit they ride along as base64 data URLs; the server saves them to files and the
-// worker reads the file. PNG/JPG/GIF/WebP only, up to 8 per task.
+function saveDraft(box) {
+  const key = box.dataset.box.replace(/^nt-/, ''), l = composers(), x = l.find(y => y.key === key);
+  if (!x) return;
+  const eff = $('input.effort', box);
+  Object.assign(x, { text: $('textarea', box).value, modify: $('select.modify', box).value, model: $('select.model', box).value,
+    effort: eff ? eff.value : '' });
+  saveComposers(l);
+}
+// R2820 / R2855: images attached to a box (📎 / paste / drop), sent as base64 data URLs; the server saves them to
+// files and the worker reads the file. PNG/JPG/GIF/WebP only, up to 8 per task.
 const MAX_IMAGES = 8;
-function wireImages(el, ta) {
-  const file = $('.imgfile', el), chips = $('.imgchips', el);
-  el._images = [];
-  const draw = () => {
-    chips.hidden = !el._images.length;
-    chips.innerHTML = el._images.map((im, i) =>
-      `<span class="imgchip"><img src="${im.data}" alt=""><span class="nm">${esc(im.name)}</span>` +
-      `<button type="button" class="rm" data-rm="${i}" title="Remove">✕</button></span>`).join('');
-  };
-  const add = (files) => {
-    const imgs = [...(files || [])].filter(f => f.type && f.type.startsWith('image/'));
-    if (!imgs.length) return;
-    const room = MAX_IMAGES - el._images.length;
-    if (room <= 0) { toast(`At most ${MAX_IMAGES} images`, true); return; }
-    if (imgs.length > room) toast(`At most ${MAX_IMAGES} images`, true);
-    imgs.slice(0, room).forEach(f => {
-      const rd = new FileReader();
-      rd.onload = () => { el._images.push({ name: f.name || 'image', data: String(rd.result) }); draw(); };
-      rd.readAsDataURL(f);
-    });
-  };
-  $('.addimg', el).addEventListener('click', () => file.click());
-  file.addEventListener('change', () => { add(file.files); file.value = ''; });
-  chips.addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) { el._images.splice(+b.dataset.rm, 1); draw(); } });
-  ta.addEventListener('paste', e => { const fs = e.clipboardData && e.clipboardData.files; if (fs && [...fs].some(f => f.type.startsWith('image/'))) { e.preventDefault(); add(fs); } });
-  el.addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); el.classList.add('drop'); } });
-  el.addEventListener('dragleave', e => { if (e.target === el) el.classList.remove('drop'); });
-  el.addEventListener('drop', e => { el.classList.remove('drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); add(e.dataTransfer.files); } });
-}
-// R2855: images attached to a Quote composer, keyed by the quoted task id. Kept here (not on the DOM) because the
-// task card re-renders every poll; chips are redrawn from this map by drawAllQuoteChips() after each renderTasks.
-const quoteImages = {};
-function qImgs(id) { return quoteImages[id] || (quoteImages[id] = []); }
-function addQuoteImages(id, files) {
+function addBoxImages(key, files) {
   const imgs = [...(files || [])].filter(f => f.type && f.type.startsWith('image/'));
   if (!imgs.length) return;
-  const arr = qImgs(id), room = MAX_IMAGES - arr.length;
+  const arr = boxImages[key] || (boxImages[key] = []), room = MAX_IMAGES - arr.length;
   if (room <= 0) { toast(`At most ${MAX_IMAGES} images`, true); return; }
   if (imgs.length > room) toast(`At most ${MAX_IMAGES} images`, true);
   imgs.slice(0, room).forEach(f => {
     const rd = new FileReader();
-    rd.onload = () => { arr.push({ name: f.name || 'image', data: String(rd.result) }); drawQuoteChips(id); };
+    rd.onload = () => { arr.push({ name: f.name || 'image', data: String(rd.result) }); drawBoxChips(key); };
     rd.readAsDataURL(f);
   });
 }
-function drawQuoteChips(id) {
-  const chips = document.querySelector(`.imgchips[data-qi="${CSS.escape(id)}"]`);
-  if (!chips) return;
-  const arr = quoteImages[id] || [];
-  chips.hidden = !arr.length;
-  chips.innerHTML = arr.map((im, i) =>
-    `<span class="imgchip"><img src="${im.data}" alt=""><span class="nm">${esc(im.name)}</span>` +
-    `<button type="button" class="rm" data-qrm="${esc(id)}" data-i="${i}" title="Remove">✕</button></span>`).join('');
+function drawBoxChips(key) {
+  document.querySelectorAll(`.cbox[data-box="${CSS.escape(key)}"] > .imgchips`).forEach(c => {
+    c.hidden = !(boxImages[key] || []).length; c.innerHTML = boxChips(key);
+  });
 }
-function drawAllQuoteChips() {
-  document.querySelectorAll('.imgchips[data-qi]').forEach(c => drawQuoteChips(c.dataset.qi));
-  document.querySelectorAll('select[data-qmod]').forEach(x => { x.value = quoteModify[x.dataset.qmod] || ''; });   // R3576
+function boxOf(key) { return document.querySelector(`.cbox[data-box="${CSS.escape(key)}"]`); }
+// send what is in the box: New task -> /api/submit, Quote -> /api/quote (both endpoints as before)
+async function sendBox(box, btn, e) {
+  const key = box.dataset.box, quote = box.dataset.send === 'quote', ta = $('textarea', box), text = ta.value;
+  const images = (boxImages[key] || []).map(im => ({ name: im.name, data: im.data }));
+  const modify = modifyValue($('select.modify', box).value);   // R3576/R7652: true / false / 'discuss'
+  const eff = $('input.effort', box), model = $('select.model', box).value || null, effort = eff && eff.value || null;   // R883 / R4221
+  // R7440: images alone are enough (actions.IMAGE_TEXT); R3663: so is an empty Quote with Allow changes (actions.quote GRANT_TEXT)
+  if (!text.trim() && !images.length && !(quote && modify === true)) {
+    toast(quote ? 'Write what to do with this result first (or attach an image, or set Allow changes to have its proposal made)' : 'Empty task', true); return;
+  }
+  const trigger = Object.assign(clickTrigger(e), { focused: document.activeElement === ta, text_len: text.length },   // R2717
+    quote ? {} : { composer_age_ms: Date.now() - (+box.dataset.born || TRIG.load) });
+  const body = { text, modify, images, model, effort, trigger };
+  btn.disabled = true;
+  const r = quote ? await act('/api/quote', Object.assign({ id: box.dataset.qid }, body), () => null)   // R2638: the new card shows up flashed
+    : await act('/api/submit', Object.assign({ to: null }, body), x => x.to === 'user' ? `Posted ${x.id}: unrouted, pick a workload` : null);
+  btn.disabled = false;
+  if (!r) return;
+  if (quote) clearBox(key); else removeComposer(key.replace(/^nt-/, ''));
+  S.flash = r.id; render(true);
+}
+// R8141: after a send, text, images, Changes (back to what the box starts on), Model and Effort go back to Default
+function clearBox(key) {
+  delete boxImages[key];
+  document.querySelectorAll(`.cbox[data-box="${CSS.escape(key)}"]`).forEach(box => {
+    $('textarea', box).value = '';
+    const mod = $('select.modify', box), dflt = [...mod.options].find(x => x.defaultSelected);
+    mod.value = dflt ? dflt.value : '';
+    const eff = $('input.effort', box); if (eff) eff.value = '';   // R14186-1: the value first, then the slider from it
+    const mdl = $('select.model', box); mdl.value = ''; refillEffort(mdl);
+  });
+  drawBoxChips(key);
 }
 function newComposer() {
   const c = { key: Math.random().toString(36).slice(2, 10), text: '', to: '', born: Date.now() };
@@ -1369,25 +1373,8 @@ function newComposer() {
 }
 function removeComposer(key) {
   saveComposers(composers().filter(c => c.key !== key));
+  delete boxImages['nt-' + key];
   const el = document.querySelector(`.composer[data-key="${CSS.escape(key)}"]`); if (el) el.remove();
-}
-async function submitComposer(el, ev) {
-  const text = $('textarea', el).value;
-  const images = el._images || [];
-  if (!text.trim() && !images.length) { toast('Empty task', true); return; }
-  const ta = $('textarea', el);
-  const trigger = sendTrigger(ev, null, { composer_age_ms: Date.now() - (el._born || TRIG.load),
-                                          focused: document.activeElement === ta, text_len: text.length });   // R2717
-  const btn = $('.submit', el); btn.disabled = true;
-  const res = await act('/api/submit', { text, to: null,   // R7440: images-only -> actions.IMAGE_TEXT
- trigger,
-                                         modify: modifyValue($('select.modify', el).value),   // R3576/R7652
-                                         model: $('select.model', el).value || null,
-                                         effort: $('input.effort', el).value || null,   // R4221; R14186-1
-                                         images: images.map(im => ({ name: im.name, data: im.data })) },
-    r => r.to === 'user' ? `Posted ${r.id}: unrouted, pick a workload` : null);   // R2638: no leftover routing toast on a routed post; the card shows up with its flash highlight
-  btn.disabled = false;
-  if (res) { S.flash = res.id; removeComposer(el.dataset.key); render(true); }
 }
 // ------------------------------------------------------------------ alerts block (top of Sessions & processes)
 // R9064: the "Waiting on you" column is gone. What only it showed -- held daemon actions (Approve / Reject),
@@ -2524,42 +2511,44 @@ async function sendAttach(ev) {
 }
 
 // ------------------------------------------------------------------ events
-// R2855: Quote composers are re-rendered each poll, so their image inputs are wired by delegation (not per-element
-// like the New-task composer). The file picker, paste into the quote box, and drag-drop onto the card all feed
-// addQuoteImages(taskId, files).
+// R14492: the boxes' events (New task and Quote alike, composerBox), all delegated: a Quote box is re-created by
+// the poll's redraw. The file picker, paste into the box's text and drag-drop onto the box feed addBoxImages.
 document.addEventListener('change', e => {
-  if (e.target.matches && e.target.matches('select.model')) { refillEffort(e.target); return; }   // R4221
-  const m = e.target.closest('select[data-qmod]');   // R3576/R7652: the Quote box's switch
-  if (m) { quoteModify[m.dataset.qmod] = m.value; return; }
+  if (e.target.matches && e.target.matches('select.model')) refillEffort(e.target);   // R4221
   const am = e.target.closest('input[data-amod]');   // R7096 A: the answer box's Allow changes switch
   if (am) { answerModify[am.dataset.amod] = am.checked; return; }
-  const f = e.target.closest('.imgfile[data-qi]'); if (!f) return;
-  addQuoteImages(f.dataset.qi, f.files); f.value = '';
+  const box = e.target.closest('.cbox'); if (!box) return;
+  if (e.target.matches('.imgfile')) { addBoxImages(box.dataset.box, e.target.files); e.target.value = ''; }
+  if (box.dataset.send === 'task') saveDraft(box);
 });
-// R14186-1: the effort slider moved (capture: the value is set before a New task box's own listener keeps it)
+// R14186-1: the effort slider moved (capture: the value is set before a New task draft keeps it)
 document.addEventListener('input', e => { if (e.target.matches && e.target.matches('input.effort-range')) effortSlid(e.target); }, true);
+document.addEventListener('input', e => { const box = e.target.closest && e.target.closest('.cbox[data-send="task"]'); if (box) saveDraft(box); });
 document.addEventListener('paste', e => {
-  const ta = e.target.closest('textarea[data-qi]'); if (!ta) return;
+  const box = e.target.closest && e.target.closest('.cbox'); if (!box || e.target.tagName !== 'TEXTAREA') return;
   const fs = e.clipboardData && e.clipboardData.files;
-  if (fs && [...fs].some(f => f.type && f.type.startsWith('image/'))) { e.preventDefault(); addQuoteImages(ta.dataset.qi, fs); }
+  if (fs && [...fs].some(f => f.type && f.type.startsWith('image/'))) { e.preventDefault(); addBoxImages(box.dataset.box, fs); }
 });
 document.addEventListener('dragover', e => {
-  const el = e.target.closest('.followup[data-qi]'); if (!el) return;
+  const el = e.target.closest && e.target.closest('.cbox'); if (!el) return;
   if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); el.classList.add('drop'); }
 });
 document.addEventListener('dragleave', e => {
-  const el = e.target.closest('.followup[data-qi]'); if (el && !el.contains(e.relatedTarget)) el.classList.remove('drop');
+  const el = e.target.closest && e.target.closest('.cbox'); if (el && !el.contains(e.relatedTarget)) el.classList.remove('drop');
 });
 document.addEventListener('drop', e => {
-  const el = e.target.closest('.followup[data-qi]'); if (!el) return;
+  const el = e.target.closest && e.target.closest('.cbox'); if (!el) return;
   el.classList.remove('drop');
-  if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addQuoteImages(el.dataset.qi, e.dataTransfer.files); }
+  if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addBoxImages(el.dataset.box, e.dataTransfer.files); }
 });
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   const d = b.dataset;
-  if (d.qadd) { const f = document.querySelector(`.imgfile[data-qi="${CSS.escape(d.qadd)}"]`); if (f) f.click(); return; }   // R2855: Quote 📎
-  if (d.qrm) { qImgs(d.qrm).splice(+d.i, 1); drawQuoteChips(d.qrm); return; }   // R2855: remove one Quote image
+  // R14492: a box's 📎, ✕ on one image, Discard (New task) and send (Submit / Quote)
+  if (d.addimg) { const box = boxOf(d.addimg), f = box && $('.imgfile', box); if (f) f.click(); return; }
+  if (d.rmimg) { (boxImages[d.rmimg] || []).splice(+d.i, 1); drawBoxChips(d.rmimg); return; }
+  if (d.discard) { removeComposer(d.discard.replace(/^nt-/, '')); return; }
+  if (d.sendBox) { const box = b.closest('.cbox'); if (box) await sendBox(box, b, e); return; }
   if (d.route) { b.disabled = true; await act('/api/route', { id: d.route, to: d.to }, r => `${d.route} → ${r.to} as ${r.id}`); S.flash = null; return; }
   if (d.answer) {
     const ta = document.querySelector(`[data-k="${CSS.escape(d.src)}"]`); const text = ta ? ta.value : '';
@@ -2591,28 +2580,6 @@ document.addEventListener('click', async e => {
     b.disabled = true;
     await act('/api/rewind', { id: d.rewind }, x => x.state === 'queued' ? `${x.id}: ${x.message}`
       : `${x.id} not reverted (${x.state}); the lines are listed under Alerts (Sessions & processes)`);
-    b.disabled = false; return;
-  }
-  if (d.quote) {
-    const id = d.quote, ta = document.querySelector(`[data-k="${CSS.escape(d.src)}"]`), text = ta ? ta.value : '';
-    const modify = modifyValue(quoteModify[id]);   // R3576/R7652: the Quote box's own switch
-    // R3663: with Allow changes ticked an empty box sends "make the change it proposed" (actions.quote GRANT_TEXT)
-    // R7440: images alone are enough too (actions.quote IMAGE_TEXT)
-    if (!text.trim() && modify !== true && !(quoteImages[id] || []).length) { toast('Write what to do with this result first (or attach an image, or set Allow changes to have its proposal made)', true); return; }
-    b.disabled = true;
-    const images = d.quote ? (quoteImages[id] || []).map(im => ({ name: im.name, data: im.data })) : [];   // R2855
-    const msel = document.querySelector(`[data-k="${CSS.escape(d.src + '-model')}"]`), model = msel && msel.value || null;   // R883
-    const esel = document.querySelector(`[data-k="${CSS.escape(d.src + '-effort')}"]`), effort = esel && esel.value || null;   // R4221
-    const trigger = Object.assign(clickTrigger(e), { text_len: text.length });   // R2717
-    const r = await act('/api/quote', { id, text, modify, images, model, effort, trigger }, () => null);   // R2638: quote drops its leftover routing toast (the new card shows up flashed)
-    if (r) {   // R8141: text, Changes, Model and Effort all back to Default after the send
-      document.querySelectorAll(`[data-k="${CSS.escape(d.src)}"]`).forEach(x => { x.value = ''; });
-      if (esel) esel.value = '';   // R14186-1: the value first, then the slider is placed from it
-      if (msel) { msel.value = ''; refillEffort(msel); }
-      else if (esel) effortFill(esel.closest('.effort-pick'), '');
-      document.querySelectorAll(`select[data-qmod="${CSS.escape(id)}"]`).forEach(x => { x.value = ''; });
-      delete quoteImages[id]; delete quoteModify[id]; S.flash = r.id; render(true);
-    }
     b.disabled = false; return;
   }
   if (d.decide) {

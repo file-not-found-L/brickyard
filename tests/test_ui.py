@@ -1043,28 +1043,26 @@ class ServerTest(ServerBase):
     def test_page_has_the_modify_switch_and_no_authorize_button(self):   # R3576 / R3663: the page side of R3556
         js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
         # R7652: a three-way select (Default / Plan / Allow changes) replaced the checkbox; R8385: "Discuss only"
-        # is named Plan, and a Quote of a Plan card starts on Plan
-        self.assertIn('<select class="modify small"', html)
-        self.assertIn("quoteModify[t.id] = t.discuss ? 'discuss' : ''", js)
+        # is named Plan, and a Quote of a Plan card starts on Plan. R14492: New task and Quote share composerBox
+        # (its html: test_md_render ComposerBoxTests), so the select is drawn by modifySelect for both.
+        self.assertIn("modifySelect(`data-k=\"${k}-mod\"`, o.modify || '')", js)
+        self.assertIn("modify: t.discuss ? 'discuss' : ''", js)
         self.assertNotIn('Discuss only', html)
-        for opt in ('<option value="">Default</option>', '<option value="discuss">Plan</option>',
-                    '<option value="allow">Allow changes</option>'):
-            self.assertIn(opt, html)
+        for opt in ("o('', 'Default')", "o('discuss', 'Plan')", "o('allow', 'Allow changes')"):
+            self.assertIn(opt, js)
         self.assertNotIn('<input type="checkbox" class="modify">', html)
         self.assertNotIn('class="intent"', html)                       # the four-way dropdown is gone
         self.assertNotIn('select.intent', js)
-        self.assertIn("modify: modifyValue($('select.modify', el).value)", js)   # true / false / 'discuss'
+        self.assertIn("const modify = modifyValue($('select.modify', box).value);", js)   # true / false / 'discuss'
         self.assertIn("function modifyValue(v) { return v === 'allow' ? true : v === 'discuss' ? 'discuss' : false; }",
                       js)
-        self.assertIn("mod.value = c.modify === true ? 'allow' : (c.modify || '')", js)   # Default unless the draft set it
-        self.assertIn("if (m) { quoteModify[m.dataset.qmod] = m.value; return; }", js)   # the Quote switch is recorded
-        self.assertIn("const modify = modifyValue(quoteModify[id]);", js)
+        self.assertIn("modify: c.modify === true ? 'allow' : (c.modify || '')", js)   # Default unless the draft set it
         self.assertIn("if (am) { answerModify[am.dataset.amod] = am.checked; return; }", js)   # R7096: the answer's
         self.assertIn("{ id: d.pick, option: d.key, modify,", js)     # a pick sends the switch with it
         self.assertIn("{ id: d.answer, text, modify,", js)             # so does a typed answer
         for gone in ('grantButton', '/api/grant', 'Authorize changes', 'd.grant'):
             self.assertNotIn(gone, js)
-        self.assertIn("if (!text.trim() && modify !== true && !(quoteImages[id] || []).length) {", js)   # an empty Quote goes when Allow changes is on
+        self.assertIn("if (!text.trim() && !images.length && !(quote && modify === true)) {", js)   # an empty Quote goes when Allow changes is on
 
     def test_submit_records_trigger(self):   # R2717: what in the page sent it is kept on the post / done event
         from brickyard.itemview import item_lines
@@ -1102,9 +1100,9 @@ class ServerTest(ServerBase):
         self.assertIsNone(self.items()[q['id']]['model'])              # a Quote sends its own pick, not the quoted one's
         q2 = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on again', 'model': m})[1]
         self.assertEqual(self.items()[q2['id']]['model'], m)
-        js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
-        self.assertIn('select class="model small"', html)              # the composer's option row; R8141: same look as Changes
-        self.assertIn("d.src + '-model'", js)                          # the Quote box sends its select
+        js = self.c.get('/app.js')[1]
+        self.assertIn('<select class="model small" data-k="${k}-model"', js)   # composerBox's option row (R14492); R8141: same look as Changes
+        self.assertIn("model = $('select.model', box).value || null", js)       # either box sends its select
 
     def test_submit_effort(self):   # R4221: the effort picked next to the model; one it can't take = the default
         d = self.c.get('/api/state')[1]['sessions']['daemon']
@@ -1127,16 +1125,16 @@ class ServerTest(ServerBase):
         q2 = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on again', 'effort': 'low'})[1]
         self.assertEqual(self.items()[q2['id']]['effort'], 'low')
         js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
-        self.assertIn('span class="effort-pick small"', html)        # R14186-1: a slider, not a select
+        self.assertIn('span class="effort-pick small"', js)          # R14186-1: a slider, not a select (composerBox, R14492)
         self.assertNotIn('select class="effort', html + js)
         # R8141: each starts on Default ('') and goes back to it after a send; no remembered pick
         self.assertIn('<option value="">Default (${d.model ? esc(d.model) : \'CLI\'})</option>', js)
         self.assertIn('`Default${dflt ? ` (${dflt})` : \'\'}`', js)
-        self.assertIn("if (esel) esel.value = '';", js)
-        self.assertIn("if (msel) { msel.value = ''; refillEffort(msel); }", js)
+        self.assertIn("const eff = $('input.effort', box); if (eff) eff.value = '';", js)   # clearBox
+        self.assertIn("const mdl = $('select.model', box); mdl.value = ''; refillEffort(mdl);", js)
         for gone in ("store('model'", "store('effort'"):
             self.assertNotIn(gone, js)
-        self.assertIn("d.src + '-effort'", js)
+        self.assertIn("effort = eff && eff.value || null", js)         # either box sends its effort (sendBox, R14492)
         self.assertNotIn('Quote → new task', js)                       # the button just says Quote
         self.assertNotIn('model-select', js)                           # gone from the settings drawer's Account
         self.assertIn('worktrees-add', js)                             # Worktrees: a blank row only on Add

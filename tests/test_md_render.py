@@ -269,7 +269,8 @@ class DrawerTests(unittest.TestCase):
         self.assertNotIn(' open', re.search(r'<details class="round"[^>]*>', h).group(0))
         self.assertNotIn('second answer', early.group(1))                   # the last round open
         self.assertIn('second answer', h)
-        self.assertIn('data-quote="R1" data-src="dfu-R1"', h)              # its own Quote box key
+        self.assertIn('data-send-box="dfu-R1" data-src="dfu-R1"', h)       # its own Quote box key
+        self.assertIn('data-send="quote" data-qid="R1"', h)
         self.assertIn('data-rewind="R1"', h)
         self.assertIn('data-read="R1"', h)
         self.assertNotIn('data-expand', h)                                  # always expanded, no toggle
@@ -290,6 +291,55 @@ class DrawerTests(unittest.TestCase):
         self.assertNotIn('data-rewind', h)
         self.assertIn('data-read="N2"', h)
         self.assertIn('posted by w ·', h.replace('</b>', ''))
+
+
+COMPOSER = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const cut = (x, y) => src.slice(src.indexOf(x), src.indexOf(y));
+global.S = { state: { sessions: { daemon: { model: 'm-a', models: ['m-a', 'm-b'], effort_default: 'medium',
+  efforts: { '*': ['low', 'medium', 'high'] } } } } };
+// one eval: its const declarations (boxImages) are not seen outside it
+eval(cut('function esc(', 'function age(') + cut('const boxImages', 'function quoteDupNote(') +
+  cut('const MODIFY_TITLE', 'function modifyValue(') + cut('function modelOptions(', '// composers: several open') + `
+boxImages['fu-R1'] = [{ name: 'a.png', data: 'data:image/png;base64,AA' }];
+const p = { placeholder: 'P', label: 'L', title: 'T' };
+process.stdout.write(JSON.stringify({
+  task: composerBox(Object.assign({ key: 'nt-x', send: 'task', rows: 3, born: 5, modify: 'allow', model: 'm-b',
+    effort: 'high', discard: true }, p)),
+  quote: composerBox(Object.assign({ key: 'fu-R1', send: 'quote', qid: 'R1', rows: 2, small: true, modify: 'discuss' }, p)),
+}));`);
+"""
+
+
+@unittest.skipUnless(shutil.which('node'), 'node not installed')
+class ComposerBoxTests(unittest.TestCase):
+    """R14492 (R14389-1): New task and Quote are one box (composerBox); they differ only in its parameters."""
+
+    def test_both_boxes_are_the_same_box(self):
+        r = subprocess.run(['node', '-e', COMPOSER, APP], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, encoding='utf-8')
+        if r.returncode:
+            raise AssertionError(r.stderr)
+        out = json.loads(r.stdout)
+        for name, key in (('task', 'nt-x'), ('quote', 'fu-R1')):
+            h = out[name]
+            for part in (f'data-box="{key}" data-send="{name}"', f'data-k="{key}" data-enter="1"', 'class="imgfile"',
+                         f'data-addimg="{key}"', f'data-k="{key}-mod"', f'data-k="{key}-model"',
+                         f'data-k="{key}-effort"', f'data-send-box="{key}" data-src="{key}" data-enter-btn="1"'):
+                self.assertIn(part, h, name)
+        t, q = out['task'], out['quote']
+        self.assertIn('<option value="allow" selected>', t)              # a draft's picks
+        self.assertIn('<option value="m-b" selected>', t)
+        self.assertIn('class="effort" data-k="nt-x-effort" value="high"', t)
+        self.assertIn('data-born="5"', t)
+        self.assertIn('data-discard="nt-x"', t)
+        self.assertIn('<option value="discuss" selected>', q)            # R8385: a Quote of a Plan starts on Plan
+        self.assertIn('data-qid="R1"', q)
+        self.assertNotIn('data-discard', q)
+        self.assertIn('data-rmimg="fu-R1" data-i="0"', q)               # images drawn from boxImages, by box key
+        self.assertIn('<div class="imgchips">', q)
+        self.assertIn('<div class="imgchips" hidden>', t)
 
 
 EFFORT = r"""

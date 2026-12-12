@@ -166,8 +166,7 @@ details.gw-list > summary { cursor: pointer; font-weight: 600; }
 .gw-tools { gap: 4px 6px; margin: 4px 0 2px; }
 .gw-tools code { font-size: 11.5px; }
 .composer { border-style: dashed; border-color: var(--accent); }
-.composer.drop { background: var(--info-bg); }
-.followup.drop { background: var(--info-bg); border-radius: 6px; }   /* R2855: drag images onto a Quote box */
+.cbox.drop { background: var(--info-bg); border-radius: 6px; }   /* R2855 / R14492: drag images onto a New task or Quote box */
 .imgchips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
 .imgchip { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; padding: 2px 4px 2px 2px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel2); font-size: 12px; }
 .imgchip img { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; display: block; }

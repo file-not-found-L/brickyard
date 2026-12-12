@@ -369,8 +369,9 @@ class FollowUpTest(ServerBase):
             js = fh.read()
         # R3576: the page's dropdown became the Allow changes switch; the Quote box sends its own boolean
         self.assertNotIn('select.intent', js)
-        self.assertIn("act('/api/quote', { id, text, modify, images, model, effort, trigger }", js)   # R4221: + effort
-        self.assertIn('const modify = modifyValue(quoteModify[id])', js)
+        self.assertIn("const body = { text, modify, images, model, effort, trigger };", js)   # R4221: + effort; R14492: both boxes
+        self.assertIn("act('/api/quote', Object.assign({ id: box.dataset.qid }, body)", js)
+        self.assertIn("const modify = modifyValue($('select.modify', box).value);", js)
 
     def test_quote_carries_the_thread(self):   # R4233/R4282: every earlier round in full, laid out at claim
         from brickyard.itemview import item_lines
@@ -577,9 +578,9 @@ class FollowUpTest(ServerBase):
                                                     'images': [{'data': 'data:image/tiff;base64,AAAA'}]})[0], 400)
         self.assertEqual(len(self.items()), before)
         js = self.c.get('/app.js')[1]
-        self.assertIn('data-qadd', js)                            # the Quote box has a 📎 button
-        self.assertIn('addQuoteImages', js)
-        self.assertIn('quoteImages', js)                          # and sends them on the /api/quote call
+        self.assertIn('data-addimg', js)                          # the box (Quote and New task alike, R14492) has a 📎 button
+        self.assertIn('addBoxImages', js)
+        self.assertIn('const images = (boxImages[key] || [])', js)   # and sends them on the /api/quote call
 
     def test_rewind(self):
         """R2051/R2054: the program reverts, no agent: nothing recorded to revert -> refused, no new item.
