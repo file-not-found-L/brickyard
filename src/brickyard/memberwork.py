@@ -142,7 +142,8 @@ def cards(fdir, member):
              if it['state'] == 'open' and deps_done(it, items)]
     held = [_row(it) for it in mine if it['state'] == 'claimed' and it.get('member') == member]
     host = {'cooperate': bool(members.cooperate_brief(fdir).get('enabled')), 'merge': merge_state(fdir, items)}
-    return {'ready': ready, 'held': held, 'host': host}
+    # R14531: `member` = whose token this is (the executor's RemoteBoard.member: it starts cards assigned to them)
+    return {'ready': ready, 'held': held, 'host': host, 'member': member}
 
 
 HOLD_MAX_S = 25      # R10318: longest a held /api/member/cards waits (under common proxy idle timeouts)

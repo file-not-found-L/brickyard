@@ -195,10 +195,10 @@ def main(argv=None):
     def sibling(d):   # R1537/R2584: another board family (sibling or a registered family_root), its runtime from families.<name>
         srt, swhy = (None, 'attach disabled (--no-attach)') if a.no_attach else load_runtime_for(d)
         return App(d, srt, swhy)
-    from .. import runner
+    from .. import memberhome
     try:
         srv = make_server(fdir, a.host, a.port, rt, why, family_factory=sibling,
-                          runner_home=runner.console_status().get('home'))
+                          runner_home=memberhome.console_status().get('home'))
     except OSError as e:   # R7782: the port is taken (most often by the console already running): do not run twice
         print(f'ui: cannot bind {a.host}:{a.port} ({e}); another console (or program) holds it. '
               f'Not starting a second one.', file=sys.stderr, flush=True)

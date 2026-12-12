@@ -12,7 +12,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
-from brickyard import members, memberwork, remote, runner  # noqa: E402
+from brickyard import memberhome, members, memberwork, remote, runner  # noqa: E402
 from brickyard.daemon.registry import Registry  # noqa: E402
 from test_ui import ServerBase  # noqa: E402
 
@@ -331,11 +331,11 @@ class RunnerTest(ServerBase):
         """R10582: the member's console reads the runner's status.json via GET /api/runner (owner only):
         running or not, the cards in hand, how the last call to the host went."""
         cfgfile = os.path.join(self.tmp.name, 'runner.json')
-        old = runner.CONFIG
-        runner.CONFIG = cfgfile
-        self.addCleanup(setattr, runner, 'CONFIG', old)
+        old = memberhome.CONFIG
+        memberhome.CONFIG = cfgfile
+        self.addCleanup(setattr, memberhome, 'CONFIG', old)
         # no config: the default home, kept off this machine's real runner home (its live status.json)
-        mock.patch.dict(runner.DEFAULTS, home=os.path.join(self.tmp.name, 'no-runner-home')).start()
+        mock.patch.dict(memberhome.DEFAULTS, home=os.path.join(self.tmp.name, 'no-runner-home')).start()
         self.addCleanup(mock.patch.stopall)
         code, none, _ = self.c.get('/api/runner')
         self.assertEqual(code, 200, none)
@@ -352,11 +352,11 @@ class RunnerTest(ServerBase):
         r.host = runner.Host(self.c.base, 'fam', self.tok)
         r.tick()
         self.assertTrue(self.c.get('/api/runner')[1]['status']['contact']['ok'])
-        later = runner.console_status(clock=lambda: time.time() + 3600)    # no poll for an hour: not running
+        later = memberhome.console_status(clock=lambda: time.time() + 3600)    # no poll for an hour: not running
         self.assertFalse(later['running'])
         r.stopped = True
         r.save_status()
-        self.assertFalse(runner.console_status()['running'])
+        self.assertFalse(memberhome.console_status()['running'])
         self.assertEqual(self.c.get('/api/runner', headers={'X-Forwarded-For': '203.0.113.9'})[0], 403)
 
     def test_cooperate_off_and_merge_queue_stopped_are_shown(self):
@@ -804,7 +804,7 @@ class RunnerBaseTest(unittest.TestCase):
         return path
 
     def test_default_is_the_remote_default_branch(self):
-        self.assertIsNone(runner.DEFAULTS['base'])
+        self.assertIsNone(memberhome.DEFAULTS['base'])
         repo = runner.Repo(self.new, self.home)
         repo.pull()
         self.assertEqual(repo.base, 'main')

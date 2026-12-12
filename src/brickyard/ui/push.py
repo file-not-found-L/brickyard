@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 
-from .. import members, runner, wakeup
+from .. import memberhome, members, wakeup
 from ..control.common import paths
 from ..daemon.registry import runtime_dir
 from . import sharedproxy
@@ -109,7 +109,7 @@ class Push:
         """This machine's member runner status without its clock fields (rewritten at every runner call)."""
         if not self.runner_home:
             return None
-        r = runner.console_status()
+        r = memberhome.console_status()
         st = dict(r.get('status') or {})
         st.pop('t', None)
         if isinstance(st.get('contact'), dict):

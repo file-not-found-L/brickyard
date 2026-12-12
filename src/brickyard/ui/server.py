@@ -116,7 +116,7 @@ POST /api/member/guard     {api, instance}            -> {unauthorized, held}: w
                            cause gate read of the board (R14520; the paths stay on the member's machine)
 POST /api/assign           {id, member|null}          owner only: whose runner works a card (null: the daemon)
 
-R10582 (R10564-5): GET /api/runner, owner only, no family: this machine's member runner (runner.console_status:
+R10582 (R10564-5): GET /api/runner, owner only, no family: this machine's member runner (memberhome.console_status:
 running?, cards in hand, the last call to the host), shown in the Sessions column beside a shared board.
 """
 import hashlib
@@ -128,7 +128,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import gitserve, identity, members, memberwork, runner, wakeup
+from .. import gitserve, identity, members, memberhome, memberwork, wakeup
 from ..board import ITEM_ID_RE, Board, BoardError, reader_of, split_family_id
 from ..control.common import paths
 from ..daemon.registry import runtime_dir
@@ -860,7 +860,7 @@ def make_handler(fams):
                     self._send(304 if body is None else 200, body or b'', etag=tag)
                 return self._guard(state)
             if u.path == '/api/runner':   # R10582: this machine's runner, whatever family the page shows
-                return self._guard(lambda: self._send(200, runner.console_status()))
+                return self._guard(lambda: self._send(200, memberhome.console_status()))
             routes = {
                 '/api/families': lambda app: {'families': fams.info(app)},
                 '/api/tasks': lambda app: self._tasks(app, q, member),

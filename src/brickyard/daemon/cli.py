@@ -462,21 +462,46 @@ def _auto_self_restart(fdir, rec, changed, log):
 
 def cmd_executor(a, fdir):
     """R14519: tick in executor mode (core_executor) every `--every` seconds; the board is the host's API
-    (boardport.RemoteBoard, kept across ticks: its event cursor). A host it cannot reach skips that tick."""
+    (boardport.RemoteBoard, kept across ticks: its event cursor). A host it cannot reach skips that tick.
+    R14531: `--member [runner.json]` = a member's machine (memberhome.Home): the clones, the family folder, the
+    member name and the settings file come from the runner's config, this machine's budget overrides the policy,
+    and status.json is rewritten after every tick for the member's console."""
     from .boardport import RemoteBoard, remote_config
-    pol = load_policy(fdir)
+    home, over = None, None
+    if a.member:
+        from .. import memberhome
+        try:
+            home = memberhome.Home(memberhome.load_config(a.member))
+            fdir, a.remote, over = home.prepare()
+        except (memberhome.MemberError, ValueError) as e:
+            print(f'executor: {e}', file=sys.stderr)
+            return 2
+    elif not a.remote:
+        print('executor: give --remote <settings file> or --member [runner.json]', file=sys.stderr)
+        return 2
+    pol = load_policy(fdir, over)
     rt = make_runtime(a, pol)
     port = RemoteBoard(remote_config(a.remote), clock=_now)
-    while True:
-        try:
-            _print_actions(tick(fdir, rt, dry_run=a.dry_run, port=port, executor=True), a)
-        except BoardError as e:
+    try:
+        while True:
+            err = None
+            try:
+                _print_actions(tick(fdir, rt, dry_run=a.dry_run, policy=load_policy(fdir, over), port=port,
+                                    executor=True), a)
+            except BoardError as e:
+                if a.once and home is None:
+                    raise
+                err = e
+                print(f'executor: {e}', file=sys.stderr)
+            if home is not None:
+                home.after_tick(err, every_s=int(max(1.0, a.every)) * 2)
             if a.once:
-                raise
-            print(f'executor: {e}', file=sys.stderr)
-        if a.once:
-            return 0
-        time.sleep(max(1.0, a.every))
+                return 0 if err is None else 1
+            time.sleep(max(1.0, a.every))
+    finally:
+        if home is not None:      # R10582: the console says "stopped" at once, not when the status goes stale
+            home.stopped = True
+            home.save_status()
 
 
 def cmd_status(a, fdir):
@@ -566,7 +591,10 @@ def _parser():
         s.add_argument('--json', action='store_true')
     s = sub.add_parser('executor', help="R14519: a member's executor: only the working half of the daemon, every "
                                         "board call over the host's /api/member/* (core_executor)")
-    s.add_argument('--remote', required=True, help='JSON file: url, family, token, member (root optional)')
+    s.add_argument('--remote', help='JSON file: url, family, token, member (root optional)')
+    s.add_argument('--member', nargs='?', const=os.path.join('~', '.brickyard', 'runner.json'), metavar='CONFIG',
+                   help="R14531: a member's machine: set up from the runner's config (default "
+                        "~/.brickyard/runner.json; memberhome)")
     s.add_argument('--every', type=float, default=15.0, help='seconds between ticks (default 15)')
     s.add_argument('--once', action='store_true', help='one tick, then exit')
     s.add_argument('--dry-run', action='store_true')

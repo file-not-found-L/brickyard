@@ -58,7 +58,6 @@ import datetime
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -66,49 +65,19 @@ import time
 import urllib.error
 import urllib.request
 
-from . import gitserve, launcher, members, memberwork, remote
+from . import launcher, memberwork, remote
 from .lock import FileLock
 from .winproc import quiet_kw
+# R14531 (R14507-4): the machine side (config, clones, identity, status) lives in memberhome, which the executor
+# (`daemon executor --member`) uses; the runner keeps only its own loop until it is switched to the executor
+from .memberhome import (CONFIG, KnowledgeRepo, Repo, git_env, identity, load_config, show_status,
+                         write_json)
+from .memberhome import MemberError as RunnerError
 
-CONFIG = os.path.join('~', '.brickyard', 'runner.json')
-DEFAULTS = {
-    'url': members.PUBLIC_URL,     # the owner's console, as members reach it
-    'family': None,                # the board's family name on the host
-    'token': None,                 # this member's token (abm_...)
-    'family_dir': None,            # or: a family folder here that joined the board (url, token, family)
-    'base': None,                  # R11349: null = the code repository's default branch (origin/HEAD); or a name
-    'home': os.path.join('~', '.brickyard', 'runner'),   # clone, worktrees, results, pending, status, spend
-    'name': None,                  # this runner's name in instance ids (default: the host name)
-    'max_concurrent_turns': 1,
-    'usd_per_day': None,           # null: no cap
-    'poll_s': 30,
-    'hold_s': memberwork.HOLD_MAX_S,   # R10318: ask the host to hold the cards call this long (0: plain polling)
-    'heartbeat_s': 120,
-    'lease_s': memberwork.MEMBER_LEASE_S,
-    'turn_timeout_s': 3600,
-    'agent': None,                 # the agent command (brief on stdin); null: Repo.default_agent
-    'update_s': 300,               # R10306-1: check the clone for a new master this often when idle (0: never);
-                                   # R14214: only until the host names its code sha in a cards reply
-}
 RESTART = launcher.RESTART        # the child's exit code asking the launcher to start it again on the new code
 CHILD_ENV = launcher.ENV
-PRE_PUSH = """#!/bin/sh
-# brickyard runner (R9179): this clone pushes only card branches ab/<id>, never master or another branch
-while read local_ref local_sha remote_ref remote_sha; do
-  case "$remote_ref" in
-    refs/heads/ab/*) ;;
-    *) echo "brickyard runner: refusing to push $remote_ref (only refs/heads/ab/<card id>)" >&2; exit 1;;
-  esac
-done
-exit 0
-"""
 ID_RE = re.compile(r'[A-Z]\d+')
-NOREPLY_RE = re.compile(r'^(\d+\+)?[^@\s]+@users\.noreply\.github\.com$', re.I)   # GitHub's private commit email
 API_REFUSED_RE = re.compile(r'this host speaks api (\d+)')    # memberwork.check_api's 409 (R10306-3)
-
-
-class RunnerError(Exception):
-    pass
 
 
 class Unreachable(RunnerError):
@@ -119,44 +88,6 @@ class HostError(RunnerError):
     def __init__(self, http, msg):
         super().__init__(f'{http}: {msg}')
         self.http, self.msg = http, msg
-
-
-# ------------------------------------------------------------------ config
-def load_config(path=None, override=None):
-    path = os.path.expanduser(path or CONFIG)
-    cfg = dict(DEFAULTS)
-    if os.path.exists(path):
-        with open(path, encoding='utf-8-sig') as fh:
-            data = json.load(fh)
-        if not isinstance(data, dict):
-            raise RunnerError(f'{path}: not a JSON object')
-        old = [k for k in ('repo', 'knowledge_repo') if k in data]
-        if old:   # R12045 (R11511-3): the old setup's GitHub URLs; both clones now come only from the host
-            raise RunnerError(f'{path}: delete {" and ".join(old)}: the code and the knowledge now come only from '
-                              'the host\'s address (no GitHub clone URL, no collaborator invite), the runner '
-                              'repoints its clones by itself')
-        unknown = sorted(set(data) - set(DEFAULTS))
-        if unknown:
-            raise RunnerError(f'{path}: unknown keys {", ".join(unknown)} (known: {", ".join(DEFAULTS)})')
-        cfg.update(data)
-    cfg.update(override or {})
-    if cfg['family_dir']:
-        fdir = os.path.expanduser(cfg['family_dir'])
-        co = members.coordinator(fdir)
-        cfg['url'] = co.get('url') or cfg['url']
-        cfg['token'] = cfg['token'] or co.get('token')
-        cfg['family'] = cfg['family'] or members.joining_status(fdir).get('family')
-    missing = [k for k in ('url', 'token', 'family') if not cfg.get(k)]
-    if missing:
-        raise RunnerError(f'{path}: set {", ".join(missing)} (the token and family name come with joining the '
-                          'board)')
-    # R11547-1 / R12045: both clones come only from the host's git service, the member token in a request header
-    # (git_env); `override` may name other URLs (tests), the config file may not
-    cfg['repo'] = cfg.get('repo') or gitserve.remote_url(cfg['url'], cfg['family'], 'code')
-    cfg['knowledge_repo'] = cfg.get('knowledge_repo') or gitserve.remote_url(cfg['url'], cfg['family'], 'knowledge')
-    cfg['home'] = os.path.abspath(os.path.expanduser(cfg['home']))
-    cfg['name'] = re.sub(r'[^A-Za-z0-9_-]', '', cfg['name'] or socket.gethostname())[:20] or 'runner'
-    return cfg
 
 
 # ------------------------------------------------------------------ the host board
@@ -188,247 +119,6 @@ class Host:
             raise Unreachable(f'cannot reach the host board at {self.url}: {getattr(e, "reason", e)}') from None
 
 
-# ------------------------------------------------------------------ the runner's clone
-def git_env(cfg):
-    """R11547-1: -> the environment of the clones' git calls: the member token as a request header for the host's
-    git service only (gitserve.auth_env); a clone of another URL gets nothing from it."""
-    return gitserve.auth_env(cfg['url'], cfg['token'])
-
-
-def git(args, cwd, timeout=600, env=None):
-    p = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, encoding='utf-8',
-                       errors='replace', timeout=timeout, env=env, **quiet_kw())
-    if p.returncode:
-        raise RunnerError(f'git {" ".join(args)}: {(p.stderr or p.stdout).strip()[:500]}')
-    return p.stdout.strip()
-
-
-class Repo:
-    """The runner's own clone (home/repo) and one worktree per card (home/wt/<id>, branch ab/<id>)."""
-
-    def __init__(self, url, home, base=None, env=None):
-        self.url, self.home, self.want = url, home, base
-        self.env = env                   # R11547-1: git_env, the member token for the host's git service
-        self.base = base or None         # R11349: the branch in use; None until pull() read origin's default
-        self.path = os.path.join(home, 'repo')
-        self.lock = threading.Lock()     # clone-wide git (fetch, worktree add/remove) one at a time
-
-    def ensure(self):
-        if not os.path.isdir(os.path.join(self.path, '.git')):
-            os.makedirs(self.home, exist_ok=True)
-            git(['clone', '--no-tags', self.url, self.path], cwd=self.home, timeout=1800, env=self.env)
-        elif self.url and git(['remote', 'get-url', 'origin'], cwd=self.path) != self.url:
-            # R11349: the config names another repository (the private dev one gave way to the public one):
-            # follow it; the branch is resolved again after the fetch
-            git(['remote', 'set-url', 'origin', self.url], cwd=self.path)
-            try:                         # the old default: resolve() asks the new remote after the fetch
-                git(['remote', 'set-head', 'origin', '--delete'], cwd=self.path)
-            except RunnerError:
-                pass
-        hooks = os.path.join(self.path, '.git', 'hooks')
-        os.makedirs(hooks, exist_ok=True)
-        with open(os.path.join(hooks, 'pre-push'), 'w', encoding='utf-8', newline='\n') as fh:
-            fh.write(PRE_PUSH)
-        git(['config', 'core.hooksPath', hooks.replace('\\', '/')], cwd=self.path)   # over a global hooksPath
-
-    def resolve(self):
-        """R11349 -> the base branch: the config's `base` when it names one (it must exist on origin: else a clear
-        error, e.g. an old base=master after the repository moved to main), else origin's default branch
-        (refs/remotes/origin/HEAD, asked of the remote once when the clone has none)."""
-        if self.want:
-            if not self._has(f'refs/remotes/origin/{self.want}'):
-                raise RunnerError(
-                    f'runner.json says base={self.want}, but {self.url} has no branch {self.want}'
-                    f'{" (its default branch is " + self._default() + ")" if self._default() else ""}: '
-                    f'delete the "base" line (the runner then follows the remote\'s default branch) or name a branch it has')
-            return self.want
-        name = self._default()
-        if not name:
-            git(['remote', 'set-head', 'origin', '--auto'], cwd=self.path, timeout=1800, env=self.env)
-            name = self._default()
-        if not name:
-            raise RunnerError(f'{self.url}: cannot tell its default branch; set "base" in runner.json')
-        return name
-
-    def _default(self):
-        try:
-            ref = git(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], cwd=self.path)
-        except RunnerError:
-            return ''
-        name = ref[len('refs/remotes/origin/'):] if ref.startswith('refs/remotes/origin/') else ''
-        return name if name and self._has(ref) else ''
-
-    def pull(self):
-        """Fetch origin and move the clone's checkout to origin/<base> (fast-forward only; R11349: a checkout on
-        another branch, e.g. master after base became main, is switched to base first)."""
-        with self.lock:
-            self.ensure()
-            git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800, env=self.env)
-            self.base = self.resolve()
-            if git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=self.path) != self.base:
-                git(['checkout', '-q', '-B', self.base, '--track', f'origin/{self.base}'], cwd=self.path)
-            git(['merge', '--ff-only', f'origin/{self.base}'], cwd=self.path)
-
-    def _has(self, ref):
-        return _has(self.path, ref)
-
-    def worktree(self, item_id):
-        """-> the worktree path for card `item_id` on branch ab/<id>: kept from a run that stopped half way,
-        else from the local branch, else from the branch an earlier run pushed, else from origin/<base>."""
-        branch, path = f'ab/{item_id}', os.path.join(self.home, 'wt', item_id)
-        with self.lock:
-            if os.path.isdir(path) and git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=path) == branch:
-                return path
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            git(['worktree', 'prune'], cwd=self.path)
-            if self._has(f'refs/heads/{branch}'):
-                git(['worktree', 'add', path, branch], cwd=self.path)
-            else:
-                start = f'origin/{branch}' if self._has(f'refs/remotes/origin/{branch}') else f'origin/{self.base}'
-                git(['worktree', 'add', '--no-track', '-b', branch, path, start], cwd=self.path)
-        return path
-
-    def adapter(self):
-        """-> adapter.json of the adapter adapters/default_runtime.json names, from this clone."""
-        with open(os.path.join(self.path, 'adapters', 'default_runtime.json'), encoding='utf-8') as fh:
-            folder = os.path.dirname(json.load(fh)['adapter'].split(':')[0])
-        with open(os.path.join(self.path, folder, 'adapter.json'), encoding='utf-8') as fh:
-            return json.load(fh)
-
-    def pick_args(self):
-        """R10226: -> the adapter's `runner_pick` ({'model'|'effort': [arg, ...] with '{}' for the value,
-        'refused': {'model'|'effort': regex of the agent's output when this machine cannot take it}}), else {}."""
-        try:
-            spec = self.adapter().get('runner_pick')
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return {}
-        return spec if isinstance(spec, dict) else {}
-
-    def own_picks(self):
-        """R12888-1 (R12926): -> {'model'?, 'effort'?} this member's own console starts its work with by default:
-        the model of this machine's accounts file (the console's `Default (<model>)`; none = the CLI's own) and
-        the clone adapter's `default_effort` (`Default (medium)`). A card's model / effort is the owner's own
-        setting and never reaches here (memberwork._row)."""
-        from . import accounts
-        out = {}
-        try:
-            m = accounts.model()
-        except (OSError, ValueError, TypeError, AttributeError):
-            m = None
-        try:
-            e = self.adapter().get('default_effort')
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            e = None
-        for k, v in (('model', m), ('effort', e)):
-            if isinstance(v, str) and v.strip():
-                out[k] = v.strip()
-        return out
-
-    def default_agent(self):
-        """-> the `runner_agent` command of the adapter adapters/default_runtime.json names, from this clone."""
-        try:
-            cmd = self.adapter()['runner_agent']
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-            raise RunnerError(f'no agent command: set "agent" in the config (the clone names none: {e!r})') from None
-        if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd)):
-            raise RunnerError('the adapter\'s runner_agent is not a list of strings: set "agent" in the config')
-        return cmd
-
-    def email(self):
-        """R12041: -> the user.email the agents' commits in this clone carry (its own config, else the global
-        one), '' when none is set."""
-        try:
-            return git(['config', 'user.email'], cwd=self.path)
-        except RunnerError:
-            return ''
-
-    def head(self):
-        return git(['rev-parse', 'HEAD'], cwd=self.path)
-
-    def code_root(self):
-        """R10306-1: -> <clone>/src when the clone is brickyard's own repository (the runner can run from it)."""
-        src = os.path.join(self.path, 'src')
-        return src if os.path.isfile(os.path.join(src, 'brickyard', 'runner.py')) else None
-
-    def drop(self, item_id):
-        path = os.path.join(self.home, 'wt', item_id)
-        with self.lock:
-            try:
-                git(['worktree', 'remove', '--force', path], cwd=self.path)
-            except RunnerError:
-                pass
-            try:
-                git(['branch', '-D', f'ab/{item_id}'], cwd=self.path)
-            except RunnerError:
-                pass
-
-
-class KnowledgeRepo:
-    """R11202 (R11095-1b): the runner's clone of the family's knowledge repository (home/knowledge-repo), the
-    knowledge home (knowledge/, skills/) of the runner's own briefs. R12075: a card's agent writes in a worktree of
-    its own (worktree: home/kwt/<id>, branch ab/<id>), never in the clone's checkout; its `ab done` pushes that
-    branch to the host (remote.knowledge_delivery), which takes it into the knowledge repository."""
-
-    def __init__(self, url, home, env=None):
-        self.url, self.home, self.env = url, home, env
-        self.path = os.path.join(home, 'knowledge-repo')
-        self.lock = threading.Lock()
-
-    def pull(self):
-        """Clone it when missing, else fetch origin and fast-forward the checked-out branch to its upstream
-        (R11547-1: a clone of another URL, the old GitHub one, follows the config's)."""
-        with self.lock:
-            if not os.path.isdir(os.path.join(self.path, '.git')):
-                os.makedirs(self.home, exist_ok=True)
-                git(['clone', '--no-tags', self.url, self.path], cwd=self.home, timeout=1800, env=self.env)
-                return
-            if git(['remote', 'get-url', 'origin'], cwd=self.path) != self.url:
-                git(['remote', 'set-url', 'origin', self.url], cwd=self.path)
-            git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800, env=self.env)
-            git(['merge', '--ff-only', '@{u}'], cwd=self.path)
-
-    def base(self):
-        """-> origin/<the branch the clone has checked out> (the host's knowledge branch)."""
-        return 'origin/' + git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=self.path)
-
-    def worktree(self, item_id):
-        """R12075 -> (path, base) of card `item_id`'s knowledge worktree home/kwt/<id> on branch ab/<id>: kept from
-        a run that stopped half way, else from the local branch, else from the branch an earlier run pushed, else
-        from the base."""
-        branch, path = f'ab/{item_id}', os.path.join(self.home, 'kwt', item_id)
-        with self.lock:
-            base = self.base()
-            if os.path.isdir(path) and git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=path) == branch:
-                return path, base
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            git(['worktree', 'prune'], cwd=self.path)
-            if _has(self.path, f'refs/heads/{branch}'):
-                git(['worktree', 'add', path, branch], cwd=self.path)
-            else:
-                pushed = f'refs/remotes/origin/{branch}'
-                git(['worktree', 'add', '--no-track', '-b', branch, path,
-                     pushed if _has(self.path, pushed) else base], cwd=self.path)
-        return path, base
-
-    def drop(self, item_id):
-        """The card was handed in: its knowledge worktree and local branch go (the host has what it pushed)."""
-        with self.lock:
-            for args in (['worktree', 'remove', '--force', os.path.join(self.home, 'kwt', item_id)],
-                         ['branch', '-D', f'ab/{item_id}']):
-                try:
-                    git(args, cwd=self.path)
-                except RunnerError:
-                    pass
-
-
-def _has(repo, ref):
-    try:
-        git(['rev-parse', '--verify', '--quiet', ref + '^{commit}'], cwd=repo)
-        return True
-    except RunnerError:
-        return False
-
-
 # ------------------------------------------------------------------ the agent
 PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the folder brickyard is imported from
 
@@ -454,14 +144,6 @@ def remote_cfg(cfg, inst, clone, worktree=None, knowledge=None, base=None, knowl
     if worktree:
         out['worktree'] = worktree
     return out
-
-
-def write_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
 
 
 def setup_steps(cid, wt, base, scratch):
@@ -604,19 +286,11 @@ class Runner:
             email = self.repo.email()
         except (OSError, subprocess.SubprocessError):
             return
-        if not email:
-            self.say('identity', f'git has no user.email for the clone {self.repo.path}: your cards\' commits will '
-                                 'not be credited to your GitHub account. Set your GitHub noreply address (GitHub > '
-                                 'Settings > Emails, "<id>+<login>@users.noreply.github.com"): '
-                                 'git config --global user.email <that address>')
-        elif not NOREPLY_RE.match(email):
-            self.say('identity', f'your cards\' commits carry user.email {email}: it becomes public in the '
-                                 'repository\'s history, and GitHub credits them to you only when it is an email '
-                                 'on your account. Recommended: your GitHub noreply address (GitHub > Settings > '
-                                 'Emails, "<id>+<login>@users.noreply.github.com"): '
-                                 'git config --global user.email <that address>')
+        ok, msg = identity(email)     # R14531: the executor's check too (memberhome)
+        if ok:
+            self.clear('identity', msg)
         else:
-            self.clear('identity', f'commits are signed {email}')
+            self.say('identity', msg)
 
     # ---- what the member sees
     def say(self, key, msg):
@@ -1018,52 +692,6 @@ class Runner:
             elif self.next_wait:
                 self.wake.wait(self.next_wait)
             rounds = None if rounds is None else rounds - 1
-
-
-def show_status(home, out=print):
-    try:
-        with open(os.path.join(home, 'status.json'), encoding='utf-8') as fh:
-            st = json.load(fh)
-    except (OSError, ValueError):
-        out('no status yet: the runner has not run in this home')
-        return 1
-    out(f'board {st["family"]} at {st["url"]} (as of {time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st["t"]))})')
-    out('working on: ' + (', '.join(st['working']) or 'nothing'))
-    c = st.get('contact')
-    if c:
-        out(f'last call to the host ({time.strftime("%H:%M:%S", time.localtime(c["t"]))}): '
-            + ('ok' if c['ok'] else 'failed: ' + c['msg']))
-    cap = st.get('usd_per_day')
-    out(f'spent today: ${st["spent_today"]:.2f}' + (f' of ${float(cap):.2f}' if cap is not None else ''))
-    for msg in st['problems'].values():
-        out('! ' + msg)
-    return 0
-
-
-def console_status(config=None, clock=time.time):
-    """R10582 (R10564-5): this machine's runner as the member's console shows it beside a shared board: the config
-    it would run with (only its `home` is read: the console must not fail on a half-written config), the runner's
-    status.json and whether it still runs (the file is rewritten at every poll: not older than two polls)."""
-    path = os.path.expanduser(config or CONFIG)
-    home, configured = DEFAULTS['home'], os.path.exists(path)
-    try:
-        with open(path, encoding='utf-8-sig') as fh:
-            home = (json.load(fh) or {}).get('home') or home
-    except (OSError, ValueError, AttributeError):
-        pass
-    home = os.path.abspath(os.path.expanduser(home))
-    try:
-        with open(os.path.join(home, 'status.json'), encoding='utf-8') as fh:
-            st = json.load(fh)
-    except (OSError, ValueError):
-        st = None
-    if not isinstance(st, dict) or not isinstance(st.get('t'), (int, float)):
-        return {'config': path, 'configured': configured, 'home': home, 'status': None, 'running': False}
-    age = max(0.0, clock() - st['t'])
-    every = st.get('every_s') if isinstance(st.get('every_s'), (int, float)) else DEFAULTS['poll_s']
-    running = not st.get('stopped') and age <= 2 * every + 30
-    return {'config': path, 'configured': configured, 'home': home, 'status': st, 'running': running,
-            'age_s': round(age)}
 
 
 def clone_deps(clone):
