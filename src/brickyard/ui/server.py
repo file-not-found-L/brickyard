@@ -96,12 +96,21 @@ POST /api/member/version   {}                         -> {api, version} (no api 
 POST /api/member/cards     {api, hold_s?}             -> {ready, held}: the cards assigned to this member
                            (R10318: with hold_s, held until one is ready or hold_s ran out; reply echoes hold_s)
 POST /api/member/claim     {api, id, instance, lease_s?} -> claim one (refused 403 while cooperate is off)
-POST /api/member/heartbeat {api, instance}            -> renew that runner instance's claims; {held}
+POST /api/member/heartbeat {api, instance | instances} -> renew those instances' claims; {instances, held}
+                           (R14518: `instances`, a list, renews all of an executor's instances in one call)
 POST /api/member/release   {api, id, instance}
 POST /api/member/done      {api, id, instance, conclusion, basis, result, sources?.., branch?, commit?}
                            R9045-4: or {api, id, instance, fields (a worker's fields file), branch?, commit?}
 POST /api/member/show      {api, id}                  -> {id, text (`ab show`, no local paths), item} (R9045-4)
 POST /api/member/post      {api, instance, kind, to, title, body, parent?, refs?, after?, options?, recommend?}
+R14518 (api 3; instances are always the member's own m.<member>.*, cards those in memberwork.in_scope):
+POST /api/member/items     {api, since?, hold_s?}     -> {seq, items}: the cards in this member's scope changed
+                           after seq `since`, cut to memberwork.ITEM_KEYS (held like cards, waking on any board write)
+POST /api/member/wait      {api, id, instance, on, fields?, resume?, deadline_s?, commit?, count_pattern?}
+                           -> `ab wait` on a card that instance holds; the host daemon settles it (no restart:/proc:)
+POST /api/member/hand_over {api, from_instance, to_instance, ids?} -> {moved, skipped}: claims to another instance
+POST /api/member/note      {api, id, instance, text}  -> `ab note` on a card in scope
+POST /api/member/read      {api, id, instance}        -> `ab read` of a card in scope
 POST /api/assign           {id, member|null}          owner only: whose runner works a card (null: the daemon)
 
 R10582 (R10564-5): GET /api/runner, owner only, no family: this machine's member runner (runner.console_status:
@@ -1150,6 +1159,8 @@ def make_handler(fams):
                         if u.path == '/api/member/cards':   # R10318: may hold; takes the lock per look
                             res = memberwork.held_cards(mapp.fdir, member, body, mapp.lock, family=body.get(
                                 'family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
+                        elif u.path == '/api/member/items':   # R14518: may hold, as cards
+                            res = memberwork.held_items(mapp.fdir, member, body, mapp.lock)
                         else:
                             with mapp.lock:
                                 res = memberwork.handle(u.path, mapp.fdir, member, body)

@@ -24,7 +24,7 @@ class MemberRunnerApiTest(ServerBase):
     def setUp(self):
         super().setUp()
         self.tok = members.add(self.fdir, 'alice')
-        members.add(self.fdir, 'bob')
+        self.bob = dict(FWD, Authorization='Bearer ' + members.add(self.fdir, 'bob'))
         self.auth = dict(FWD, Authorization='Bearer ' + self.tok)
         members.enable(self.fdir)
 
@@ -204,6 +204,138 @@ class MemberRunnerApiTest(ServerBase):
         self.assign(cid, None)
         self.assertIsNone(self.items()[cid]['assignee'])
         self.assertEqual(self.call('/api/member/claim', {'id': cid, 'instance': 'r'})[0], 403)
+
+    # ------------------------------------------------ R14518: api 3, the rest of the `ab` protocol
+    def claimed(self, inst='r', title='a task for alice', body=''):
+        cid = self.board.post('request', 'scripts', 'user', title, body)['id']
+        self.assign(cid)
+        code, res = self.call('/api/member/claim', {'id': cid, 'instance': inst})
+        self.assertEqual(code, 200, res)
+        return cid
+
+    FIELDS = {'conclusion': 'part one done', 'explain': 'the rest is split off',
+              'basis': [{'fact': 'none (test)', 'from': 'none'}], 'knowledge': 'none'}
+
+    def test_items_scope_whitelist_and_cursor(self):
+        mine = self.claimed(body='see C:\\Users\\owner\\secret\\plan.md')
+        code, res = self.call('/api/member/post', {'instance': 'r', 'to': 'scripts', 'title': 'part', 'parent': mine})
+        child = res['id']
+        q = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'which way?'})[1]['id']
+        owners = self.owner_card('the owner\'s own')
+        bobs = self.owner_card('bob\'s')
+        self.assign(bobs, 'bob')
+        self.board.note(mine, 'look at /home/owner/x.txt', 'user')
+        code, res = self.call('/api/member/items')
+        self.assertEqual(code, 200, res)
+        got = {r['id']: r for r in res['items']}
+        self.assertEqual(set(got), {mine, child, q})            # not the owner's card, not bob's
+        row = got[mine]
+        for k in ('poster', 'model', 'effort', 'trigger', 'readers', 'fields', 'runs'):
+            self.assertNotIn(k, row)                            # the whitelist (ITEM_KEYS)
+        self.assertEqual((row['state'], row['instance'], row['assignee']), ('claimed', 'm.alice.r', 'alice'))
+        self.assertNotIn('C:\\Users', row['body'])
+        self.assertEqual(row['notes'][-1]['text'], 'look at <host path>')
+        seq = res['seq']
+        self.assertEqual(self.call('/api/member/items', {'since': seq})[1]['items'], [])
+        self.board.note(owners, 'not alice\'s')
+        self.board.cancel(child, 'user', 'not needed')
+        code, res = self.call('/api/member/items', {'since': seq})
+        # the cancel, and its result noted on the parent (a child result)
+        self.assertEqual([(r['id'], r['state']) for r in res['items']], [(child, 'cancelled'), (mine, 'claimed')])
+        self.assertEqual(res['items'][1]['child_results'][-1]['child'], child)
+        self.assertEqual(self.call('/api/member/items', {'since': 'x'})[0], 400)
+        self.assertEqual(self.call('/api/member/items', {'since': 0}, auth=self.bob)[1]['items'][0]['id'], bobs)
+
+    def test_items_hold_wakes_on_a_note(self):
+        import threading
+        mine = self.claimed()
+        seq = memberwork.items_view(self.fdir, 'alice', {})['seq']
+        naps = []
+
+        def nap(_):                        # the first nap: the user notes on alice's card (no poke token moves)
+            if not naps:
+                self.board.note(mine, 'one more thing', 'user')
+            naps.append(1)
+        t = [0.0]
+        res = memberwork.held_items(self.fdir, 'alice', {'api': API, 'since': seq, 'hold_s': 10},
+                                    threading.Lock(), clock=lambda: t[0], nap=nap)
+        self.assertEqual(([r['id'] for r in res['items']], res['hold_s']), ([mine], 10))
+        res = memberwork.held_items(self.fdir, 'alice', {'api': API, 'since': res['seq'], 'hold_s': 1},
+                                    threading.Lock(), clock=lambda: t.__setitem__(0, t[0] + 0.6) or t[0],
+                                    nap=lambda _: None)
+        self.assertEqual((res['items'], res['hold_s']), ([], 1))      # ran out
+
+    def test_wait_settled_by_the_host(self):
+        cid = self.claimed()
+        child = self.call('/api/member/post', {'instance': 'r', 'to': 'scripts', 'title': 'part',
+                                               'parent': cid})[1]['id']
+        bad = self.call('/api/member/wait', {'id': cid, 'instance': 'r', 'on': ['restart:daemon']})
+        self.assertEqual(bad[0], 400, bad)                      # a process on the host
+        bad = self.call('/api/member/wait', {'id': cid, 'instance': 'r', 'on': ['user']})
+        self.assertEqual(bad[0], 400, bad)                      # no question asked in this claim
+        self.assertEqual(self.call('/api/member/wait', {'id': cid, 'instance': 'r2', 'on': ['children']})[0], 409)
+        self.assertEqual(self.call('/api/member/wait', {'id': cid, 'instance': 'r', 'on': ['children']},
+                                   auth=self.bob)[0], 409)      # bob's instance does not hold it
+        code, res = self.call('/api/member/wait', {'id': cid, 'instance': 'r', 'on': 'children',
+                                                   'fields': self.FIELDS})
+        self.assertEqual(code, 200, res)
+        self.assertEqual((res['state'], res['pending']), ('claimed', [f'child:{child} (open)']))
+        it = self.items()[cid]
+        self.assertEqual((it['waiting']['on'], it['waiting']['resume']), (['children'], True))   # R601
+        seq = memberwork.items_view(self.fdir, 'alice', {})['seq']
+        self.call('/api/member/claim', {'id': child, 'instance': 'r2'})
+        self.call('/api/member/done', {'id': child, 'instance': 'r2', 'fields': self.FIELDS})
+        got = {r['id']: r for r in self.call('/api/member/items', {'since': seq})[1]['items']}
+        self.assertEqual(got[cid]['state'], 'open')             # the host settled it: back for a fresh instance
+        self.assertEqual(self.call('/api/member/cards')[1]['ready'][0]['id'], cid)
+
+    def test_hand_over_between_own_instances(self):
+        a, b = self.claimed('r1', 'one'), self.claimed('r1', 'two')
+        code, res = self.call('/api/member/hand_over', {'from_instance': 'r1', 'to_instance': 'r2', 'ids': [a, 'R99']})
+        self.assertEqual(code, 200, res)
+        self.assertEqual((res['moved'], list(res['skipped'])), ([a], ['R99']))
+        items = self.items()
+        self.assertEqual((items[a]['instance'], items[a]['member'], items[b]['instance']),
+                         ('m.alice.r2', 'alice', 'm.alice.r1'))
+        self.assertIn('m.alice.r2', self.board.alive())
+        res = self.call('/api/member/hand_over', {'from_instance': 'r1', 'to_instance': 'r2'})[1]
+        self.assertEqual(res['moved'], [b])
+        res = self.call('/api/member/hand_over', {'from_instance': 'r2', 'to_instance': 'x'}, auth=self.bob)[1]
+        self.assertEqual(res['moved'], [])                      # bob's m.bob.r2 holds nothing of alice's
+        self.assertEqual(self.items()[a]['instance'], 'm.alice.r2')
+        self.assertEqual(self.call('/api/member/hand_over', {'from_instance': 'r2', 'to_instance': 'm.bob.x'})[0],
+                         400)                                   # an instance name, never another member's id
+        self.assertEqual(self.call('/api/member/hand_over', {'from_instance': 'r2', 'to_instance': 'r2'})[0], 400)
+
+    def test_note_and_read_only_in_scope(self):
+        cid = self.claimed()
+        q = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'which way?'})[1]['id']
+        code, res = self.call('/api/member/note', {'id': cid, 'instance': 'r', 'text': 'half way'})
+        self.assertEqual(code, 200, res)
+        n = self.items()[cid]['notes'][-1]
+        self.assertEqual((n['text'], n['from']), ('half way', 'scripts'))
+        self.board.done(q, 'user', 'A', force=True)            # the user's answer
+        code, res = self.call('/api/member/read', {'id': q, 'instance': 'r'})
+        self.assertEqual(code, 200, res)
+        self.assertIn('scripts', self.items()[q]['readers'])
+        other = self.owner_card('the owner\'s own')
+        self.assertEqual(self.call('/api/member/note', {'id': other, 'instance': 'r', 'text': 'x'})[0], 403)
+        self.assertEqual(self.call('/api/member/read', {'id': other, 'instance': 'r'})[0], 403)
+        self.assertEqual(self.call('/api/member/note', {'id': cid, 'instance': 'r', 'text': 'x'}, auth=self.bob)[0],
+                         403)
+        self.assertEqual(self.call('/api/member/note', {'id': cid, 'instance': 'r', 'text': ' '})[0], 400)
+
+    def test_heartbeat_renews_many_instances(self):
+        a, b = self.claimed('r1', 'one'), self.claimed('r2', 'two')
+        code, res = self.call('/api/member/heartbeat', {'instances': ['r1', 'r2', 'r1']})
+        self.assertEqual(code, 200, res)
+        self.assertEqual((res['instances'], sorted(r['id'] for r in res['held'])),
+                         (['m.alice.r1', 'm.alice.r2'], sorted([a, b])))
+        self.assertNotIn('instance', res)
+        self.assertEqual(self.call('/api/member/heartbeat', {'instance': 'r1'})[1]['instance'], 'm.alice.r1')
+        self.assertEqual(self.call('/api/member/heartbeat', {'instances': []})[0], 400)
+        self.assertEqual(self.call('/api/member/heartbeat', {'instances': ['m.bob.r1']})[0], 400)
+        self.assertEqual(self.call('/api/member/heartbeat', {'instances': ['r1']}, auth=self.bob)[1]['held'], [])
 
     def test_member_card_only_runs_on_their_runner(self):
         """R9168: nothing on the owner's machine takes a member's card (no instance started for it, no claim, no

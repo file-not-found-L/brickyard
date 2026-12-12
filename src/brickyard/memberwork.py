@@ -28,6 +28,13 @@ owner's local paths cut out (PATH_RE), plus the few fields the member's machine 
 against; done also takes the fields file of a worker (`fields`, result_schema.json), stored like a local `ab done`.
 Nothing here reads a plan file (task_plan.md, policy, knowledge, skills): only the board.
 
+The whole `ab` protocol (R14518, api 3, for the executor of R14507 and the remote `ab` in its instances): `items`
+is the folded board cut to this member's scope (in_scope) and to ITEM_KEYS, with a seq cursor and a hold, so the
+executor sees its cards cancelled, its waits settled by the host daemon (all of core_waits runs on the host) and new
+notes; `wait`, `hand_over` (claims from one of the member's instances to another), `note` and `read` are the local
+`ab` commands, held to the member's own instances (m.<member>.*) and the cards in their scope. The owner's token
+(R14507 step two) is not taken here yet: these calls are member-only, as all of /api/member/*.
+
 Host status (R9179, R9045-3): `cards` also answers `host` {cooperate, merge: {state, why}} so the member's runner
 can tell its member why nothing moves: cooperate off, or the merge queue not landing branches (the owner
 terminated the family or its daemon stopped ticking: `stopped`; master fails its own tests: `blocked`).
@@ -39,7 +46,8 @@ from . import members
 from .board import (CLAIMABLE, DEFAULT_LEASE_S, HUMAN, KINDS, Board, Conflict, _safe, basis_problem,
                     compose_fields, conclusion_problem, deps_done, FIELDS)
 
-API_VERSION = 2     # 2 (R9045-4): /api/member/show, `fields` on done
+API_VERSION = 3     # 2 (R9045-4): /api/member/show, `fields` on done; 3 (R14518): items, wait, hand_over, note,
+#                     read, heartbeat with `instances`
 INST_RE = re.compile(r'[A-Za-z0-9_-]{1,32}')
 MEMBER_LEASE_S = 600
 LEASE_MIN, LEASE_MAX = 60, DEFAULT_LEASE_S
@@ -211,13 +219,27 @@ def claim(fdir, member, item_id, inst, lease_s=None):
             'card': _row(got)}
 
 
-def heartbeat(fdir, member, inst):
-    """Renew every claim this runner instance holds; -> the cards it holds (an expired one is no longer listed)."""
-    instance = instance_of(member, inst)
+HEARTBEAT_MAX = 64     # instances one heartbeat renews (an executor's whole set)
+
+
+def heartbeat(fdir, member, body):
+    """Renew every claim these instances hold: `instance` (one) or R14518 `instances` (an executor renews all of
+    its instances in one call); -> the cards they hold (an expired one is no longer listed), each row with its
+    `instance`."""
+    names = body.get('instances')
+    if names is None:
+        names = [body.get('instance')]
+    if not isinstance(names, list) or not names or len(names) > HEARTBEAT_MAX:
+        raise MemberApiError(f'instances: a list of 1..{HEARTBEAT_MAX} instance names', 400)
+    insts = list(dict.fromkeys(instance_of(member, n) for n in names))
     b = _board(fdir)
-    b.touch(instance)
-    held = [_row(it) for it in b.fold().values() if it['state'] == 'claimed' and it.get('instance') == instance]
-    return {'instance': instance, 'held': held}
+    for instance in insts:
+        b.touch(instance)
+    held = [_row(it) for it in b.fold().values() if it['state'] == 'claimed' and it.get('instance') in insts]
+    out = {'instances': insts, 'held': held}
+    if len(insts) == 1 and body.get('instances') is None:
+        out['instance'] = insts[0]
+    return out
 
 
 def release(fdir, member, item_id, inst):
@@ -386,6 +408,225 @@ def post(fdir, member, body):
     return {'id': ev['id'], 'to': to, 'assignee': ev.get('assignee')}
 
 
+# ---------------------------------------------------------------- R14518: the rest of the `ab` protocol
+
+# what a member's executor reads of a card in `items` (like ui.memberview, a whitelist: a field the board adds later
+# stays the owner's until it is listed here). Not: poster (the owner's instance names), model / effort / runs (each
+# person's own setting, R12888-1), trigger, route, origin, git_base, commits, merge, fields, readers, given.
+ITEM_KEYS = ('id', 'kind', 'type', 'to', 'from', 'state', 'title', 'body', 'parent', 'refs', 'after', 'children',
+             'modify', 'discuss', 'needs_changes', 'assignee', 'instance', 'member', 'lease_until', 'seq', 'updated',
+             't', 'closed_t', 'result', 'options', 'recommend', 'delivered_to', 'resumed_answers')
+WAIT_KEYS = ('on', 'pending', 'resolved', 'resume', 't', 'deadline_s', 'instance')
+NOTE_KEYS = ('seq', 't', 'from', 'text', 'child')
+# waits that name a process on the host's machine: an executor's restart / background process is on the member's
+WAIT_REFUSED = ('restart:', 'proc:')
+
+
+def _mine(member, instance):
+    return isinstance(instance, str) and instance.startswith(f'm.{_safe(member)}.')
+
+
+def _own_card(it, member):
+    w = it.get('waiting') or {}
+    return (it.get('assignee') == member or it.get('member') == member
+            or any(_mine(member, x) for x in (it.get('poster'), it.get('instance'), w.get('instance'))))
+
+
+def in_scope(items, member):
+    """R14518: -> the ids a member's executor sees and may note / read: the cards assigned to them, claimed by their
+    runner, or posted / held / waited on by one of their instances (m.<member>.*; their questions to the user and
+    the answers on them included), and the children of those cards."""
+    own = {i for i, it in items.items() if _own_card(it, member)}
+    return own | {i for i, it in items.items() if it.get('parent') in own}
+
+
+def _clean(v):
+    if isinstance(v, str):
+        return no_paths(v)
+    if isinstance(v, list):
+        return [_clean(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _clean(x) for k, x in v.items()}
+    return v
+
+
+def item_view(it):
+    """One card as `items` sends it: ITEM_KEYS, waiting / notes / child results cut to their keys, no local path."""
+    out = {k: _clean(it.get(k)) for k in ITEM_KEYS if it.get(k) is not None}
+    out.setdefault('updated', it.get('seq'))
+    w = it.get('waiting')
+    out['waiting'] = {k: _clean(w.get(k)) for k in WAIT_KEYS if k in w} if w else None
+    for k in ('notes', 'child_results'):
+        out[k] = [{f: _clean(n.get(f)) for f in NOTE_KEYS if n.get(f) is not None} for n in it.get(k) or ()]
+    return out
+
+
+def items_view(fdir, member, body):
+    """R14518: /api/member/items {since?}: the cards in this member's scope changed after seq `since` (all of them
+    without it), oldest change first, and `seq` = the board's last seq, the next call's `since`. A claim whose lease
+    ran out changes the fold without an event: the heartbeat reply (held) tells the executor of that."""
+    since = body.get('since') or 0
+    if not isinstance(since, int) or isinstance(since, bool) or since < 0:
+        raise MemberApiError('since: the `seq` of the last items reply (a whole number)', 400)
+    b = _board(fdir)
+    evs = b.events()
+    items = b.fold(evs)
+    rows = [items[i] for i in in_scope(items, member) if (items[i].get('updated') or items[i]['seq']) > since]
+    rows.sort(key=lambda it: it.get('updated') or it['seq'])
+    return {'seq': b.last_seq(evs), 'items': [item_view(it) for it in rows]}
+
+
+def _log_stamp(root):
+    try:
+        st = os.stat(os.path.join(root, 'board.jsonl'))
+        return st.st_mtime_ns, st.st_size, st.st_ino
+    except OSError:
+        return None
+
+
+def held_items(fdir, member, body, lock, clock=None, nap=None):
+    """R14518: /api/member/items with `hold_s` (as held_cards, R10318): held until a card in scope changed after
+    `since` or hold_s ran out. It wakes on any write to board.jsonl (a note moves no poke token, and the executor
+    has to see notes); each look runs under the family lock, the wait between looks holds none. The reply echoes
+    `hold_s` when held."""
+    import time
+    clock, nap = clock or time.monotonic, nap or time.sleep
+    wait = hold_s(body)
+    root = os.path.join(fdir, '_board')
+    end = clock() + wait
+    while True:
+        stamp = _log_stamp(root)       # before the look: a write between the two still wakes the wait
+        with lock:
+            res = handle('/api/member/items', fdir, member, body)
+        if not wait or res['items'] or clock() >= end:
+            return dict(res, hold_s=wait) if wait else res
+        while _log_stamp(root) == stamp and clock() < end:
+            nap(HOLD_POLL_S)
+
+
+def _scoped(items, member, item_id):
+    it = _item(items, item_id)
+    if it['id'] not in in_scope(items, member):
+        raise MemberApiError(f'{it["id"]} is not in your scope: a member notes / reads only the cards assigned to '
+                             'them or posted by their instances, and their children', 403)
+    return it
+
+
+def _as_workload(items, instance, it):
+    """The `by` of a member instance's note / read, as a local `ab` names its workload: the one of the card it
+    holds, else the card's own addressee (or its sender, for a card to the user)."""
+    held = [i for i in items.values() if i['state'] == 'claimed' and i.get('instance') == instance]
+    if held:
+        return held[0]['to']
+    return it['to'] if it['to'] not in HUMAN else (it.get('from') or it['to'])
+
+
+def wait(fdir, member, body):
+    """R14518: `ab wait` for a card this member's instance holds: {id, instance, on (list or 'a,b'), fields?,
+    resume?, deadline_s?, commit?, count_pattern?}. Board.wait writes it; the host daemon settles it (core_waits:
+    settle, gates, deadline, user waits) and the executor reads the outcome in `items`. Refused: restart:/proc:
+    (they name processes on the host) and a `user` wait with no card to the user in this claim (as `ab wait`)."""
+    from .board_waits import claim_questions
+    instance = instance_of(member, body.get('instance'))
+    b = _board(fdir)
+    items = b.fold()
+    it = _held(items, instance, body.get('id'))
+    on = body.get('on')
+    if isinstance(on, str):
+        on = on.split(',')
+    if not isinstance(on, list) or not all(isinstance(x, str) for x in on):
+        raise MemberApiError('on: a list of wait conditions (child:<id>, after:<id>, children, user, ...)', 400)
+    on = [x.strip() for x in on if x.strip()]
+    bad = [x for x in on if x.startswith(WAIT_REFUSED)]
+    if bad:
+        raise MemberApiError(f'on: {", ".join(bad)} names a process on the host\'s machine; a member\'s restart or '
+                             'background process is on their own machine (their executor watches it)', 400)
+    if 'user' in on and not claim_questions(items, it):
+        raise MemberApiError(f'not waiting: {it["id"]} posted no card to the user in this claim, so a `user` wait '
+                             'has nothing the user can answer: post the question first, then wait on after:<its id>',
+                             400)
+    extra = {}
+    fields = body.get('fields')
+    if fields is not None:
+        from . import result_schema
+        from .board_text import norm_fields
+        bad = result_schema.validate(fields) if isinstance(fields, dict) else [('fields', 'is not an object')]
+        if bad:
+            raise MemberApiError(f'fields: {bad[0][0]} {bad[0][1]}', 400)
+        extra['fields'] = norm_fields(fields)
+    deadline = body.get('deadline_s')
+    if deadline is not None and (not isinstance(deadline, int) or isinstance(deadline, bool) or deadline <= 0):
+        raise MemberApiError('deadline_s: whole seconds > 0', 400)
+    commit = body.get('commit')
+    if commit is not None and not (isinstance(commit, str) and SHA_RE.fullmatch(commit.lower())):
+        raise MemberApiError('commit: a full 40-character sha', 400)
+    from .cli import dependency_waits      # R601: a children / child: / after: wait always resumes, as `ab wait`
+    ev = b.wait(it['id'], instance, on, None, commit.lower() if commit else None, deadline_s=deadline,
+                resume=bool(body.get('resume')) or bool(dependency_waits(on)), count_pattern=body.get('count_pattern') or None, extra=extra)
+    got = b.fold()[it['id']]
+    w = got.get('waiting') or {}
+    return {'id': it['id'], 'seq': ev['seq'], 'state': got['state'],
+            'pending': list(w.get('pending') or []) if got['state'] == 'claimed' else []}
+
+
+def hand_over(fdir, member, body):
+    """R14518: move the claims of one of this member's instances to another of theirs (an executor rotating an
+    instance, or handing a card to a fresh one): {from_instance, to_instance, ids?} (ids: only these, else all it
+    holds). Each card is claimed by `to` in one board write (Board.claim expect='claimed': nobody can take it
+    between), keeping its wait; -> {moved, skipped: {id: why}}."""
+    src = instance_of(member, body.get('from_instance'))
+    dst = instance_of(member, body.get('to_instance'))
+    if src == dst:
+        raise MemberApiError('from_instance and to_instance are the same', 400)
+    ids = body.get('ids')
+    if ids is not None and not (isinstance(ids, list) and all(isinstance(x, str) for x in ids)):
+        raise MemberApiError('ids: a list of card ids', 400)
+    b = _board(fdir)
+    items = b.fold()
+    held = [it for it in items.values() if it['state'] == 'claimed' and it.get('instance') == src]
+    want = None if ids is None else {str(x).strip().upper() for x in ids}
+    moved, skipped = [], {}
+    for x in sorted(want or ()):
+        if x not in {it['id'] for it in held}:
+            skipped[x] = f'not held by {src}'
+    for it in sorted(held, key=lambda i: i['seq']):
+        if want is not None and it['id'] not in want:
+            continue
+        try:
+            b.claim(it['id'], it['to'], dst, it.get('lease_s') or MEMBER_LEASE_S, expect='claimed',
+                    extra={'member': member})
+            moved.append(it['id'])
+        except Conflict as e:
+            skipped[it['id']] = str(e)
+    if moved:
+        b.touch(dst)
+    return {'from': src, 'to': dst, 'moved': moved, 'skipped': skipped}
+
+
+def note(fdir, member, body):
+    """R14518: `ab note` {id, instance, text} on a card in this member's scope."""
+    instance = instance_of(member, body.get('instance'))
+    text = str(body.get('text') or '').strip()
+    if not text:
+        raise MemberApiError('text: the line to add', 400)
+    b = _board(fdir)
+    items = b.fold()
+    it = _scoped(items, member, body.get('id'))
+    ev = b.note(it['id'], text, _as_workload(items, instance, it), instance)
+    return {'id': it['id'], 'seq': ev['seq']}
+
+
+def read(fdir, member, body):
+    """R14518: `ab read` {id, instance}: mark a card in this member's scope read by the workload the instance
+    works as (a decision / notice / answer it took)."""
+    instance = instance_of(member, body.get('instance'))
+    b = _board(fdir)
+    items = b.fold()
+    it = _scoped(items, member, body.get('id'))
+    ev = b.read(it['id'], _as_workload(items, instance, it), instance)
+    return {'id': it['id'], 'seq': ev['seq']}
+
+
 def assign(fdir, item_id, member, now=None):
     """The owner's POST /api/assign: name a current member (None/'' = back to the owner's daemon)."""
     member = (member or '').strip() or None
@@ -401,11 +642,16 @@ ROUTES = {
     '/api/member/cards': lambda fdir, m, body: cards(fdir, m),
     '/api/member/claim': lambda fdir, m, body: claim(fdir, m, body.get('id'), body.get('instance'),
                                                      body.get('lease_s')),
-    '/api/member/heartbeat': lambda fdir, m, body: heartbeat(fdir, m, body.get('instance')),
+    '/api/member/heartbeat': heartbeat,
     '/api/member/release': lambda fdir, m, body: release(fdir, m, body.get('id'), body.get('instance')),
     '/api/member/done': done,
     '/api/member/post': post,
     '/api/member/show': lambda fdir, m, body: show(fdir, m, body.get('id')),   # R9045-4
+    '/api/member/items': items_view,       # R14518 (held: held_items)
+    '/api/member/wait': wait,
+    '/api/member/hand_over': hand_over,
+    '/api/member/note': note,
+    '/api/member/read': read,
 }
 VERSION_PATH = '/api/member/version'
 
