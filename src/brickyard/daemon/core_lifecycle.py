@@ -292,6 +292,7 @@ class LifecycleSteps:
         self.log('stop' if state == 'stopped' else 'failed', workload=rec['workload'], instance=rec['id'], reason=why)
         self.drop_worktree(rec)
         self.clear_pointers(rec)
+        self.drop_remote(rec['id'])     # R14555: a member instance's AB_REMOTE file (it holds the token)
 
     def clear_pointers(self, rec):
         """R1169: remove the pln registry/pointer files the instance armed (only ones naming its plan)."""

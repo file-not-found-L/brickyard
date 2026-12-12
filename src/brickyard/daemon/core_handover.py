@@ -83,6 +83,8 @@ class HandoverSteps:
         return True
 
     def rotations(self):
+        if self.executor:   # R14555: no rotation for a member's instances (core_executor module doc)
+            return
         for rec in self.reg.active():
             if rec['kind'] != 'long' or rec['state'] not in ('active', 'rotating') or rec['turn'].get('running'):
                 continue

@@ -24,18 +24,29 @@ clone), and its knowledge worktree is `<plan>/_runtime/kwt/<id>` on ab/<id> of t
 member=True): the host's git service and the remote `ab done` take only ab/<id>. When an instance ends
 (drop_card_trees) both go if the card is done or cancelled and no live instance of ours works in them; else they
 stay for the next run of the same card (no content_in check, no patch: nothing here lands on a base). What stayed
-goes once the card is done or cancelled (card_trees_sweep, every tick)."""
+goes once the card is done or cancelled (card_trees_sweep, every tick).
+
+R14555: the instances it starts are member instances. env_for writes each one's AB_REMOTE file (remote_file:
+_runtime/remote/<inst>.json, remote.instance_file: the host settings + the host-side name wire(inst) + its
+worktree / knowledge worktree) and sets AB_REMOTE beside AB_BOARD / AB_INSTANCE, so `ab` in it reaches the host
+(brickyard.remote) and the hooks the runtime installs (resident and per-turn alike) ask the host for the modify
+guard and the cause gate. The file holds the token: finish() removes it, and every tick removes the file of any
+instance that is no longer live (a start undone before launch, a crash). No context rotation for member
+instances (rotations returns at once, AB_ROTATE_TOKENS is not set): the hand-off records are on the host's board
+and the member API has none (`handoff` refuses under AB_REMOTE); one card per instance keeps a context short."""
 import os
 
 from .. import knowledge as kn
 from ..board import CLAIMABLE, HUMAN, deps_done
 from ..control.reconcile import read_decisions
 from . import clocks, worktrees
-from .boardport import HEARTBEAT_S
+from .boardport import HEARTBEAT_S, wire
 from .core_lib import plan_dir_for
 from .policy import read_policy_raw
+from .registry import runtime_dir
 
 SETTLED = ('done', 'cancelled')
+REMOTE_DIR = 'remote'       # _runtime/remote/<inst>.json: the AB_REMOTE file of each live member instance
 
 
 def _norm(p):
@@ -67,10 +78,50 @@ class ExecutorSteps:
         self.reg.prune_held(self.held_seen)
         self.reg.data['not_started'] = self.unstarted
         self.reg.data['last_tick'] = self.now
+        self.timed('remote_files', self.sweep_remote_files)
         self.timed('instance_status', self.note_statuses)
         self.timed('statuses', self.write_statuses)
         self.timed('save', self.save)
         return self.actions
+
+    # ---------------------------------------------------------------- R14555: the instances' AB_REMOTE files
+    def remote_path(self, inst):
+        safe = ''.join(c if c.isalnum() or c in '-_.' else '_' for c in str(inst))
+        return os.path.join(runtime_dir(self.family_dir), REMOTE_DIR, safe + '.json')
+
+    def remote_file(self, inst, wt=None, knowledge=None):
+        """-> the AB_REMOTE file of member instance `inst`, (re)written with what is known of it now (env_for
+        runs again once its knowledge worktree exists and on every turn, so the file follows it)."""
+        from ..remote import instance_file
+        path = self.remote_path(inst)
+        if self.dry:
+            return path
+        extra = {'member': self.assignee, 'knowledge': knowledge or None}
+        if wt:
+            extra.update(worktree=wt.get('path'), clone=wt.get('repo'), base=wt.get('base'))
+        return instance_file(path, self.board.cfg, wire(inst), **extra)
+
+    def drop_remote(self, inst):
+        if not self.executor or self.dry:
+            return
+        try:
+            os.remove(self.remote_path(inst))
+        except OSError:
+            pass
+
+    def sweep_remote_files(self):
+        """The file of an instance that is not live (stopped, failed, never registered) goes: it holds the token."""
+        d = os.path.join(runtime_dir(self.family_dir), REMOTE_DIR)
+        if self.dry or not os.path.isdir(d):
+            return
+        live = {os.path.basename(self.remote_path(r['id'])) for r in self.reg.instances.values()
+                if r['state'] not in ('stopped', 'failed')}
+        for name in os.listdir(d):
+            if name not in live:
+                try:
+                    os.remove(os.path.join(d, name))
+                except OSError:
+                    pass
 
     def heartbeats(self):
         """Renew the leases of every live instance of this executor in one call (the owner's daemon needs none:

@@ -389,6 +389,129 @@ class ExecutorWorktreeTests(ExecutorBase):
         self.assertFalse(os.path.exists(self.kwt(rid)))
 
 
+class ExecutorInstanceEnvTests(ExecutorBase):
+    """R14555: an instance the executor starts gets its AB_REMOTE file; it goes when the instance stops."""
+    policy = dict(ExecutorBase.policy, rotate_at_tokens=150000)
+
+    def test_start_writes_the_remote_file_and_stopping_removes_it(self):
+        import json
+        rid = self.card()
+        self.tick()
+        env = [c for c in self.rt.calls if c['op'] == 'start'][0]['env']
+        path = env['AB_REMOTE']
+        with open(path, encoding='utf-8') as fh:
+            cfg = json.load(fh)
+        self.assertEqual((cfg['instance'], cfg['member'], cfg['token'], cfg['url']),
+                         (wire('fake-1'), 'ann', 't', 'https://host'))
+        self.assertEqual((env['AB_INSTANCE'], bool(env.get('AB_BOARD'))), ('fake-1', True))   # local registry
+        self.assertNotIn('AB_ROTATE_TOKENS', env)      # member instances do not rotate
+        self.host.cancel(rid, 'user', 'not needed')
+        self.tick()
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'stopped')
+        self.assertFalse(os.path.exists(path))         # it held the token
+
+    def test_a_stray_file_is_swept(self):
+        from brickyard.daemon.registry import runtime_dir
+        d = os.path.join(runtime_dir(self.fam), 'remote')
+        os.makedirs(d)
+        stray = os.path.join(d, 'gone.json')
+        with open(stray, 'w') as fh:
+            fh.write('{}')
+        self.tick()
+        self.assertFalse(os.path.exists(stray))
+
+
+def _server_base():
+    from test_ui import ServerBase
+    return ServerBase
+
+
+class ExecutorEndToEndTest(_server_base()):
+    """R14555 acceptance: an instance started by the executor against a test host (the console's real
+    /api/member/* routes over HTTP) runs `ab wait / note / read / cause` there, and its modify guard refuses a
+    write for a card the user did not authorize."""
+    runtime = False
+
+    def setUp(self):
+        super().setUp()
+        from brickyard import members
+        self.tok = members.add(self.fdir, 'alice')
+        members.enable(self.fdir)
+        root = os.path.join(self.tmp.name, 'member')
+        self.fam = os.path.join(root, '.planning', 'fam')
+        os.makedirs(self.fam)
+        os.makedirs(os.path.join(root, '.planning', 'fam--scripts'))
+        with open(os.path.join(self.fam, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write(SPEC)
+        write_policy(self.fam, {'max_total': 3, 'usd_per_day': 10.0, 'max_concurrent_turns': 2})
+        self.port = RemoteBoard({'url': self.c.base, 'family': os.path.basename(self.fdir), 'token': self.tok,
+                                 'member': 'alice', 'headers': {'X-Forwarded-For': '203.0.113.9'}}, clock=_now)
+        self.mrt = FakeRuntime()
+
+    def start(self, **kw):
+        from brickyard import memberwork
+        cid = self.board.post('request', 'scripts', 'user', 'member work', **kw)['id']
+        memberwork.assign(self.fdir, cid, 'alice')
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        env = [c for c in self.mrt.calls if c['op'] == 'start'][-1]['env']
+        self.assertEqual(self.items()[cid]['instance'], f'm.alice.{wire(env["AB_INSTANCE"])}')
+        return cid, env
+
+    def ab(self, env, *argv):
+        import contextlib
+        import io
+        from unittest import mock
+        from brickyard import cli, remote
+        remote._CFG_MEMO.clear()
+        remote._GUARD_MEMO.clear()
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {k: env[k] for k in ('AB_REMOTE', 'AB_INSTANCE', 'AB_BOARD')}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(['--as', 'scripts', *argv])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_ab_commands_of_an_executor_instance_reach_the_host(self):
+        import json
+        cid, env = self.start()
+        self.assertEqual(self.ab(env, 'note', cid, '--text', 'found later')[0], 0)
+        self.assertIn('found later', [n['text'] for n in self.items()[cid]['notes']])
+        self.assertEqual(self.ab(env, 'read', cid)[0], 0)
+        rc, out, err = self.ab(env, 'cause', cid, '--not-a-fix', 'a new feature')
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.items()[cid]['cause'].get('not_a_fix'), 'a new feature')
+        rc, out, err = self.ab(env, 'post', '--to', 'scripts', '--parent', cid, '--title', 'a part')
+        self.assertEqual(rc, 0, err)
+        fields = os.path.join(self.tmp.name, 'fields.json')
+        with open(fields, 'w', encoding='utf-8') as fh:
+            json.dump({'conclusion': 'did it', 'explain': 'all fine', 'knowledge': 'none',
+                       'basis': [{'fact': 'none (test)', 'from': 'none'}]}, fh)
+        rc, out, err = self.ab(env, 'wait', cid, '--on', 'children', '--fields-file', fields)
+        self.assertEqual(rc, 0, err)
+        part = [i for i in self.items().values() if i.get('parent') == cid][0]['id']
+        self.assertEqual(self.items()[cid]['waiting']['pending'], [f'child:{part} (open)'])
+
+    def test_the_modify_guard_of_an_executor_instance_refuses_an_unauthorized_card(self):
+        import sys as _sys
+        _sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'adapters', 'claude_code'))
+        import hook_entry
+        from brickyard import remote
+        cid, env = self.start(modify=False)
+        repo = os.path.join(self.tmp.name, 'repo')
+        os.makedirs(repo)
+        write_policy(self.fam, {'max_total': 3, 'worktrees': {'scripts': {'repo': repo.replace('\\', '/')}}})
+        remote._GUARD_MEMO.clear()
+        data = {'hook_event_name': 'PreToolUse', 'tool_name': 'Edit',
+                'tool_input': {'file_path': os.path.join(repo, 'x.py')}}
+        out = hook_entry.dispatch(data, env={}, guard=hook_entry.guard_from_env(env))
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+        self.assertIn(f'{cid} is not authorized', out['hookSpecificOutput']['permissionDecisionReason'])
+
+
+def _now():
+    import time
+    return time.time()
+
+
 class PortTests(unittest.TestCase):
     def test_wire_names_fit_the_hosts_instance_rule(self):
         from brickyard.memberwork import INST_RE
