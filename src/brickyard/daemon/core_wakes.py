@@ -23,7 +23,8 @@ class WakeSteps:
     def ready(self, wl):
         resv = self.reserved()
         return [i for i in self.items.values() if i['kind'] in CLAIMABLE and i['to'] == wl and i['state'] == 'open'
-                and i['id'] not in resv and not i.get('assignee')   # R9163: a member's card: their runner
+                and i['id'] not in resv and (i.get('assignee') or None) == self.assignee
+                # R9163: a member's card is their executor's (R14519: assignee = that member), never the owner's
                 and deps_done(i, self.items)]
 
     def asker(self, q, ours):

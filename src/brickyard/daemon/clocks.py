@@ -72,6 +72,10 @@ STEPS = (
     ('guardrails', ALWAYS),                                  # R12178: once a day, its own day key
 )
 TRIGGERS = dict(STEPS)
+# R14519: a member's executor (Tick executor=True, core_executor) runs only these, in this order, every tick (not
+# gated: none of them is git-heavy); the rest of STEPS is the host daemon's global work
+EXECUTOR_STEPS = ('heartbeats', 'executor_starts', 'rotations', 'cancelled_claims', 'cancelled_branches', 'stopping',
+                  'release_retries', 'wakes', 'authorizations', 'limit_resumes', 'kept_procs', 'eta_holds')
 HOLD_PREFIX = {'rotations': 'rotate:', 'wakes': 'wake:'}   # held-action keys of a step (Tick.hold) besides proposals'
 NOTE_STATUSES = {BOARD, TURN, CONTROL}      # registry instance status (R8254): claims and turns decide it
 HEALTH = {TURN, CONTROL}                    # + sweep: a resident process that died without a turn_poke (R10626)

@@ -460,6 +460,25 @@ def _auto_self_restart(fdir, rec, changed, log):
     return True
 
 
+def cmd_executor(a, fdir):
+    """R14519: tick in executor mode (core_executor) every `--every` seconds; the board is the host's API
+    (boardport.RemoteBoard, kept across ticks: its event cursor). A host it cannot reach skips that tick."""
+    from .boardport import RemoteBoard, remote_config
+    pol = load_policy(fdir)
+    rt = make_runtime(a, pol)
+    port = RemoteBoard(remote_config(a.remote), clock=_now)
+    while True:
+        try:
+            _print_actions(tick(fdir, rt, dry_run=a.dry_run, port=port, executor=True), a)
+        except BoardError as e:
+            if a.once:
+                raise
+            print(f'executor: {e}', file=sys.stderr)
+        if a.once:
+            return 0
+        time.sleep(max(1.0, a.every))
+
+
 def cmd_status(a, fdir):
     s = summary(fdir)
     if a.json:
@@ -545,6 +564,14 @@ def _parser():
         s.add_argument('--dry-run', action='store_true', help='print the actions and commands; write nothing, run nothing')
         s.add_argument('--show-text', action='store_true', help='also print the brief / message of each start / send')
         s.add_argument('--json', action='store_true')
+    s = sub.add_parser('executor', help="R14519: a member's executor: only the working half of the daemon, every "
+                                        "board call over the host's /api/member/* (core_executor)")
+    s.add_argument('--remote', required=True, help='JSON file: url, family, token, member (root optional)')
+    s.add_argument('--every', type=float, default=15.0, help='seconds between ticks (default 15)')
+    s.add_argument('--once', action='store_true', help='one tick, then exit')
+    s.add_argument('--dry-run', action='store_true')
+    s.add_argument('--show-text', action='store_true')
+    s.add_argument('--json', action='store_true')
     s = sub.add_parser('status', help='instances, spend, what waits on you, recent actions')
     s.add_argument('--json', action='store_true')
     s = sub.add_parser('init-policy', help='write the default policy template to ~/.config/brickyard/policy.json '
@@ -629,6 +656,8 @@ def main(argv=None):
             if a.cmd == 'tick':
                 a.once = True
             return cmd_run(a, fdir)
+        if a.cmd == 'executor':
+            return cmd_executor(a, fdir)
         if a.cmd == 'status':
             return cmd_status(a, fdir)
         if a.cmd == 'init-policy':

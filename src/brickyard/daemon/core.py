@@ -42,13 +42,15 @@ slots, worktree release) and run(); each block is a mixin next to it: 1/2/6 obse
 core_lifecycle.py; 3/4 proposals and starting instances in core_starts.py; 5/5b rotation and cancelled work in
 core_handover.py; 7-7d wakes, orphans, kept, eta in core_wakes.py; 8/9 console restarts and
 denials in core_console.py; waits settling and housekeeping in core_waits.py; the merge train, deliveries and
-landings in core_merges.py; cooperation and cloud sync in core_cloud.py. Module-level helpers and constants
+landings in core_merges.py; cooperation and cloud sync in core_cloud.py; R14519: a member's executor mode (only
+the working half, the board over the host's API: boardport.RemoteBoard) in core_executor.py. Module-level helpers and constants
 shared by them are in core_lib.py (re-exported here).
 """
 import os
 import time
 
 from ..board import Board
+from .boardport import LocalBoard
 from ..control.common import iso, now as _now, paths, read_json
 from ..control.reconcile import load_policy as load_control_policy, read_decisions, reconcile
 from ..lock import FileLock, LockTimeout
@@ -60,6 +62,7 @@ from .registry import (Registry, action, day_of, others_running, others_spent_on
                        runtime_dir, sibling_registries)
 from .core_cloud import CloudSteps
 from .core_console import ConsoleSteps
+from .core_executor import ExecutorSteps
 from .core_handover import HandoverSteps
 from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, DENIALS_V, ENDED_WITH_HOST, MAX_FAILS,  # noqa: F401
                        MAX_HEALTH_MISSES, MODEL_BLOCK_S, PLAN_LIMIT_FALLBACK, RELEASE_RETRIES, RELEASE_RETRY_SECS,
@@ -72,10 +75,12 @@ from .core_waits import WaitSteps
 from .core_wakes import WakeSteps
 
 
-class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, ConsoleSteps, MergeSteps, CloudSteps):
+class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, ConsoleSteps, MergeSteps, CloudSteps,
+           ExecutorSteps):
     """R11632: the tick's state, helpers and dispatch (run). The steps of whole blocks live in mixins next to it
     (core_<block>.py), sharing this object's state; module-level helpers and constants in core_lib."""
-    def __init__(self, family_dir, runtime, now=None, dry_run=False, policy=None, startup=False, gated=False):
+    def __init__(self, family_dir, runtime, now=None, dry_run=False, policy=None, startup=False, gated=False,
+                 port=None, executor=False):
         self.family_dir = os.path.abspath(family_dir)
         self.startup = startup                   # the first tick of a `run`: what died meanwhile ended with its host
         self.gated = gated                       # R10651: the run loop's tick runs only the steps with work (clocks)
@@ -89,7 +94,11 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.dry = dry_run
         self.pol = policy or load_policy(self.family_dir)
         self.reg = Registry(self.family_dir, dry_run)
-        self.board = Board(self.p['board'], clock=lambda: self.now)
+        # R14519: the board port: the owner's _board folder (LocalBoard), or a member executor's host API
+        # (boardport.RemoteBoard, given with executor=True); `assignee` = whose cards this daemon starts
+        self.board = port if port is not None else LocalBoard(self.p['board'], clock=lambda: self.now)
+        self.executor = bool(executor)
+        self.assignee = getattr(self.board, 'member', None)
         self.actions = []
         self.held_seen = set()
         self.unstarted = {}                      # R2658: {workload: why its ready work got no session this tick}
@@ -220,8 +229,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         return self.board.last_seq(self.events)
 
     def refresh_board(self):
-        self.events = self.board.events()
-        self.items = self.board.fold(self.events, self.now)
+        self.events, self.items = self.board.load(self.now)
 
     def warn_stray_worktree_keys(self):
         """R7391: tell the user once (per set of keys) when a `worktrees` key names no workload: its repo
@@ -382,6 +390,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         return make
 
     def run(self):
+        if self.executor:
+            return self.run_executor()     # R14519: a member's executor runs only the working half (core_executor)
         self.decisions = read_decisions(self.family_dir)
         if self.gated and not self.dry:
             self.timed('head_apply', self.head_apply)
@@ -467,11 +477,12 @@ def slowest(phases, n=4):
     return ', '.join(f'{k} {v:.1f}s' for k, v in top if v >= 0.05)
 
 
-def tick(family_dir, runtime, now=None, dry_run=False, policy=None, lock_timeout=5.0, startup=False, gated=False):
+def tick(family_dir, runtime, now=None, dry_run=False, policy=None, lock_timeout=5.0, startup=False, gated=False,
+         port=None, executor=False):
     """Run one tick. -> list of action dicts. Raises Busy if another tick holds the lock.
     `startup`: the first tick of a `run` (instances that ended while no daemon ran are stopped, not failed).
     `gated` (the run loop, R10651): only the steps whose events fired since this process's last tick (clocks)."""
-    t = Tick(family_dir, runtime, now, dry_run, policy, startup, gated)
+    t = Tick(family_dir, runtime, now, dry_run, policy, startup, gated, port, executor)
     LAST_PHASES.clear()
     LAST_PHASES['phases'] = t.phases      # R3342: filled while it runs; read by `run` for its slow-tick line
     LAST_PHASES['head'] = t.head_steps    # R10866: handed to the head thread, not timed in the tick
