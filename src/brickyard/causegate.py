@@ -145,27 +145,49 @@ def code_target(path, board_dir, family_dir=None, plan_dir=None, cwd=None):
     return repo
 
 
-def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None):
+def held_facts(board_dir, instance, remote=None):
+    """-> [{id, modify, cause, plan, planned}] of the cards `instance` works on now (held_items), oldest first;
+    `planned` (planned_cause) only where no cause is on record. R14520: `remote` = an AB_REMOTE file (a member's
+    instance): the host answers from its board (memberwork.guard builds the same rows); a host that cannot answer
+    gives [] (the gate lets the write through, as for a board that cannot be read)."""
+    if remote:
+        from . import remote as rm
+        cfg = rm.load(remote)
+        if cfg:
+            try:
+                return list(rm.guard_facts(cfg).get('held') or [])
+            except rm.RemoteError:
+                return []
+    from .board import Board
+    from .board_base import may_modify
+    if not (board_dir and instance):
+        return []
+    b = Board(board_dir)
+    if not b.exists():
+        return []
+    items = b.fold()
+    out = []
+    for it in held_items(items, instance):
+        plan, planned = planned_cause(it, items) if not it.get('cause') else (None, None)
+        out.append({'id': it['id'], 'modify': may_modify(it), 'cause': bool(it.get('cause')), 'plan': plan,
+                    'planned': planned})
+    return out
+
+
+def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None, remote=None):
     """-> why this code write is refused (a held card has no cause yet), or ''."""
-    if not (board_dir and instance and path):
+    if not ((board_dir or remote) and instance and path):
         return ''
     repo = code_target(path, board_dir, family_dir, plan_dir, cwd)
     if repo is None:
         return ''
-    from .board import Board
-    from .board_base import may_modify
-    b = Board(board_dir)
-    if not b.exists():
-        return ''
-    items = b.fold()
-    held = held_items(items, instance)
-    if not held or any(not may_modify(it) for it in held):
+    held = held_facts(board_dir, instance, remote)
+    if not held or any(not h['modify'] for h in held):
         return ''          # nothing held, or the modify guard refuses this write anyway
-    todo = [it for it in held if not it.get('cause')]
+    todo = [h for h in held if not h['cause']]
     if not todo:
         return ''
-    i = todo[0]['id']
-    plan, planned = planned_cause(todo[0], items)
+    i, plan, planned = todo[0]['id'], todo[0].get('plan'), todo[0].get('planned')
     if planned and not planned.get(NOT_FIX):
         return (f'[brickyard cause gate] {i} has no cause on record, so this first code edit ({path}) is refused. '
                 f'Its plan item {plan} carries the cause below (R12148-3); do not take it on trust: run its repro '
@@ -194,12 +216,13 @@ def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None)
 
 
 def decide(data, guard):
-    """Hook input + guard {'board', 'instance', 'family_dir', 'plan_dir'} -> a deny hook output, or None."""
+    """Hook input + guard {'board', 'instance', 'family_dir', 'plan_dir', 'remote'?} -> a deny hook output, or
+    None."""
     if (data.get('tool_name') or '') not in TOOLS or not guard:
         return None
     ti = data.get('tool_input') or {}
     why = refusal(ti.get('file_path') or ti.get('notebook_path') or '', guard.get('board'), guard.get('instance'),
-                  guard.get('family_dir'), guard.get('plan_dir'), data.get('cwd'))
+                  guard.get('family_dir'), guard.get('plan_dir'), data.get('cwd'), guard.get('remote'))
     if not why:
         return None
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',

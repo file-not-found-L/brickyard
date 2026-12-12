@@ -41,8 +41,19 @@ def inside(path, root):
     return path == root or path.startswith(root.rstrip('\\/') + os.sep)
 
 
-def unauthorized_items(board_dir, instance):
-    """-> ids of the items this instance claimed (now or earlier) that may not modify, oldest first."""
+def unauthorized_items(board_dir, instance, remote=None):
+    """-> ids of the items this instance claimed (now or earlier) that may not modify, oldest first. R14520:
+    `remote` = an AB_REMOTE file (a member's instance): the board is the host's, asked over its API (the host runs
+    this same function on its board for the file's instance); a host that cannot answer lets the write through,
+    as a board that cannot be read does."""
+    if remote:
+        from . import remote as rm
+        cfg = rm.load(remote)
+        if cfg:
+            try:
+                return list(rm.guard_facts(cfg).get('unauthorized') or [])
+            except rm.RemoteError:
+                return []
     if not board_dir or not instance:
         return []
     b = Board(board_dir)
@@ -218,14 +229,15 @@ def open_roots(board_dir=None, family_dir=None, plan_dir=None):
     return out
 
 
-def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None):
-    """-> why a file write to `path` by `instance` is refused, or '' when it may go ahead."""
+def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None, remote=None):
+    """-> why a file write to `path` by `instance` is refused, or '' when it may go ahead (`remote`: see
+    unauthorized_items)."""
     if not path:
         return ''
     ref = reference_refusal(path, family_dir, cwd)
     if ref:
         return ref
-    ids = unauthorized_items(board_dir, instance)
+    ids = unauthorized_items(board_dir, instance, remote)
     if not ids:
         return ''
     if not os.path.isabs(path):

@@ -299,6 +299,11 @@ def main(argv=None):
     except Exception:
         pass
     a = _parser().parse_args(argv)
+    if os.environ.get('AB_REMOTE'):     # R14520: the board is the host's; its hand-off records are not on the API
+        print('handoff: not available on a member\'s machine (the board is on the owner\'s machine and the member '
+              'API has no hand-off records yet, R14555): finish the card, or `ab post --parent <id>` the rest and '
+              '`ab wait <id> --on children`', file=sys.stderr)
+        return 2
     who = identity.resolve(a.board, a.workload, a.instance)
     if not who['board'] or not who['workload']:
         print('handoff: need a board and a workload (--board/--as, or an armed plan)', file=sys.stderr)

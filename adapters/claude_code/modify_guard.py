@@ -40,13 +40,14 @@ def _core():
     return modifyguard
 
 
-def decide(data, board, instance, family_dir=None, plan_dir=None):
-    """Hook input -> hook output dict, or None to let the call through."""
+def decide(data, board, instance, family_dir=None, plan_dir=None, remote=None):
+    """Hook input -> hook output dict, or None to let the call through. R14520: `remote` = the instance's
+    AB_REMOTE file (a member's machine): the cards are read from the host (modifyguard.unauthorized_items)."""
     if (data.get('tool_name') or '') not in TOOLS:
         return None
     ti = data.get('tool_input') or {}
     path = ti.get('file_path') or ti.get('notebook_path') or ''
-    reason = _core().refusal(path, board, instance, family_dir, plan_dir, data.get('cwd'))
+    reason = _core().refusal(path, board, instance, family_dir, plan_dir, data.get('cwd'), remote)
     if not reason:
         return None
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
@@ -60,11 +61,11 @@ if __name__ == '__main__':
         pass
     try:
         ap = argparse.ArgumentParser()
-        for k in ('--board', '--instance', '--family-dir', '--plan-dir'):
+        for k in ('--board', '--instance', '--family-dir', '--plan-dir', '--remote'):
             ap.add_argument(k)
         a = ap.parse_args()
         out = decide(json.loads(sys.stdin.buffer.read().decode('utf-8')), a.board, a.instance, a.family_dir,
-                     a.plan_dir)
+                     a.plan_dir, a.remote)
         if out:
             print(json.dumps(out, ensure_ascii=False))
     except BaseException:

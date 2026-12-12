@@ -824,7 +824,8 @@ class ClaudeRuntime(Runtime):
         process's arguments are built (the daemon claims the item first); never raises."""
         try:
             from brickyard import modifyguard
-            return bool(modifyguard.unauthorized_items(env.get('AB_BOARD'), env.get('AB_INSTANCE')))
+            return bool(modifyguard.unauthorized_items(env.get('AB_BOARD'), env.get('AB_INSTANCE'),
+                                                       env.get('AB_REMOTE')))     # R14520: a member's, the host's
         except Exception:
             return False
 
@@ -920,14 +921,18 @@ class ClaudeRuntime(Runtime):
         # R6160: no Co-Authored-By attribution: drops Claude Code's commit/PR attribution reminder (~210 tokens
         # per call); instance commits carry no such line
         s['attribution'] = {'commit': '', 'pr': ''}
-        guard = bool(env.get('AB_BOARD') and env.get('AB_INSTANCE'))
+        # R14520: a member's instance (AB_REMOTE) gets the same guards; they read its cards from the host
+        guard = bool((env.get('AB_BOARD') or env.get('AB_REMOTE')) and env.get('AB_INSTANCE'))
         if hook_url:
             hook = {'type': 'http', 'url': hook_url, 'headers': {'X-AB-Resident': '1'}, 'timeout': 60}
         else:
             cmd = f'{self.python} {_q(_posix(HOOK_ENTRY))}'
             if guard:
-                cmd += f' --board {_q(_posix(env["AB_BOARD"]))} --instance {_q(env["AB_INSTANCE"])}'
-                for flag, k in (('--family-dir', 'AB_FAMILY_DIR'), ('--plan-dir', 'AB_PLAN_DIR')):
+                if env.get('AB_BOARD'):
+                    cmd += f' --board {_q(_posix(env["AB_BOARD"]))}'
+                cmd += f' --instance {_q(env["AB_INSTANCE"])}'
+                for flag, k in (('--remote', 'AB_REMOTE'), ('--family-dir', 'AB_FAMILY_DIR'),
+                                ('--plan-dir', 'AB_PLAN_DIR')):
                     if env.get(k):
                         cmd += f' {flag} {_q(_posix(env[k]))}'
             hook = {'type': 'command', 'command': cmd}

@@ -111,6 +111,9 @@ POST /api/member/wait      {api, id, instance, on, fields?, resume?, deadline_s?
 POST /api/member/hand_over {api, from_instance, to_instance, ids?} -> {moved, skipped}: claims to another instance
 POST /api/member/note      {api, id, instance, text}  -> `ab note` on a card in scope
 POST /api/member/read      {api, id, instance}        -> `ab read` of a card in scope
+POST /api/member/cause     {api, id, instance, cause} -> `ab cause` on a card that instance holds (R14520)
+POST /api/member/guard     {api, instance}            -> {unauthorized, held}: what the instance's modify guard and
+                           cause gate read of the board (R14520; the paths stay on the member's machine)
 POST /api/assign           {id, member|null}          owner only: whose runner works a card (null: the daemon)
 
 R10582 (R10564-5): GET /api/runner, owner only, no family: this machine's member runner (runner.console_status:

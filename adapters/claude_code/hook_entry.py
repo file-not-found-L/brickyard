@@ -19,10 +19,13 @@ about 8 s per Edit. Two ways in, chosen by runtime_claude.instance_settings:
   set by the daemon, which a project settings file cannot change. If it cannot be reached Claude Code counts it
   a non-blocking error and lets the call through, as a broken command hook did.
 - per_turn mode: one command hook per event, `python hook_entry.py [--board B --instance I --family-dir F
-  --plan-dir P]` (hook JSON on stdin; prints the merged answer or nothing; exit 0): one process, not two or three.
+  --plan-dir P --remote R]` (hook JSON on stdin; prints the merged answer or nothing; exit 0): one process, not
+  two or three.
 
-Guard arguments: `guard` = {'board', 'instance', 'family_dir', 'plan_dir'}; from the command line (per_turn) or
-from the supervisor's environment (resident, guard_from_env). No board or instance: no modify guard.
+Guard arguments: `guard` = {'board', 'instance', 'family_dir', 'plan_dir', 'remote'}; from the command line
+(per_turn) or from the supervisor's environment (resident, guard_from_env). No board (nor remote) or instance: no
+modify guard. R14520: `remote` = the AB_REMOTE file of a member's instance: the same guards, the cards read from
+the host (memberwork.guard), so owner and member run one copy of this code.
 """
 import json
 import os
@@ -39,11 +42,12 @@ GUARD_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')     # = modify_guar
 
 
 def guard_from_env(env):
-    """The modify guard's arguments from an environment the instance cannot change (the supervisor's), or None."""
-    if not (env.get('AB_BOARD') and env.get('AB_INSTANCE')):
+    """The modify guard's arguments from an environment the instance cannot change (the supervisor's), or None.
+    R14520: on a member's machine `remote` = the AB_REMOTE file: the guards read the cards from the host."""
+    if not ((env.get('AB_BOARD') or env.get('AB_REMOTE')) and env.get('AB_INSTANCE')):
         return None
-    return {'board': env['AB_BOARD'], 'instance': env['AB_INSTANCE'], 'family_dir': env.get('AB_FAMILY_DIR'),
-            'plan_dir': env.get('AB_PLAN_DIR')}
+    return {'board': env.get('AB_BOARD'), 'instance': env['AB_INSTANCE'], 'family_dir': env.get('AB_FAMILY_DIR'),
+            'plan_dir': env.get('AB_PLAN_DIR'), 'remote': env.get('AB_REMOTE')}
 
 
 def _parts(data, env, guard):
@@ -60,8 +64,8 @@ def _parts(data, env, guard):
         if guard and tool in GUARD_TOOLS:
             def mg():
                 import modify_guard
-                return modify_guard.decide(data, guard['board'], guard['instance'], guard.get('family_dir'),
-                                           guard.get('plan_dir'))
+                return modify_guard.decide(data, guard.get('board'), guard['instance'], guard.get('family_dir'),
+                                           guard.get('plan_dir'), guard.get('remote'))
             jobs.append(mg)
 
             def cg():    # R12158: a card's first code edit waits for its cause (brickyard.causegate)
@@ -118,11 +122,11 @@ if __name__ == '__main__':
     try:
         import argparse
         ap = argparse.ArgumentParser()
-        for k in ('--board', '--instance', '--family-dir', '--plan-dir'):
+        for k in ('--board', '--instance', '--family-dir', '--plan-dir', '--remote'):
             ap.add_argument(k)
         a = ap.parse_args()
-        g = ({'board': a.board, 'instance': a.instance, 'family_dir': a.family_dir, 'plan_dir': a.plan_dir}
-             if a.board and a.instance else None)
+        g = ({'board': a.board, 'instance': a.instance, 'family_dir': a.family_dir, 'plan_dir': a.plan_dir,
+              'remote': a.remote} if (a.board or a.remote) and a.instance else None)
         res = dispatch(json.loads(sys.stdin.buffer.read().decode('utf-8')), guard=g)
         if res:
             print(json.dumps(res, ensure_ascii=False))

@@ -438,7 +438,8 @@ def main(argv=None):
             pass
     argv = sys.argv[1:] if argv is None else list(argv)
     pre = _subcommand_at(argv)
-    if os.environ.get('AB_REMOTE') and not (pre is not None and argv[pre] in ('plan', 'code', 'rules', 'precheck')):
+    if os.environ.get('AB_REMOTE') and not (pre is not None and argv[pre] in ('plan', 'code', 'rules', 'precheck',
+                                                                              'proc')):
         from .remote import main as remote_main   # R9045-4: a member's machine: the board is the host's API
         return remote_main(argv)
     if argv and argv[0] == 'ui':                  # `ab ui ...` = the web console (python -m brickyard.ui)
@@ -821,7 +822,10 @@ def _proc(a, who):
         gone = (f'the daemon restarts it when it is gone (in {e.get("cwd")}, at most {procs.RESTART_MAX} times an '
                 f'hour, then a card to {wl})' if a.on_exit == procs.RESTART
                 else f'its exit is reported to {a.on_exit or wl}')
-        held = _proc_wait(who, inst, a) if a.keep and not a.on_exit else None
+        # R14520: on a member's machine (AB_REMOTE) the cards are on the host, which refuses proc: waits: the
+        # process is registered here only (the executor's kept_procs reports its exit, R14555)
+        held = (_proc_wait(who, inst, a) if a.keep and not a.on_exit and not os.environ.get('AB_REMOTE')
+                else None)
         if held:
             gone = (f'{held} now waits on it (proc:{a.pid}): when it exits, {held} goes back to open with its run '
                     f'time and log tail, and whoever claims it next finishes the work (R11199)')

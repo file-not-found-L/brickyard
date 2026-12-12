@@ -13,8 +13,10 @@ A member's runner (R9045-3) starts each worker with AB_REMOTE = the path of a JS
 child process's environment block or a process listing.
 
 With AB_REMOTE set, `ab` never opens a local board folder: the board is on the owner's machine (only the queue,
-claims and heartbeats are there). `ab show / post / done` go to the host's /api/member/* (memberwork); every
-other board command is refused with what to do instead. Knowledge lives in its own repository (R11095-1, not
+claims and heartbeats are there). `ab show / post / done` go to the host's /api/member/* (memberwork); R14520:
+`ab wait / note / read / cause` too (API 3), and `ab proc` runs locally on the executor's own folders (LOCAL);
+every other board command is refused with what to do instead. The instance's file-write hooks (modifyguard,
+causegate) ask the host the same way (guard_facts, /api/member/guard) when their guard names an AB_REMOTE file. Knowledge lives in its own repository (R11095-1, not
 the code repo): it is read from `<knowledge>/knowledge`, the runner's clone of it (knowledge.home asks
 remote_home), so `ab plan knowledge list|find|near`, the brief's knowledge hints (preclaim) and the knowledge
 check of `ab done` all work on the member's knowledge clone; `ab plan knowledge near <id>` reads the card over
@@ -39,8 +41,13 @@ from .winproc import quiet_kw
 ENV = 'AB_REMOTE'
 TIMEOUT_S = 30
 NEEDS = ('url', 'family', 'token', 'instance')
-# board commands that work here (the rest act on the owner's board folder or processes)
-COMMANDS = ('show', 'post', 'done', 'whoami')
+# board commands that work here over the host's API (the rest act on the owner's board folder or processes).
+# R14520: `ab proc`, `precheck`, `code`, `plan`, `rules` never reach the board here: cli.main runs them locally
+# (`ab proc` registers in the executor's own _runtime / _status, which its kept_procs step reads).
+COMMANDS = ('show', 'post', 'done', 'whoami', 'wait', 'note', 'read', 'cause')
+LOCAL = ('plan', 'code', 'rules', 'precheck', 'proc')
+CAUSE_KEYS = ('wrong', 'first', 'lost', 'delete', 'repro', 'not_a_fix', 'confirm', 'not_reproduced')
+GUARD_TTL_S = 3.0     # one Edit asks twice (modify guard, cause gate): one host call serves both
 
 
 class RemoteError(Exception):
@@ -61,6 +68,10 @@ def config(required=True):
     path = os.environ.get(ENV)
     if not path:
         return None
+    return _read(path, required)
+
+
+def _read(path, required=True):
     try:
         mt = os.path.getmtime(path)
     except OSError:
@@ -128,6 +139,52 @@ def fetch(cfg, item_id):
     return call(cfg, '/api/member/show', {'id': item_id})
 
 
+def load(path):
+    """-> the settings of the AB_REMOTE file at `path` (as config, for a hook given the file on its command line,
+    not in its environment), or None when it cannot be read."""
+    if not path:
+        return None
+    try:
+        return _read(path)
+    except RemoteError:
+        return None
+
+
+_GUARD_MEMO = {}
+
+
+def guard_facts(cfg, clock=time.monotonic):
+    """R14520: /api/member/guard for this instance -> {'unauthorized': [ids], 'held': [{id, modify, cause, plan,
+    planned}]}: the board's side of the modify guard and the cause gate, for the instance's hooks on a member's
+    machine. Kept GUARD_TTL_S. Raises RemoteError when the host cannot answer (the hooks then let the call
+    through, as they do when a local board cannot be read)."""
+    key = (cfg['url'], cfg['family'], cfg['instance'])
+    hit = _GUARD_MEMO.get(key)
+    if hit and clock() - hit[0] < GUARD_TTL_S:
+        return hit[1]
+    got = call(cfg, '/api/member/guard', {'instance': cfg['instance']})
+    _GUARD_MEMO[key] = (clock(), got)
+    return got
+
+
+def instance_file(path, settings, instance, **extra):
+    """R14520: write the AB_REMOTE file for one instance an executor starts: the executor's host settings (`url`,
+    `family`, `token`, optional `member`, `headers`) + `instance` (the host-side name, memberwork.INST_RE) + extra
+    keys (`worktree`, `knowledge`, `knowledge_base`, `base`, `clone`, `agent_t`) -> path. Holds the token: the
+    executor removes it when the instance ends."""
+    cfg = {k: settings[k] for k in ('url', 'family', 'token', 'member', 'headers', 'timeout') if settings.get(k)}
+    cfg.update({k: v for k, v in extra.items() if v is not None}, instance=instance)
+    missing = [k for k in NEEDS if not cfg.get(k)]
+    if missing:
+        raise RemoteError(f'cannot write {path}: missing {", ".join(missing)}', 2)
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(cfg, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+    return path
+
+
 def plan_key(cfg):
     """The `plan_dir` the knowledge readers are given on a member's machine: the clone (knowledge.home goes to
     remote_home whatever it is given; the clone keeps paths in messages the member's own)."""
@@ -188,6 +245,27 @@ def _parser():
     s = sub.add_parser('done')
     s.add_argument('id')
     s.add_argument('--fields-file', required=True)
+    # R14520: as the owner's `ab wait / note / read / cause` (cli._parser); the host settles a wait
+    s = sub.add_parser('wait')
+    s.add_argument('id')
+    s.add_argument('--on', action='append', required=True)
+    s.add_argument('--count-pattern')
+    s.add_argument('--fields-file', required=True)
+    s.add_argument('--rewrite', action='store_true')
+    s.add_argument('--commit')
+    s.add_argument('--deadline')
+    s.add_argument('--resume', action='store_true')
+    s.add_argument('--settle', action='store_true')     # gone (R601), accepted and ignored as on the owner's
+    s = sub.add_parser('note')
+    s.add_argument('id')
+    s.add_argument('--text', required=True)
+    s.add_argument('--child')
+    s = sub.add_parser('read')
+    s.add_argument('id')
+    s = sub.add_parser('cause')
+    s.add_argument('id')
+    for k in CAUSE_KEYS:
+        s.add_argument('--' + k.replace('_', '-'), dest=k)
     return p
 
 
@@ -200,9 +278,10 @@ def main(argv):
         if not args or args[0] not in COMMANDS:
             what = args[0] if args else '(none)'
             raise RemoteError(f'`ab {what}` is not available on a member\'s machine: the board is on the owner\'s '
-                              f'machine; here `ab {"|".join(COMMANDS)}` reach it over its API and `ab plan '
-                              'knowledge` reads your clone. To hand on part of the work, `ab post --parent <id>`; '
-                              'to wait for something, say so in your `ab done` explain', 2)
+                              f'machine; here `ab {"|".join(COMMANDS)}` reach it over its API, `ab '
+                              f'{"|".join(LOCAL)}` run on this machine and `ab plan knowledge` reads your clone. '
+                              'To hand on part of the work, `ab post --parent <id>`; to wait for something, '
+                              '`ab wait <id> --on ...`', 2)
         a = _parser().parse_args(args)
         return _run(cfg, a, js or getattr(a, 'json', False))
     except RemoteError as e:
@@ -236,7 +315,55 @@ def _run(cfg, a, js):
             'options': options, 'recommend': a.recommend})
         print(json.dumps(res, ensure_ascii=False) if js else res['id'])
         return 0
+    if a.cmd == 'wait':
+        return wait(cfg, a, js)
+    if a.cmd == 'note':
+        if a.child:
+            raise RemoteError('note --child (a hand-made post-back of a cross-family card) is the owner\'s: a '
+                              'member\'s board reaches one family', 2)
+        res = call(cfg, '/api/member/note', {'id': a.id.strip().upper(), 'instance': cfg['instance'], 'text': a.text})
+        print(json.dumps(res, ensure_ascii=False) if js else f'noted on {res["id"]}')
+        return 0
+    if a.cmd == 'read':
+        res = call(cfg, '/api/member/read', {'id': a.id.strip().upper(), 'instance': cfg['instance']})
+        print(json.dumps(res, ensure_ascii=False) if js else f'read {res["id"]}')
+        return 0
+    if a.cmd == 'cause':
+        c = {k: getattr(a, k) for k in CAUSE_KEYS if getattr(a, k) is not None}
+        res = call(cfg, '/api/member/cause', {'id': a.id.strip().upper(), 'instance': cfg['instance'], 'cause': c})
+        print(json.dumps(res, ensure_ascii=False) if js else
+              f'{res["id"]}: cause recorded (shown on the card with its time); its code edits are open now')
+        return 0
     return done(cfg, a.id, a.fields_file, js)
+
+
+def wait(cfg, a, js=False):
+    """R14520: `ab wait` on a member's machine: the same checks of the fields as `ab done` (_checks), then
+    /api/member/wait; the host daemon settles the wait and the executor sees the outcome in /api/member/items.
+    restart: / proc: name processes on the host and the host refuses them (R14518): the executor is to watch
+    those on this machine (R14555)."""
+    from .cli import _dur
+    item_id = a.id.strip().upper()
+    on = [x.strip() for v in a.on for x in v.split(',') if x.strip()]
+    if a.rewrite:
+        raise RemoteError('wait --rewrite is not on the member API: hand in the whole round without it', 2)
+    f = _checks(cfg, item_id, a.fields_file)
+    body = {'id': item_id, 'instance': cfg['instance'], 'on': on, 'fields': f, 'resume': bool(a.resume)}
+    if a.deadline:
+        try:
+            body['deadline_s'] = int(_dur(a.deadline))
+        except ValueError:
+            raise RemoteError(f'bad duration {a.deadline!r} (use e.g. 5m, 40m, 2h)', 2) from None
+    for k in ('commit', 'count_pattern'):
+        if getattr(a, k):
+            body[k] = getattr(a, k)
+    res = call(cfg, '/api/member/wait', body)
+    left = ', '.join(res.get('pending') or [])
+    print(json.dumps(res, ensure_ascii=False) if js else
+          f'{item_id} waits on {left}' if left else
+          f'{item_id} met already: back to open for the next step' if res.get('state') == 'open' else
+          f'{item_id} settled: {res.get("state")}')
+    return 0
 
 
 def _checks(cfg, item_id, path):

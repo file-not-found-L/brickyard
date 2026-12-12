@@ -325,6 +325,21 @@ class MemberRunnerApiTest(ServerBase):
                          403)
         self.assertEqual(self.call('/api/member/note', {'id': cid, 'instance': 'r', 'text': ' '})[0], 400)
 
+    def test_cause_and_guard_for_own_instances_only(self):
+        """R14520: `ab cause` on a held card, and what the member's file-write hooks read of the board."""
+        cid = self.claimed()
+        code, res = self.call('/api/member/guard', {'instance': 'r'})
+        self.assertEqual(code, 200, res)
+        self.assertEqual((res['instance'], res['unauthorized'], [(h['id'], h['cause']) for h in res['held']]),
+                         ('m.alice.r', [], [(cid, False)]))
+        self.assertEqual(self.call('/api/member/guard', {'instance': 'r'}, auth=self.bob)[1]['held'], [])
+        self.assertEqual(self.call('/api/member/cause', {'id': cid, 'instance': 'r',
+                                                         'cause': {'not_a_fix': 'x'}}, auth=self.bob)[0], 409)
+        self.assertEqual(self.call('/api/member/cause', {'id': cid, 'instance': 'r', 'cause': 'x'})[0], 400)
+        code, res = self.call('/api/member/cause', {'id': cid, 'instance': 'r', 'cause': {'not_a_fix': 'new'}})
+        self.assertEqual(code, 200, res)
+        self.assertTrue(self.call('/api/member/guard', {'instance': 'r'})[1]['held'][0]['cause'])
+
     def test_heartbeat_renews_many_instances(self):
         a, b = self.claimed('r1', 'one'), self.claimed('r2', 'two')
         code, res = self.call('/api/member/heartbeat', {'instances': ['r1', 'r2', 'r1']})

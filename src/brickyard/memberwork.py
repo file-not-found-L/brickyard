@@ -627,6 +627,33 @@ def read(fdir, member, body):
     return {'id': it['id'], 'seq': ev['seq']}
 
 
+def cause(fdir, member, body):
+    """R14520: `ab cause` {id, instance, cause: {wrong, first, lost, delete, repro | not_a_fix, confirm?,
+    not_reproduced?}} on a card that instance holds (Board.record_cause checks the form and the plan's cause)."""
+    instance = instance_of(member, body.get('instance'))
+    c = body.get('cause')
+    if not isinstance(c, dict) or not all(isinstance(v, (str, type(None))) for v in c.values()):
+        raise MemberApiError('cause: an object of the `ab cause` fields (strings)', 400)
+    b = _board(fdir)
+    items = b.fold()
+    it = _held(items, instance, body.get('id'))
+    ev = b.record_cause(it['id'], c, it['to'], instance)
+    return {'id': it['id'], 'seq': ev['seq']}
+
+
+def guard(fdir, member, body):
+    """R14520: what the file-write guards of a member's instance need from the board (the instance's hooks run on
+    the member's machine; the board is here): {instance} -> {'unauthorized': ids modifyguard refuses writes for,
+    'held': [{id, modify, cause, plan, planned}] the cards it works on now (causegate.held_items, with whether a
+    cause is on record and the plan item's cause it inherits)}. Paths stay on the member's machine: only these
+    facts cross."""
+    from . import causegate, modifyguard
+    instance = instance_of(member, body.get('instance'))
+    root = _board(fdir).root
+    return {'instance': instance, 'unauthorized': modifyguard.unauthorized_items(root, instance),
+            'held': _clean(causegate.held_facts(root, instance))}
+
+
 def assign(fdir, item_id, member, now=None):
     """The owner's POST /api/assign: name a current member (None/'' = back to the owner's daemon)."""
     member = (member or '').strip() or None
@@ -652,6 +679,8 @@ ROUTES = {
     '/api/member/hand_over': hand_over,
     '/api/member/note': note,
     '/api/member/read': read,
+    '/api/member/cause': cause,            # R14520
+    '/api/member/guard': guard,            # R14520: the instance's file-write hooks
 }
 VERSION_PATH = '/api/member/version'
 

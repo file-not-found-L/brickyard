@@ -66,8 +66,8 @@ class RemoteAbTest(ServerBase):
             rc = cli.main(['--board', os.path.join(self.member, 'nowhere', '_board'), '--as', 'scripts', *argv])
         return rc, out.getvalue(), err.getvalue()
 
-    def claimed_card(self, title='calibrate the frobnicator widget', body=''):
-        cid = self.board.post('request', 'scripts', 'user', title, body)['id']
+    def claimed_card(self, title='calibrate the frobnicator widget', body='', modify=None):
+        cid = self.board.post('request', 'scripts', 'user', title, body, modify=modify)['id']
         memberwork.assign(self.fdir, cid, 'alice')
         memberwork.claim(self.fdir, 'alice', cid, 'run1')
         return cid
@@ -170,10 +170,122 @@ class RemoteAbTest(ServerBase):
         self.assertTrue(any('frobnicator' in ln for ln in pre['lines']))
 
     def test_other_board_commands_are_refused(self):
-        for argv in (('list',), ('claim', 'R1'), ('wait', 'R1', '--on', 'children')):
+        for argv in (('list',), ('claim', 'R1'), ('inbox',)):
             rc, out, err = self.ab(*argv)
             self.assertEqual(rc, 2, argv)
             self.assertIn("not available on a member's machine", err)
+
+    # ------------------------------------------------------------ R14520: wait / note / read / cause, the guards
+    def test_wait_on_a_child_goes_to_the_host_and_is_settled_there(self):
+        cid = self.claimed_card()
+        rc, out, err = self.ab('post', '--to', 'scripts', '--parent', cid, '--title', 'a part')
+        self.assertEqual(rc, 0, err)
+        child = out.strip()
+        rc, out, err = self.ab('wait', cid, '--on', 'children', '--fields-file', self.fields())
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f'child:{child}', out)
+        it = self.items()[cid]
+        self.assertEqual((it['state'], it['waiting']['pending'], it['waiting']['resume']),
+                         ('claimed', [f'child:{child} (open)'], True))      # R601: a children wait resumes
+        ev = [e for e in self.board.events() if e.get('op') == 'wait' and e.get('id') == cid][-1]
+        self.assertEqual(ev['fields']['conclusion'], 'did it')      # the round handed in with the wait
+
+    def test_wait_checks_the_fields_and_relays_the_hosts_refusal(self):
+        cid = self.claimed_card()
+        rc, out, err = self.ab('wait', cid, '--on', 'children', '--fields-file',
+                               self.fields(explain='changed remote_home() in remote.py'))
+        self.assertEqual(rc, 2)
+        self.assertIn('basis[].from or changes', err)
+        rc, out, err = self.ab('wait', cid, '--on', 'restart:daemon', '--fields-file', self.fields())
+        self.assertEqual(rc, 2)                   # restart:/proc: name the host's processes (R14518)
+        self.assertIn('restart:daemon', err)
+        self.assertEqual(self.items()[cid]['state'], 'claimed')
+        self.assertFalse(self.items()[cid].get('waiting'))
+
+    def test_note_read_and_cause_go_to_the_host(self):
+        cid = self.claimed_card()
+        rc, out, err = self.ab('note', cid, '--text', 'a fact found later')
+        self.assertEqual(rc, 0, err)
+        self.assertIn('a fact found later', [n['text'] for n in self.items()[cid]['notes']])
+        rc, out, err = self.ab('read', cid)
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.ab('cause', cid, '--wrong', 'only')
+        self.assertEqual(rc, 4)                   # the board checks the form (Board.record_cause)
+        self.assertIn('not recorded', err)
+        rc, out, err = self.ab('cause', cid, '--not-a-fix', 'a new feature')
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.items()[cid]['cause'].get('not_a_fix'), 'a new feature')
+        other = self.board.post('request', 'scripts', 'user', 'not alice\'s')['id']
+        rc, out, err = self.ab('note', other, '--text', 'x')
+        self.assertEqual(rc, 4)                   # outside the member's scope (403)
+
+    def test_proc_runs_on_this_machine(self):
+        local = os.path.join(self.member, 'exec', '_board')
+        os.makedirs(local)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(['--board', local, '--as', 'scripts', '--instance', 'loc1', 'proc', 'add', '--pid',
+                           str(os.getpid()), '--label', 'a test process', '--keep'])
+        self.assertEqual(rc, 0, err.getvalue())
+        from brickyard import procs
+        self.assertEqual([e['pid'] for e in procs.read_procs(os.path.dirname(local), 'scripts', 'loc1')],
+                         [os.getpid()])
+        self.assertNotIn('waits on it', out.getvalue())      # no proc: wait on the host
+
+    def test_handoff_is_refused(self):
+        from brickyard import handoff
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = handoff.main(['--as', 'scripts', 'write', '--doing', 'x', '--next', 'y'])
+        self.assertEqual(rc, 2)
+        self.assertIn("member's machine", err.getvalue())
+
+    def guarded_repo(self):
+        from brickyard.daemon.policy import read_policy_raw
+        from polfile import write_policy
+        repo = os.path.join(self.tmp.name, 'repo')
+        os.makedirs(repo)
+        write_policy(self.fdir, dict(read_policy_raw(self.fdir), worktrees={'scripts': {'repo': repo.replace('\\', '/')}}))
+        return repo
+
+    def test_modify_guard_reads_the_host_board(self):
+        from brickyard import modifyguard
+        repo = self.guarded_repo()
+        cid = self.claimed_card(modify=False)
+        path = os.path.join(repo, 'x.py')
+        # the member's machine has no board folder: the guard asks the host for the file's instance
+        why = modifyguard.refusal(path, None, 'local-uuid', self.fdir, None, None, self.cfg_path)
+        self.assertIn(f'{cid} is not authorized', why)
+        self.assertEqual(modifyguard.refusal(path, None, 'local-uuid', self.fdir), '')   # no remote: nothing known
+        self.write_cfg(instance='run2')
+        remote._GUARD_MEMO.clear()
+        self.assertEqual(modifyguard.refusal(path, None, 'local-uuid', self.fdir, None, None, self.cfg_path), '')
+
+    def test_cause_gate_and_hook_entry_read_the_host_board(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'adapters', 'claude_code'))
+        import hook_entry
+        repo = self.guarded_repo()
+        cid = self.claimed_card(modify=True)
+        data = {'hook_event_name': 'PreToolUse', 'tool_name': 'Edit',
+                'tool_input': {'file_path': os.path.join(repo, 'x.py')}}
+        g = hook_entry.guard_from_env({'AB_REMOTE': self.cfg_path, 'AB_INSTANCE': 'local-uuid',
+                                       'AB_FAMILY_DIR': self.fdir})
+        out = hook_entry.dispatch(data, env={}, guard=g)
+        self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
+        self.assertIn(f'{cid} has no cause on record', out['hookSpecificOutput']['permissionDecisionReason'])
+        self.assertEqual(self.ab('cause', cid, '--not-a-fix', 'new')[0], 0)
+        remote._GUARD_MEMO.clear()
+        out = hook_entry.dispatch(data, env={}, guard=g) or {}
+        self.assertNotIn('permissionDecision', out.get('hookSpecificOutput') or {})
+
+    def test_guard_lets_the_write_through_when_the_host_is_unreachable(self):
+        from brickyard import modifyguard
+        repo = self.guarded_repo()
+        self.claimed_card(modify=False)
+        self.write_cfg(url='http://127.0.0.1:9')
+        remote._GUARD_MEMO.clear()
+        self.assertEqual(modifyguard.refusal(os.path.join(repo, 'x.py'), None, 'i', self.fdir, None, None,
+                                             self.cfg_path), '')
 
     def test_host_unreachable_is_said(self):
         self.write_cfg(url='http://127.0.0.1:9')
