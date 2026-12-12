@@ -13,14 +13,15 @@ instance / poster / waiting.instance / cancel_by / done_instance / delivered_to 
 turned back into the local id when it is one of ours (localize), so the steps compare them with registry ids as
 on the owner's machine.
 
-What the executor needs from v3 (R14518's card; the shapes assumed here, to be checked against its implementation
-before this is switched on for a member):
-  items        {since}          -> {seq, items: [row...] (the member's whole scope, folded), events: [ev with
-                                   seq > since, same scope]}
-  claim / release / post / note / read   as today; post/note without `instance` = the executor itself
+What the executor calls of v3 (memberwork; R14595 aligned both sides and tests them against memberwork.handle):
+  items        {since}          -> {seq, items: [row...] (cards in scope changed after since), events: [ev with
+                                   seq > since, same scope, memberwork.EVENT_KEYS]}
+  claim / release / post / note / read   as memberwork; post/note/read without `instance` = the executor itself
+                                   (host poster m.<member>.executor; post sends `from`, `type`, -> {id, seq, ts})
   heartbeat    {instances: [...]} renews every claim of those instances
-  hand_over    {id, to, via}    = Board.hand_over (a user's answer handed to `instance:<inst>` or a card)
-  resolve_proc {pid, note}      = Board.resolve_proc (the `proc:<pid>` gate of a card of ours met)
+  deliver      {id, to, via}    -> {handed} = Board.hand_over (a user's answer handed to `instance:<inst>` or a card);
+                                   /api/member/hand_over is another call (claims between two instances)
+  resolve_proc {pid, note}      -> {ids} = Board.resolve_proc on this member's own proc: waits
 The Board methods the executor never calls (grant, reopen, release_user_wait, cancel, append, the settle family)
 raise NotImplementedError: they are the host daemon's global work."""
 import json
@@ -65,6 +66,7 @@ class RemoteBoard:
         self.root = os.path.abspath(self.cfg.get('root') or '.')   # briefs name it; nothing is read there
         self.seq = 0
         self._events = []
+        self._items = {}        # id -> the host's row as last sent (not localized: ours may grow)
         self._mine = set()      # instances claimed through this port (before the registry records them)
 
     # ---------- transport
@@ -119,7 +121,9 @@ class RemoteBoard:
         ours = self._ours()
         rows = got.get('items') or []
         rows = rows.values() if isinstance(rows, dict) else rows
-        items = {r['id']: self.localize(r, ours) for r in rows}
+        # R14595: the host sends only the cards changed after `since`: the rest are as the last reply had them
+        self._items.update({r['id']: r for r in rows})
+        items = {i: self.localize(r, ours) for i, r in self._items.items()}
         new = [self.localize(e, ours) for e in got.get('events') or () if (e.get('seq') or 0) > self.seq]
         self._events = (self._events + sorted(new, key=lambda e: e['seq']))[-EVENTS_KEEP:]
         self.seq = max(self.seq, int(got.get('seq') or 0))
@@ -162,7 +166,7 @@ class RemoteBoard:
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None,
              wait=False, options=(), recommend=None, parent=None, **_kw):
         got = self.call('/api/member/post', {
-            'instance': self._inst(instance), 'kind': kind, 'to': to, 'title': title, 'body': body,
+            'instance': self._inst(instance), 'from': frm, 'kind': kind, 'to': to, 'title': title, 'body': body,
             'after': list(after or ()), 'refs': list(refs or ()), 'options': list(options or ()),
             'recommend': recommend, 'parent': parent, 'type': type})
         return dict(got, seq=got.get('seq'), ts=got.get('ts'))     # handoff.write_handoff reads both
@@ -179,7 +183,7 @@ class RemoteBoard:
             if isinstance(x, str) and x.startswith('instance:'):
                 return 'instance:' + wire(x[9:])
             return x
-        return bool(self.call('/api/member/hand_over', {'id': qid, 'to': w(to), 'via': w(via)}).get('ok'))
+        return bool(self.call('/api/member/deliver', {'id': qid, 'to': w(to), 'via': w(via)}).get('handed'))
 
     def proc_gates(self):
         out = {}

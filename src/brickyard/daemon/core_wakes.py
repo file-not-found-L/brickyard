@@ -51,7 +51,8 @@ class WakeSteps:
         13:15 to 13:47). Only hand-overs within the board's event window (older ones: compacted, nothing to tell)."""
         if self.dry or not self.events:
             return
-        alive = {r['id'] for r in self.reg.active()} | {i for s in self.live.values() for i in s}
+        alive = {r['id'] for r in self.reg.active()} | {i for s in self.live.values() for i in s} \
+            | self.member_live()
         oldest = min(e['t'] for e in self.events)
         handled = self.reg.data.setdefault('orphan_replies', {})
         acts, n = None, 0
@@ -78,6 +79,16 @@ class WakeSteps:
                          reason='its instance ended without acting on the answer; routed again')
         if n:
             self.refresh_board()   # orphan_replies, later this tick, must see the hand-over gone
+
+    def member_live(self):
+        """R14595: members' instances (m.<member>.*) alive on their machines (memberwork.live_instances: their
+        executor's heartbeat touched them within a member lease). Their executor wakes them with an answer
+        (/api/member/deliver), so this daemon counts them live as it counts its own registry's."""
+        from ..memberwork import live_instances
+        try:
+            return live_instances(self.board.alive(), self.now)
+        except OSError:
+            return set()
 
     def wakes(self):
         """A reply / user note for an idle instance that holds the card it is about (R561, R532). R5216: there is
@@ -207,6 +218,7 @@ class WakeSteps:
         for r in self.reg.active():
             if r['kind'] == 'long' and r['state'] == 'active':
                 live.setdefault(r['workload'], set()).add(r['id'])
+        mlive = self.member_live()     # R14595: a member's live instance takes its own question's answer
         humans = set(self.view.get('human') or ()) | set(HUMAN)
         ended = {}   # item id -> time of its last done / cancel
         for e in self.events:
@@ -216,7 +228,7 @@ class WakeSteps:
             wl = q.get('from')
             if (q['kind'] not in CLAIMABLE or q.get('to') not in humans or q['state'] not in ('done', 'cancelled')
                     or q['id'] in handled or not wl or wl in humans or wl == 'daemon' or wl not in self.wls
-                    or answer_taken(self.items, q, wl) or self.asker(q, live.get(wl, set()))):
+                    or answer_taken(self.items, q, wl) or self.asker(q, live.get(wl, set()) | mlive)):
                 continue
             answered = ended.get(q['id'], q.get('closed_t') or q['t'])    # compacted: no events left (R1024)
             if answered < since or self.acted_on(q, wl, answered, ended):

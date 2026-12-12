@@ -104,11 +104,16 @@ POST /api/member/done      {api, id, instance, conclusion, basis, result, source
 POST /api/member/show      {api, id}                  -> {id, text (`ab show`, no local paths), item} (R9045-4)
 POST /api/member/post      {api, instance, kind, to, title, body, parent?, refs?, after?, options?, recommend?}
 R14518 (api 3; instances are always the member's own m.<member>.*, cards those in memberwork.in_scope):
-POST /api/member/items     {api, since?, hold_s?}     -> {seq, items}: the cards in this member's scope changed
-                           after seq `since`, cut to memberwork.ITEM_KEYS (held like cards, waking on any board write)
-POST /api/member/wait      {api, id, instance, on, fields?, resume?, deadline_s?, commit?, count_pattern?}
-                           -> `ab wait` on a card that instance holds; the host daemon settles it (no restart:/proc:)
+POST /api/member/items     {api, since?, hold_s?}     -> {seq, items, events}: the cards in this member's scope changed
+                           after seq `since`, cut to memberwork.ITEM_KEYS, and their raw events after it
+                           (EVENT_KEYS, R14595) (held like cards, waking on any board write)
+POST /api/member/wait      {api, id | idle, instance, on, fields?, resume?, deadline_s?, commit?, count_pattern?,
+                           note?} -> `ab wait` on a card that instance holds; the host daemon settles it; proc:<pid>
+                           the member's executor meets (R14595); restart: refused (R14600)
 POST /api/member/hand_over {api, from_instance, to_instance, ids?} -> {moved, skipped}: claims to another instance
+POST /api/member/deliver   {api, id, to, via}         -> {handed}: Board.hand_over of a user's answer in scope (R14595)
+POST /api/member/resolve_proc {api, pid, note?}       -> {ids}: the member's own proc:<pid> waits met (R14595)
+                           post / note / read without `instance`: the member's executor itself (m.<member>.executor)
 POST /api/member/note      {api, id, instance, text}  -> `ab note` on a card in scope
 POST /api/member/read      {api, id, instance}        -> `ab read` of a card in scope
 POST /api/member/cause     {api, id, instance, cause} -> `ab cause` on a card that instance holds (R14520)

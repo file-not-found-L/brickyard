@@ -340,8 +340,8 @@ def _run(cfg, a, js):
 def wait(cfg, a, js=False):
     """R14520: `ab wait` on a member's machine: the same checks of the fields as `ab done` (_checks), then
     /api/member/wait; the host daemon settles the wait and the executor sees the outcome in /api/member/items.
-    restart: / proc: name processes on the host and the host refuses them (R14518): the executor is to watch
-    those on this machine (R14555)."""
+    R14595: proc:<pid> goes to the host too (the executor's kept_procs meets it on this machine, resolve_proc);
+    restart: is still refused by the host (R14600)."""
     from .cli import _dur
     item_id = a.id.strip().upper()
     on = [x.strip() for v in a.on for x in v.split(',') if x.strip()]
@@ -364,6 +364,16 @@ def wait(cfg, a, js=False):
           f'{item_id} met already: back to open for the next step' if res.get('state') == 'open' else
           f'{item_id} settled: {res.get("state")}')
     return 0
+
+
+def proc_wait(cfg, pid, label=None):
+    """R14595: `ab proc add --keep` on a member's machine: the one card this instance holds that waits on nothing
+    waits on `proc:<pid>` on the host (memberwork.wait `idle`), as cli._proc_wait does on the owner's board; the
+    executor's kept_procs meets it when the process ends here. -> the card id, or None (no such card)."""
+    from .cli import proc_wait_note
+    res = call(cfg, '/api/member/wait', {'instance': cfg['instance'], 'idle': True, 'on': [f'proc:{int(pid)}'],
+                                         'note': proc_wait_note(pid, label)})
+    return res.get('id')
 
 
 def _checks(cfg, item_id, path):

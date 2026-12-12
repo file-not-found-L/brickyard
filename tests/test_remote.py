@@ -197,7 +197,7 @@ class RemoteAbTest(ServerBase):
         self.assertEqual(rc, 2)
         self.assertIn('basis[].from or changes', err)
         rc, out, err = self.ab('wait', cid, '--on', 'restart:daemon', '--fields-file', self.fields())
-        self.assertEqual(rc, 2)                   # restart:/proc: name the host's processes (R14518)
+        self.assertEqual(rc, 2)                   # restart: not on the member API yet (R14600)
         self.assertIn('restart:daemon', err)
         self.assertEqual(self.items()[cid]['state'], 'claimed')
         self.assertFalse(self.items()[cid].get('waiting'))
@@ -220,6 +220,9 @@ class RemoteAbTest(ServerBase):
         self.assertEqual(rc, 4)                   # outside the member's scope (403)
 
     def test_proc_runs_on_this_machine(self):
+        """R14595: registered in the executor's own folder; the card this instance holds waits on proc:<pid> on
+        the host (the executor meets it, /api/member/resolve_proc)."""
+        cid = self.claimed_card()
         local = os.path.join(self.member, 'exec', '_board')
         os.makedirs(local)
         out, err = io.StringIO(), io.StringIO()
@@ -230,7 +233,9 @@ class RemoteAbTest(ServerBase):
         from brickyard import procs
         self.assertEqual([e['pid'] for e in procs.read_procs(os.path.dirname(local), 'scripts', 'loc1')],
                          [os.getpid()])
-        self.assertNotIn('waits on it', out.getvalue())      # no proc: wait on the host
+        self.assertIn(f'{cid} now waits on it', out.getvalue())
+        self.assertEqual(self.items()[cid]['waiting']['on'], [f'proc:{os.getpid()}'])
+        self.assertEqual(self.board.proc_gates(), {})        # not the host's process to watch
 
     def test_handoff_is_refused(self):
         from brickyard import handoff

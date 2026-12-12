@@ -32,7 +32,10 @@ The whole `ab` protocol (R14518, api 3, for the executor of R14507 and the remot
 is the folded board cut to this member's scope (in_scope) and to ITEM_KEYS, with a seq cursor and a hold, so the
 executor sees its cards cancelled, its waits settled by the host daemon (all of core_waits runs on the host) and new
 notes; `wait`, `hand_over` (claims from one of the member's instances to another), `note` and `read` are the local
-`ab` commands, held to the member's own instances (m.<member>.*) and the cards in their scope. The owner's token
+`ab` commands, held to the member's own instances (m.<member>.*) and the cards in their scope. R14595 fits the
+executor's port (daemon.boardport.RemoteBoard) to these: `items` also sends the raw events, `deliver` and
+`resolve_proc` are Board.hand_over / Board.resolve_proc on the member's own cards, post / note / read without an
+instance are the executor's own (m.<member>.executor), and a member's proc: wait is theirs to meet. The owner's token
 (R14507 step two) is not taken here yet: these calls are member-only, as all of /api/member/*.
 
 Host status (R9179, R9045-3): `cards` also answers `host` {cooperate, merge: {state, why}} so the member's runner
@@ -378,16 +381,44 @@ def merge_record(fdir, it, branch, commit):
             'member': it.get('assignee')}
 
 
+EXECUTOR_INST = 'executor'     # R14595: the poster name (m.<member>.executor) of what the executor posts itself
+POST_TYPES = ('handoff',)      # R14595: the `type`s a member may post (handoff.MARK, the executor's hand-offs)
+
+
+def _post_from(items, member, frm):
+    """R14595: the `from` of a post by the member's executor itself (no instance): 'daemon', or a workload one of
+    the member's cards is addressed to (a hand-off note is posted as its workload); never a person."""
+    frm = str(frm or '').strip()
+    if frm and frm != 'daemon' and frm not in HUMAN and any(
+            items[i]['to'] == frm for i in in_scope(items, member)):
+        return frm
+    return 'daemon'
+
+
 def post(fdir, member, body):
     """A card or a question from a member's runner, posted as the workload of the card its instance holds (so it
     inherits that card's modify / discuss like any worker's post). A claimable card to a workload is assigned to
-    the member (it runs on their runner); a question to the user goes to the owner's board as usual."""
-    instance = instance_of(member, body.get('instance'))
+    the member (it runs on their runner); a question to the user goes to the owner's board as usual.
+    R14595: without `instance` it is the member's executor's own post (a notice to the user, the cancelled
+    branch question with options, a hand-off note `type` handoff): poster m.<member>.executor, `from` as
+    _post_from; -> {id, to, assignee, seq, ts} (handoff.write_handoff reads seq and ts)."""
     b = _board(fdir)
     items = b.fold()
-    held = [i for i in items.values() if i['state'] == 'claimed' and i.get('instance') == instance]
-    if not held:
-        raise Conflict(f'{instance} holds no card: claim one before posting')
+    typ = body.get('type') or None
+    if typ is not None and typ not in POST_TYPES:
+        raise MemberApiError(f'type: one of {", ".join(POST_TYPES)} (or none)', 400)
+    if body.get('instance') is None:
+        instance = instance_of(member, EXECUTOR_INST)
+        frm = _post_from(items, member, body.get('from'))
+    else:
+        instance = instance_of(member, body.get('instance'))
+        held = [i for i in items.values() if i['state'] == 'claimed' and i.get('instance') == instance]
+        if held:
+            frm = held[0]['to']
+        elif typ == 'handoff':     # the executor's hand-off note of an instance that released its cards for it
+            frm = _post_from(items, member, body.get('from'))
+        else:
+            raise Conflict(f'{instance} holds no card: claim one before posting')
     kind, to = body.get('kind') or 'request', str(body.get('to') or '').strip()
     if kind not in POST_KINDS or kind not in KINDS:
         raise MemberApiError(f'kind: one of {", ".join(POST_KINDS)}', 400)
@@ -402,11 +433,11 @@ def post(fdir, member, body):
     opts = body.get('options') or []
     if not isinstance(opts, list) or not all(isinstance(o, dict) for o in opts):
         raise MemberApiError('options: a list of {key, label, desc}', 400)
-    ev = b.post(kind, to, held[0]['to'], str(body.get('title') or ''), str(body.get('body') or ''),
-                lists['after'], lists['refs'], instance, False, None, False, opts, body.get('recommend'),
+    ev = b.post(kind, to, frm, str(body.get('title') or ''), str(body.get('body') or ''),
+                lists['after'], lists['refs'], instance, False, typ, False, opts, body.get('recommend'),
                 body.get('parent') or None, trigger={'member': member},
                 assignee=member if to not in HUMAN else None)
-    return {'id': ev['id'], 'to': to, 'assignee': ev.get('assignee')}
+    return {'id': ev['id'], 'to': to, 'assignee': ev.get('assignee'), 'seq': ev['seq'], 'ts': ev.get('ts')}
 
 
 # ---------------------------------------------------------------- R14518: the rest of the `ab` protocol
@@ -416,11 +447,18 @@ def post(fdir, member, body):
 # person's own setting, R12888-1), trigger, route, origin, git_base, commits, merge, fields, readers, given.
 ITEM_KEYS = ('id', 'kind', 'type', 'to', 'from', 'state', 'title', 'body', 'parent', 'refs', 'after', 'children',
              'modify', 'discuss', 'needs_changes', 'assignee', 'instance', 'member', 'lease_until', 'seq', 'updated',
-             't', 'closed_t', 'result', 'options', 'recommend', 'delivered_to', 'resumed_answers')
+             't', 'closed_t', 'result', 'options', 'recommend', 'delivered_to', 'resumed_answers',
+             # R14595: core_wakes.wakes reads both (a question asked with --wait; a workload that read the answer)
+             'wait', 'readers')
 WAIT_KEYS = ('on', 'pending', 'resolved', 'resume', 't', 'deadline_s', 'instance')
 NOTE_KEYS = ('seq', 't', 'from', 'text', 'child')
-# waits that name a process on the host's machine: an executor's restart / background process is on the member's
-WAIT_REFUSED = ('restart:', 'proc:')
+# R14595: the raw events `items` sends (core_wakes.wakes tells whom to wake from the events after a workload's seq:
+# done / cancel / note on a question, their text, who wrote them); same whitelist rule as ITEM_KEYS
+EVENT_KEYS = ('seq', 't', 'op', 'id', 'kind', 'type', 'to', 'from', 'by', 'instance', 'title', 'text', 'result',
+              'fields', 'reason', 'child', 'on', 'via', 'state', 'parent')
+# R14595: a restart: wait still names a process the member's executor cannot meet yet (R14600: its commit reaches
+# the host's merge queue only with a delivery). proc:<pid> is accepted: the executor meets it (resolve_proc).
+WAIT_REFUSED = ('restart:',)
 
 
 def _mine(member, instance):
@@ -462,19 +500,28 @@ def item_view(it):
     return out
 
 
+def event_view(e):
+    """R14595: one raw event as `items` sends it: EVENT_KEYS, no local path."""
+    return {k: _clean(e[k]) for k in EVENT_KEYS if e.get(k) is not None}
+
+
 def items_view(fdir, member, body):
     """R14518: /api/member/items {since?}: the cards in this member's scope changed after seq `since` (all of them
     without it), oldest change first, and `seq` = the board's last seq, the next call's `since`. A claim whose lease
-    ran out changes the fold without an event: the heartbeat reply (held) tells the executor of that."""
+    ran out changes the fold without an event: the heartbeat reply (held) tells the executor of that.
+    R14595: also `events`, the raw events after `since` on those cards (event_view), oldest first: the executor's
+    wakes() judges from them, as the owner's daemon does from the board's."""
     since = body.get('since') or 0
     if not isinstance(since, int) or isinstance(since, bool) or since < 0:
         raise MemberApiError('since: the `seq` of the last items reply (a whole number)', 400)
     b = _board(fdir)
     evs = b.events()
     items = b.fold(evs)
-    rows = [items[i] for i in in_scope(items, member) if (items[i].get('updated') or items[i]['seq']) > since]
+    scope = in_scope(items, member)
+    rows = [items[i] for i in scope if (items[i].get('updated') or items[i]['seq']) > since]
     rows.sort(key=lambda it: it.get('updated') or it['seq'])
-    return {'seq': b.last_seq(evs), 'items': [item_view(it) for it in rows]}
+    events = [event_view(e) for e in evs if e.get('seq', 0) > since and e.get('id') in scope]
+    return {'seq': b.last_seq(evs), 'items': [item_view(it) for it in rows], 'events': events}
 
 
 def _log_stamp(root):
@@ -525,12 +572,23 @@ def _as_workload(items, instance, it):
 def wait(fdir, member, body):
     """R14518: `ab wait` for a card this member's instance holds: {id, instance, on (list or 'a,b'), fields?,
     resume?, deadline_s?, commit?, count_pattern?}. Board.wait writes it; the host daemon settles it (core_waits:
-    settle, gates, deadline, user waits) and the executor reads the outcome in `items`. Refused: restart:/proc:
-    (they name processes on the host) and a `user` wait with no card to the user in this claim (as `ab wait`)."""
+    settle, gates, deadline, user waits) and the executor reads the outcome in `items`. Refused: restart: (R14600)
+    and a `user` wait with no card to the user in this claim (as `ab wait`). R14595: proc:<pid> is a process on the
+    member's machine: the host's kept_procs skips it (Board.proc_gates), the executor meets it (resolve_proc).
+    `idle` with no `id` (`ab proc add --keep`): the one card the instance holds that waits on nothing, else
+    {id: None}; `note`: the line the wait finishes with."""
     from .board_waits import claim_questions
     instance = instance_of(member, body.get('instance'))
     b = _board(fdir)
     items = b.fold()
+    if body.get('id') is None and body.get('idle'):
+        # R14595: `ab proc add --keep` on a member's machine (cli._proc_wait's rule): the one card this instance
+        # holds that waits on nothing, else no wait ({id: None})
+        mine = [i for i in items.values() if i['state'] == 'claimed' and i.get('instance') == instance
+                and not i.get('waiting')]
+        if len(mine) != 1:
+            return {'id': None}
+        body = dict(body, id=mine[0]['id'])
     it = _held(items, instance, body.get('id'))
     on = body.get('on')
     if isinstance(on, str):
@@ -540,8 +598,8 @@ def wait(fdir, member, body):
     on = [x.strip() for x in on if x.strip()]
     bad = [x for x in on if x.startswith(WAIT_REFUSED)]
     if bad:
-        raise MemberApiError(f'on: {", ".join(bad)} names a process on the host\'s machine; a member\'s restart or '
-                             'background process is on their own machine (their executor watches it)', 400)
+        raise MemberApiError(f'on: {", ".join(bad)}: a member instance\'s restart wait is not on the member API yet '
+                             '(R14600); hand the card in and name the restart in explain', 400)
     if 'user' in on and not claim_questions(items, it):
         raise MemberApiError(f'not waiting: {it["id"]} posted no card to the user in this claim, so a `user` wait '
                              'has nothing the user can answer: post the question first, then wait on after:<its id>',
@@ -562,7 +620,9 @@ def wait(fdir, member, body):
     if commit is not None and not (isinstance(commit, str) and SHA_RE.fullmatch(commit.lower())):
         raise MemberApiError('commit: a full 40-character sha', 400)
     from .cli import dependency_waits      # R601: a children / child: / after: wait always resumes, as `ab wait`
-    ev = b.wait(it['id'], instance, on, None, commit.lower() if commit else None, deadline_s=deadline,
+    note = body.get('note')     # R14595: the line a proc wait finishes with (cli._proc_wait's), else none
+    ev = b.wait(it['id'], instance, on, str(note) if note else None, commit.lower() if commit else None,
+                deadline_s=deadline,
                 resume=bool(body.get('resume')) or bool(dependency_waits(on)), count_pattern=body.get('count_pattern') or None, extra=extra)
     got = b.fold()[it['id']]
     w = got.get('waiting') or {}
@@ -604,9 +664,63 @@ def hand_over(fdir, member, body):
     return {'from': src, 'to': dst, 'moved': moved, 'skipped': skipped}
 
 
+def _target(items, member, x):
+    """R14595: a hand-over target of deliver: None, 'instance:<inst>' (-> instance:m.<member>.<inst>) or a card id
+    in this member's scope."""
+    if x is None:
+        return None
+    if not isinstance(x, str) or not x.strip():
+        raise MemberApiError('to / via: instance:<inst>, a card id, or null', 400)
+    if x.startswith('instance:'):
+        return 'instance:' + instance_of(member, x[9:])
+    return _scoped(items, member, x)['id']
+
+
+def deliver(fdir, member, body):
+    """R14595: Board.hand_over for a member's executor: {id: a question in this member's scope, to, via} with to /
+    via 'instance:<inst>' (one of the member's own instances), a card id in their scope, or null (to null clears
+    the hand-over `via` wrote) -> {handed}: whether the answer is (now) `to`'s (False: someone else has it; the
+    executor must not deliver it). The executor's wakes() calls it before it hands a user's answer to an idle
+    instance, as the owner's daemon does on its board."""
+    b = _board(fdir)
+    items = b.fold()
+    q = _scoped(items, member, body.get('id'))
+    to, via = _target(items, member, body.get('to')), body.get('via')
+    if to is None:      # clearing: `via` is the target the hand-over wrote
+        via = _target(items, member, via)
+        if via is None:
+            raise MemberApiError('to null clears a hand-over: name the one it wrote as via', 400)
+    elif isinstance(via, str) and via.startswith('instance:'):
+        via = _target(items, member, via)
+    elif not (isinstance(via, str) and re.fullmatch(r'[\w:-]{1,40}', via)):   # a label: 'wake', 'after', ...
+        raise MemberApiError('via: what hands it over (a short word), or the instance:<inst> it was', 400)
+    return {'id': q['id'], 'handed': bool(b.hand_over(q['id'], to, via))}
+
+
+def resolve_proc(fdir, member, body):
+    """R14595: Board.resolve_proc on the member's own waits: {pid, note?} -> {ids}: the member's executor saw
+    process `pid` end on their machine; only cards whose wait is one of this member's instances' are met (a pid
+    means nothing across machines: the host's kept_procs skips these waits, Board.proc_gates)."""
+    pid = body.get('pid')
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        raise MemberApiError('pid: the process id that ended (a whole number > 0)', 400)
+    note = body.get('note')
+    b = _board(fdir)
+    return {'ids': b.resolve_proc(pid, no_paths(str(note)) if note else None, member=member)}
+
+
+def live_instances(alive, now, lease_s=MEMBER_LEASE_S):
+    """R14595: the members' instances (m.*) that are alive on their machines: their executor's heartbeat touched
+    the instance's alive/ mark within a member lease. The host daemon's lost_handovers / orphan_replies count them
+    as live, like its own registry's active instances, so an answer handed to one is not taken back."""
+    from .board_base import MEMBER_PREFIX
+    return {n for n, t in (alive or {}).items() if n.startswith(MEMBER_PREFIX) and t >= now - lease_s}
+
+
 def note(fdir, member, body):
-    """R14518: `ab note` {id, instance, text} on a card in this member's scope."""
-    instance = instance_of(member, body.get('instance'))
+    """R14518: `ab note` {id, instance, text} on a card in this member's scope. R14595: without `instance` the
+    executor's own note (m.<member>.executor, as its posts)."""
+    instance = instance_of(member, EXECUTOR_INST if body.get('instance') is None else body['instance'])
     text = str(body.get('text') or '').strip()
     if not text:
         raise MemberApiError('text: the line to add', 400)
@@ -619,8 +733,8 @@ def note(fdir, member, body):
 
 def read(fdir, member, body):
     """R14518: `ab read` {id, instance}: mark a card in this member's scope read by the workload the instance
-    works as (a decision / notice / answer it took)."""
-    instance = instance_of(member, body.get('instance'))
+    works as (a decision / notice / answer it took). R14595: without `instance`, the executor's (as note)."""
+    instance = instance_of(member, EXECUTOR_INST if body.get('instance') is None else body['instance'])
     b = _board(fdir)
     items = b.fold()
     it = _scoped(items, member, body.get('id'))
@@ -678,6 +792,8 @@ ROUTES = {
     '/api/member/items': items_view,       # R14518 (held: held_items)
     '/api/member/wait': wait,
     '/api/member/hand_over': hand_over,
+    '/api/member/deliver': deliver,        # R14595: Board.hand_over (a user's answer to an instance or card)
+    '/api/member/resolve_proc': resolve_proc,   # R14595
     '/api/member/note': note,
     '/api/member/read': read,
     '/api/member/cause': cause,            # R14520

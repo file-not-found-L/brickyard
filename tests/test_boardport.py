@@ -1,8 +1,8 @@
 """R14519 (R14507-2): the daemon's board port and its executor mode (daemon/boardport.py, daemon/core_executor.py).
 
-The executor ticks against a fake host: an in-process stand-in for the console's /api/member/* v3 (R14518's card)
-over a real Board, so what the executor's steps write lands on a board the test reads, under the host's
-`m.<member>.<inst>` names. FakeRuntime plays the agent; no process starts."""
+The executor ticks against the host's real /api/member/* routes (memberwork.handle, R14595) over a real Board, so
+what the executor's steps write lands on a board the test reads, under the host's `m.<member>.<inst>` names.
+FakeRuntime plays the agent; no process starts."""
 import os
 import sys
 import tempfile
@@ -30,68 +30,33 @@ SPEC = """# fam
 """
 
 
-class FakeHost:
-    """/api/member/* v3 as boardport assumes it, over `board`, for member `member`."""
+class HostRoutes:
+    """R14595: the host's real /api/member/* routes (memberwork.handle) over the host folder, for member `member`;
+    a refusal becomes RemoteError with the exit code remote.call gives its HTTP status. The host's Board runs on the
+    test clock (memberwork._board patched), so leases line up with the ticks."""
 
-    def __init__(self, board, member):
-        self.board, self.member, self.calls = board, member, []
+    STATUS_CODE = {400: 2, 401: 4, 403: 4, 404: 4, 409: 3}
+
+    def __init__(self, fdir, member, clock):
+        from brickyard import members, memberwork
+        self.fdir, self.member, self.calls = fdir, member, []
+        self.mw = memberwork
+        self.patch = unittest.mock.patch.object(
+            memberwork, '_board', lambda d: Board(os.path.join(d, '_board'), clock=clock))
+        self.patch.start()
+        members.add(fdir, member)
+        members.enable(fdir)
 
     def __call__(self, path, body):
         self.calls.append((path, body))
         try:
-            return getattr(self, path.rsplit('/', 1)[1])(body)
+            return self.mw.handle(path, self.fdir, self.member, dict(body, api=self.mw.API_VERSION))
+        except self.mw.MemberApiError as e:
+            raise RemoteError(str(e), self.STATUS_CODE.get(e.http, 4))
         except Conflict as e:
             raise RemoteError(str(e), 3)
         except BoardError as e:
             raise RemoteError(str(e), 4)
-
-    def inst(self, x):
-        return f'm.{self.member}.{x}' if x else None
-
-    def scope(self, items):
-        pre = f'm.{self.member}.'
-        ids = {i for i, it in items.items() if it.get('assignee') == self.member
-               or str(it.get('instance') or '').startswith(pre) or str(it.get('poster') or '').startswith(pre)}
-        return ids | {i for i, it in items.items() if it.get('parent') in ids or set(it.get('refs') or ()) & ids}
-
-    def items(self, body):
-        evs = self.board.events()
-        items = self.board.fold(evs)
-        sc = self.scope(items)
-        return {'seq': self.board.last_seq(evs), 'items': [items[i] for i in sorted(sc)],
-                'events': [e for e in evs if e['seq'] > (body.get('since') or 0) and e.get('id') in sc]}
-
-    def claim(self, body):
-        it = self.board.fold()[body['id']]
-        self.board.claim(it['id'], it['to'], self.inst(body['instance']), 600, extra={'member': self.member})
-        self.board.touch(self.inst(body['instance']))
-        return {'id': it['id']}
-
-    def release(self, body):
-        self.board.release(body['id'], self.inst(body['instance']))
-        return {'id': body['id']}
-
-    def heartbeat(self, body):
-        for i in body['instances']:
-            self.board.touch(self.inst(i))
-        return {'held': []}
-
-    def post(self, body):
-        inst = self.inst(body.get('instance'))
-        held = [i for i in self.board.fold().values() if i['state'] == 'claimed' and i.get('instance') == inst]
-        frm = held[0]['to'] if held else 'daemon'
-        ev = self.board.post(body['kind'], body['to'], frm, body['title'], body.get('body') or '',
-                             body.get('after') or (), body.get('refs') or (), inst, type=body.get('type'),
-                             options=body.get('options') or (), recommend=body.get('recommend'),
-                             parent=body.get('parent'))
-        return {'id': ev['id'], 'seq': ev['seq'], 'ts': ev['ts']}
-
-    def note(self, body):
-        ev = self.board.note(body['id'], body['text'], instance=self.inst(body.get('instance')) or 'daemon')
-        return {'seq': ev['seq']}
-
-    def resolve_proc(self, body):
-        return {'ids': self.board.resolve_proc(body['pid'], body.get('note'))}
 
 
 class ExecutorBase(unittest.TestCase):
@@ -109,7 +74,8 @@ class ExecutorBase(unittest.TestCase):
         write_policy(self.fam, dict({'scale_by_backlog': True}, **self.policy))
         self.host = Board(os.path.join(self.tmp.name, 'host', '_board'), clock=lambda: self.now)   # the owner's
         self.host.ensure()
-        self.api = FakeHost(self.host, 'ann')
+        self.api = HostRoutes(os.path.join(self.tmp.name, 'host'), 'ann', lambda: self.now)
+        self.addCleanup(self.api.patch.stop)
         self.port = RemoteBoard({'url': 'https://host', 'family': 'fam', 'token': 't', 'member': 'ann'},
                                 clock=lambda: self.now, call=self.api)
         self.rt = FakeRuntime()
@@ -215,6 +181,20 @@ class ExecutorGapTests(ExecutorBase):
         starts = [c for c in self.rt.calls if c['op'] == 'start']
         self.assertEqual([c['instance'] for c in starts], ['fake-1', 'fake-2'])
         self.assertEqual(self.reg().instances['fake-2']['predecessor'], 'fake-1')
+
+    def test_a_users_answer_wakes_its_asker_through_the_host(self):
+        """R14595: items carries the done event of the question; wakes() hands the answer over with
+        /api/member/deliver, recorded on the host under the instance's host name."""
+        rid = self.card()
+        self.tick()
+        q = self.host.post('request', 'user', 'scripts', 'which way?', instance=self.on_host('fake-1'),
+                           parent=rid)['id']
+        self.rt.finish('fake-1')
+        self.tick()
+        self.host.done(q, 'user', 'A', force=True)
+        self.tick()
+        self.assertEqual(self.host.fold()[q]['delivered_to']['to'], 'instance:' + self.on_host('fake-1'))
+        self.assertIn('/api/member/deliver', [p for p, _ in self.api.calls])
 
     def test_a_card_waiting_on_a_gone_process_is_met_through_the_host(self):
         rid = self.card()

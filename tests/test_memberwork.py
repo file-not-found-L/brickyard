@@ -230,7 +230,7 @@ class MemberRunnerApiTest(ServerBase):
         got = {r['id']: r for r in res['items']}
         self.assertEqual(set(got), {mine, child, q})            # not the owner's card, not bob's
         row = got[mine]
-        for k in ('poster', 'model', 'effort', 'trigger', 'readers', 'fields', 'runs'):
+        for k in ('poster', 'model', 'effort', 'trigger', 'fields', 'runs'):
             self.assertNotIn(k, row)                            # the whitelist (ITEM_KEYS)
         self.assertEqual((row['state'], row['instance'], row['assignee']), ('claimed', 'm.alice.r', 'alice'))
         self.assertNotIn('C:\\Users', row['body'])
@@ -270,7 +270,7 @@ class MemberRunnerApiTest(ServerBase):
         child = self.call('/api/member/post', {'instance': 'r', 'to': 'scripts', 'title': 'part',
                                                'parent': cid})[1]['id']
         bad = self.call('/api/member/wait', {'id': cid, 'instance': 'r', 'on': ['restart:daemon']})
-        self.assertEqual(bad[0], 400, bad)                      # a process on the host
+        self.assertEqual(bad[0], 400, bad)                      # restart: not on the member API yet (R14600)
         bad = self.call('/api/member/wait', {'id': cid, 'instance': 'r', 'on': ['user']})
         self.assertEqual(bad[0], 400, bad)                      # no question asked in this claim
         self.assertEqual(self.call('/api/member/wait', {'id': cid, 'instance': 'r2', 'on': ['children']})[0], 409)
@@ -339,6 +339,96 @@ class MemberRunnerApiTest(ServerBase):
         code, res = self.call('/api/member/cause', {'id': cid, 'instance': 'r', 'cause': {'not_a_fix': 'new'}})
         self.assertEqual(code, 200, res)
         self.assertTrue(self.call('/api/member/guard', {'instance': 'r'})[1]['held'][0]['cause'])
+
+    # ------------------------------------------------ R14595: what the executor's RemoteBoard calls
+    def test_items_carry_the_raw_events_of_the_scope(self):
+        mine = self.claimed()
+        q = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'which way?'})[1]['id']
+        owners = self.owner_card('the owner\'s own')
+        seq = memberwork.items_view(self.fdir, 'alice', {})['seq']
+        self.board.done(q, 'user', 'A, see C:\\Users\\owner\\x.txt', force=True)
+        self.board.note(mine, 'one more thing', 'user')
+        self.board.note(owners, 'not alice\'s', 'user')
+        res = self.call('/api/member/items', {'since': seq})[1]
+        evs = res['events']
+        self.assertEqual([(e['op'], e['id']) for e in evs], [('done', q), ('note', mine)])
+        self.assertEqual(evs[0]['result'], 'A, see <host path>')
+        self.assertEqual(evs[1]['by'], 'user')
+        self.assertTrue(all(set(e) <= set(memberwork.EVENT_KEYS) for e in evs))
+        self.assertEqual(self.call('/api/member/items', {'since': res['seq']})[1]['events'], [])
+
+    def test_deliver_hands_an_answer_to_an_own_instance(self):
+        cid = self.claimed()
+        q = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'which way?',
+                                           'parent': cid})[1]['id']
+        self.board.done(q, 'user', 'A', force=True)
+        code, res = self.call('/api/member/deliver', {'id': q, 'to': 'instance:r', 'via': 'wake'})
+        self.assertEqual((code, res.get('handed')), (200, True), res)
+        self.assertEqual(self.items()[q]['delivered_to']['to'], 'instance:m.alice.r')
+        res = self.call('/api/member/deliver', {'id': q, 'to': 'instance:r2', 'via': 'wake'})[1]
+        self.assertFalse(res['handed'])                             # r has it: nobody else delivers it
+        self.assertTrue(self.call('/api/member/deliver', {'id': q, 'to': None, 'via': 'instance:r'})[1]['handed'])
+        self.assertIsNone((self.items()[q].get('delivered_to') or {}).get('to'))
+        self.assertEqual(self.call('/api/member/deliver', {'id': q, 'to': 'instance:r', 'via': 'wake'},
+                                   auth=self.bob)[0], 403)      # not bob's question
+        other = self.owner_card('the owner\'s own')
+        self.assertEqual(self.call('/api/member/deliver', {'id': q, 'to': other, 'via': 'x'})[0], 403)
+        self.assertEqual(self.call('/api/member/deliver', {'id': q, 'to': 'instance:m.bob.x', 'via': 'x'})[0], 400)
+
+    def test_proc_wait_is_the_members_executors_to_meet(self):
+        cid = self.claimed()
+        code, res = self.call('/api/member/wait', {'instance': 'r', 'idle': True, 'on': ['proc:4242'],
+                                                   'note': 'finish after the job'})
+        self.assertEqual((code, res.get('id')), (200, cid), res)
+        self.assertEqual(self.items()[cid]['waiting']['on'], ['proc:4242'])
+        self.assertEqual(self.board.proc_gates(), {})          # the host's kept_procs leaves it alone
+        self.assertEqual(self.board.proc_gates('alice'), {4242: [cid]})
+        self.assertIsNone(self.call('/api/member/wait', {'instance': 'r', 'idle': True, 'on': ['proc:1']})[1][
+            'id'])                                              # it waits already: nothing else to put on it
+        self.assertEqual(self.call('/api/member/resolve_proc', {'pid': 4242}, auth=self.bob)[1]['ids'], [])
+        code, res = self.call('/api/member/resolve_proc', {'pid': 4242, 'note': 'ran 3 min, log C:\\Users\\a\\l'})
+        self.assertEqual((code, res['ids']), (200, [cid]), res)
+        it = self.items()[cid]
+        self.assertEqual(it['state'], 'open')                   # a proc: wait resumes
+        self.assertIn('<host path>', it['notes'][-2]['text'] + it['notes'][-1]['text'])
+        self.assertEqual(self.call('/api/member/resolve_proc', {'pid': 'x'})[0], 400)
+
+    def test_executor_posts_and_notes_without_an_instance(self):
+        cid = self.claimed()
+        code, res = self.call('/api/member/post', {'kind': 'notice', 'to': 'scripts', 'from': 'scripts',
+                                                   'type': 'handoff', 'title': 'hand-off', 'body': '{}'})
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res['seq'] and res['ts'], res)
+        it = self.items()[res['id']]
+        self.assertEqual((it['poster'], it['from'], it.get('type')), ('m.alice.executor', 'scripts', 'handoff'))
+        res = self.call('/api/member/post', {'kind': 'request', 'to': 'user', 'from': 'user', 'title': 'keep it?',
+                                             'options': [{'key': 'A', 'label': 'keep'}], 'recommend': 'A'})[1]
+        self.assertEqual(self.items()[res['id']]['from'], 'daemon')   # never posted as the user
+        self.assertEqual(self.call('/api/member/post', {'to': 'user', 'title': 'x', 'type': 'plan-question'})[0],
+                         400)
+        code, res = self.call('/api/member/note', {'id': cid, 'text': 'stopped: cancelled'})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(self.items()[cid]['notes'][-1]['text'], 'stopped: cancelled')
+
+    def test_host_counts_a_live_member_instance_as_its_askers(self):
+        """R14595: an answer to a question a live member instance asked is that member's executor's to hand over;
+        the host's orphan_replies leaves it, and takes it once the instance's heartbeats stopped."""
+        import time
+        cid = self.claimed()
+        q = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'which way?',
+                                           'parent': cid})[1]['id']
+        self.call('/api/member/wait', {'id': cid, 'instance': 'r', 'on': ['user']})
+        rt = FakeRuntime()
+        tick(self.fdir, rt)                                       # orphan_replies starts counting answers here
+        self.board.done(q, 'user', 'A', force=True)
+        self.assertEqual(memberwork.live_instances(self.board.alive(), time.time()), {'m.alice.r'})
+        tick(self.fdir, rt)
+        self.assertEqual(self.items()[cid]['state'], 'claimed')   # left to alice's executor
+        later = time.time() + memberwork.MEMBER_LEASE_S + 60
+        self.assertEqual(memberwork.live_instances(self.board.alive(), later), set())
+        self.board.retire_alive(later)                            # its heartbeats stopped
+        tick(self.fdir, rt)
+        self.assertEqual(self.items()[cid]['state'], 'open')      # the host hands the answer back to the card
 
     def test_heartbeat_renews_many_instances(self):
         a, b = self.claimed('r1', 'one'), self.claimed('r2', 'two')

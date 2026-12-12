@@ -40,8 +40,13 @@ from .board_base import (  # noqa: F401
     ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RENAMED, RECHECK_GATES, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
     _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
     _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, has_read, is_discuss,
-    is_person_reader, may_modify, poke_path, read_poke, reader_of)
+    is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX, member_wait)
 from . import board_overlap as overlap
+
+
+def _proc_side(it, member):
+    """R14595: is `it`'s proc: wait on this side's machine (the owner's when `member` is None, else that member's)?"""
+    return member_wait(it, member) if member else not member_wait(it)
 from .board_overlap import fold_into as _fold_into
 # R8894: posters that are programs, not workers (no instance): the `modify` they pass is kept as stated
 SYSTEM_POSTERS = ('daemon', 'reconcile')
@@ -996,32 +1001,35 @@ class Board:
             self.settle()
         return n
 
-    def proc_waiters(self, pid):
-        """R11199: -> ids of the claimed cards whose wait has an unmet `proc:<pid>` gate."""
+    def proc_waiters(self, pid, member=None):
+        """R11199: -> ids of the claimed cards whose wait has an unmet `proc:<pid>` gate. R14595: a pid is a
+        process on one machine: `member` None -> only the waits of this machine's instances (not m.*); a member's
+        name -> only that member's instances' waits (their executor met it on their machine)."""
         key = f'proc:{int(pid)}'
         return [it['id'] for it in self.fold().values()
                 if it['state'] == 'claimed' and it.get('waiting') and key in it['waiting']['on']
-                and key not in it['waiting']['resolved']]
+                and key not in it['waiting']['resolved'] and _proc_side(it, member)]
 
-    def proc_gates(self):
-        """R11199: -> {pid: [card ids]} of every unmet `proc:<pid>` gate on the board."""
+    def proc_gates(self, member=None):
+        """R11199: -> {pid: [card ids]} of every unmet `proc:<pid>` gate on the board (R14595: of this machine's
+        instances, or of `member`'s, as proc_waiters)."""
         out = {}
         for it in self.fold().values():
             w = it.get('waiting')
-            if it['state'] != 'claimed' or not w:
+            if it['state'] != 'claimed' or not w or not _proc_side(it, member):
                 continue
             for on in w['on']:
                 if on.startswith('proc:') and on not in w['resolved']:
                     out.setdefault(int(on[5:]), []).append(it['id'])
         return out
 
-    def resolve_proc(self, pid, note=None):
+    def resolve_proc(self, pid, note=None, member=None):
         """R11199 (R11172): process `pid` has exited: meet the `proc:<pid>` gate of every card waiting on it,
         with `note` (how long it ran, its log's last lines) on the card first, then settle (a proc: wait always
         resumes, so the card goes back to open for whichever instance claims it next: no instance has to be alive
-        or woken, R630). -> the card ids met."""
+        or woken, R630). -> the card ids met. `member` (R14595): whose machine the pid is on, as proc_waiters."""
         key, out = f'proc:{int(pid)}', []
-        for iid in self.proc_waiters(pid):
+        for iid in self.proc_waiters(pid, member):
             try:
                 self.append({'op': 'resolve', 'id': iid, 'on': key, 'instance': AUTO},
                             lambda items, i=iid: _still_waiting(items, i))

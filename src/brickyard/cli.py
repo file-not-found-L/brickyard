@@ -782,6 +782,11 @@ def main(argv=None):
     return 2
 
 
+def proc_wait_note(pid, label):
+    """The line a proc: wait of `ab proc add --keep` finishes with (here and remote.proc_wait)."""
+    return f'长进程 {label or pid}（pid {pid}）结束后接着做：读它的结果和日志，收尾。'
+
+
 def _proc_wait(who, inst, a):
     """R11199 (R11172): `ab proc add --keep` by an instance holding exactly one card that waits on nothing puts
     that card on `proc:<pid>` (a resume wait): the process ending gives the card back, not a new card next to it
@@ -792,8 +797,7 @@ def _proc_wait(who, inst, a):
     if len(mine) != 1:
         return None
     try:
-        b.wait(mine[0]['id'], inst, [f'proc:{a.pid}'],
-               f'长进程 {a.label or a.pid}（pid {a.pid}）结束后接着做：读它的结果和日志，收尾。')
+        b.wait(mine[0]['id'], inst, [f'proc:{a.pid}'], proc_wait_note(a.pid, a.label))
     except BoardError:
         return None
     return mine[0]['id']
@@ -822,10 +826,18 @@ def _proc(a, who):
         gone = (f'the daemon restarts it when it is gone (in {e.get("cwd")}, at most {procs.RESTART_MAX} times an '
                 f'hour, then a card to {wl})' if a.on_exit == procs.RESTART
                 else f'its exit is reported to {a.on_exit or wl}')
-        # R14520: on a member's machine (AB_REMOTE) the cards are on the host, which refuses proc: waits: the
-        # process is registered here only (the executor's kept_procs reports its exit, R14555)
-        held = (_proc_wait(who, inst, a) if a.keep and not a.on_exit and not os.environ.get('AB_REMOTE')
-                else None)
+        # R14595: on a member's machine (AB_REMOTE) the card is on the host: the wait goes there
+        # (remote.proc_wait); the process is registered here and the executor's kept_procs meets it
+        held = None
+        if a.keep and not a.on_exit:
+            if os.environ.get('AB_REMOTE'):
+                from . import remote
+                try:
+                    held = remote.proc_wait(remote.config(), a.pid, a.label)
+                except remote.RemoteError as err:
+                    print(f'ab: registered here, but no proc: wait on the host: {err}', file=sys.stderr)
+            else:
+                held = _proc_wait(who, inst, a)
         if held:
             gone = (f'{held} now waits on it (proc:{a.pid}): when it exits, {held} goes back to open with its run '
                     f'time and log tail, and whoever claims it next finishes the work (R11199)')

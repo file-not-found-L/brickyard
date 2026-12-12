@@ -232,6 +232,18 @@ def _safe(name):
     return ''.join(c if c.isalnum() or c in '-_.' else '_' for c in name)
 
 
+MEMBER_PREFIX = 'm.'     # memberwork.instance_of: a member's instance on the host board is m.<member>.<inst>
+
+
+def member_wait(it, member=None):
+    """R14595: is card `it`'s wait one of a member's instances (waiting.instance m.<member>.*, any member when
+    `member` is None)? Such a wait names a process on the member's machine (proc:<pid>): the host's own
+    kept_procs leaves it to that member's executor, which meets it through /api/member/resolve_proc."""
+    inst = str((it.get('waiting') or {}).get('instance') or '')
+    pre = MEMBER_PREFIX + (f'{_safe(member)}.' if member else '')
+    return inst.startswith(pre)
+
+
 def addressed_to(item, workload):
     """Items for this workload. Its own broadcasts are excluded; a request it addressed to itself is not."""
     if item['to'] == workload:
