@@ -1,24 +1,57 @@
-<!-- R14157 (R14133-1): the body of the console's ? help dialog, loaded into #help-body by app.js. Only the three
-     controls that matter, in Chinese and English (the user's call in R14153). A card that changes one of these
-     controls updates this text too (no automatic check). -->
+<!-- R14157 (R14133-1): the body of the console's ? help dialog, loaded into #help-body by app.js, in Chinese and
+     English (the user's call in R14153): the three controls that matter; R14562 added how to turn an existing project
+     into a plan family and how to work with others. A card that changes one of these controls or steps updates this
+     text too (no automatic check). -->
 <div class="row">
   <span class="grow"></span>
   <button type="button" class="small" data-helplang="zh">中文</button>
   <button type="button" class="small" data-helplang="en">English</button>
 </div>
 <div lang="zh" data-help="zh">
+  <h3>要留意的三处</h3>
   <p>其余按键照常用，只有这三处要留意：</p>
   <ol>
     <li><b>三档开关</b>（New task 和 Quote 框里）：<b>Default</b> 不改东西，需要时会来问你；<b>Plan</b> 只商量，写出带编号的计划，不改东西；<b>Allow changes</b> 允许它改代码。</li>
     <li><b>回复改用 Quote</b>：任务做完后要接着说，点结果下面的 <b>quote</b>，在框里写下一步再按 <b>Quote</b>，会开一个带上文的新任务。框里不写字、开关选 Allow changes 再按 Quote，就是“照它的提议去做”。</li>
     <li><b>回答框的 Allow changes 勾选</b>：任务来问你时，回答框旁有个 Allow changes 勾选框。勾上再回答，才算同时允许它改东西；不勾，选哪个选项都不算授权。</li>
   </ol>
+  <h3>把已有项目做成计划族</h3>
+  <p>不用搬代码，也不用改项目里的文件：</p>
+  <ol>
+    <li>左上角族名旁点 <b>+</b>（New family）：<b>Name</b> 填族名，<b>Goal</b> 填一句话概述（这个项目做成什么样算好），点 Create。</li>
+    <li>点 <b>⚙</b>，在 <b>Code</b> 里填项目在本机的 git 仓库路径（workload 已填好族名，base 填主分支名，如 main 或 master），按 Save。项目在 GitHub 上的话，这行下面会显示它的 Remote；显示红字 No remote 也能用，只是开不了协作。</li>
+    <li>只看不改的仓库（比如依赖的开源库）先 clone 到本机，再在 <b>Reference</b> 里填它的路径，按 Save。</li>
+    <li>在右栏 Daemon 卡上按启动键（Code 的改动要启动或重启后才生效），然后点 <b>+ New task</b> 发第一个任务。</li>
+  </ol>
+  <p>计划文件夹只放维护资料，项目本身不依赖它，随时可以不用。</p>
+  <h3>和别人协作</h3>
+  <ol>
+    <li><b>你是主人</b>：Code 里每个仓库都要有 GitHub 远程（没有就照红字给的命令建一个），本机开 Tailscale Funnel（⚙ 里会显示要敲的命令）。然后 ⚙ → <b>Cooperate</b> 打开 <b>Share this board</b>，把显示的 8 位码发给对方；对方申请后在同一处按 <b>Approve</b>。协作期间这台机器要开着不睡眠。</li>
+    <li><b>你是成员</b>：在自己的控制台点左上角的加入键（Join），填主人给的码和你的名字，等主人批准；之后族列表里多一项“&lt;族名&gt; · shared”，选它就是共用看板。要让你的任务在本机跑，再照 docs/ui.md 的 Cooperate 一节配好并运行 runner。不需要 GitHub 账号或邀请。</li>
+    <li><b>怎么合起来</b>：成员的任务用成员自己的模型额度在成员机器上做，做完交给主人这边的合并队列测试后合进主分支，再推到 GitHub。成员不能直接改主分支。</li>
+  </ol>
 </div>
 <div lang="en" data-help="en" hidden>
+  <h3>The three controls that matter</h3>
   <p>Use everything else as you would expect; only these three need care:</p>
   <ol>
     <li><b>The three-way switch</b> (on New task and in the Quote box): <b>Default</b> changes nothing and may ask you for permission; <b>Plan</b> only talks it over into a numbered plan and changes nothing; <b>Allow changes</b> lets it change the code.</li>
     <li><b>Reply with Quote</b>: to go on after a task is done, open <b>quote</b> under its result, write the next step and press <b>Quote</b>; that starts a new task carrying the thread. An empty box with Allow changes, then Quote, means "make what it proposed".</li>
     <li><b>The answer box's Allow changes tick</b>: when a task asks you something, its answer box has an Allow changes checkbox. Only with it ticked does your answer also allow changes; unticked, whatever you pick authorizes nothing.</li>
+  </ol>
+  <h3>Turn an existing project into a plan family</h3>
+  <p>No code moves and no file in the project changes:</p>
+  <ol>
+    <li>Click <b>+</b> (New family) next to the family name, top left: <b>Name</b> is the family's name, <b>Goal</b> one sentence on what done looks like. Create.</li>
+    <li>Open <b>⚙</b>; under <b>Code</b> put the path of the project's git repository on this machine (the workload is already the family name; base is its main branch, e.g. main or master) and Save. If it is on GitHub, the row shows its Remote; a red No remote still works, only sharing cannot be turned on.</li>
+    <li>Repositories it should only read (e.g. an open-source library you build on): clone them to this machine, put the path under <b>Reference</b> and Save.</li>
+    <li>Start the family on the Daemon card (right column; Code changes apply when the daemon starts or restarts), then <b>+ New task</b>.</li>
+  </ol>
+  <p>The plan folder holds only notes for maintaining the project; the project never depends on it.</p>
+  <h3>Working with others</h3>
+  <ol>
+    <li><b>You host</b>: every repository under Code needs a GitHub remote (the red line gives the command to make one), and Tailscale Funnel must be on (⚙ shows the command). Then ⚙ → <b>Cooperate</b> → <b>Share this board</b>, send the 8-character code, and <b>Approve</b> the request there. Keep this machine on and awake while you share.</li>
+    <li><b>You join</b>: in your own console click the Join button next to the family buttons, enter the code and your name, and wait for approval; the family list then has "&lt;family&gt; · shared", the shared board. To have your tasks worked on your machine, set up and run the runner as in docs/ui.md, section Cooperate. No GitHub account or invite is needed.</li>
+    <li><b>How it comes together</b>: a member's task runs on the member's machine with their own model quota; the host's merge queue tests it and merges it into the main branch, then pushes to GitHub. Members never change the main branch directly.</li>
   </ol>
 </div>

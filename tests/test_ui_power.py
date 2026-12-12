@@ -202,7 +202,9 @@ class PowerTest(ServerBase):
         self.assertEqual(code, 200)
         self.assertIn('data-help="zh"', text)
         self.assertIn('data-help="en"', text)
-        for word in ('Default', 'Plan', 'Allow changes', 'Quote', '三档开关', '回答框'):
+        # R14562: plus making an existing project a family (Code / Reference / Goal) and working with others
+        for word in ('Default', 'Plan', 'Allow changes', 'Quote', '三档开关', '回答框', '把已有项目做成计划族',
+                     '和别人协作', 'Reference', 'Goal', 'Cooperate', 'Turn an existing project', 'Working with others'):
             self.assertIn(word, text)
 
 
