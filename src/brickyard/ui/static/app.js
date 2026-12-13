@@ -887,7 +887,11 @@ const SUB_LBL = { done: 'done', cancelled: 'cancelled', working: 'working', queu
 const SUB_CLS = { done: 'done', cancelled: 'cancelled', working: 'running', queued: 'open', waiting: 'waiting', needs_you: 'question',
   awaiting_merge: 'waiting', merge_failed: 'error' };
 function subBadge(status, member) { return (status === 'queued' && member) ? memberBadge(member) : badge(SUB_LBL[status] || status, SUB_CLS[status]); }
-function memberBadge(m) { return badge(`waiting for ${m}'s runner`, 'open'); }   // R9168
+// R9168; R14501: red when the board service says that member's executor is offline / never came (queue.executor)
+function memberBadge(m, ex) {
+  return ex === 'offline' ? badge(`${m}'s executor offline`, 'error') : ex === 'never' ? badge(`${m}'s executor never ran`, 'error')
+    : badge(`waiting for ${m}'s runner`, 'open');
+}
 // R14213: the model and effort each instance that worked the card ran on (board `runs`, oldest first)
 function runsTxt(runs) {
   return 'ran on ' + runs.map(r => `<b>${esc(r.model || 'CLI default model')}</b> · effort <b>${esc(r.effort || 'CLI default')}</b>` +
@@ -906,7 +910,7 @@ function taskCard(t, drawer) {
   // R2323: a card waiting only on acceptance data (count: gate) is delivered, not stuck
   // R8198: done on a branch the merge queue has not landed yet: delivered, not live
   // R9168: a member's card never runs on this machine: it waits for that member's runner
-  const stateBadge = (state === 'queued' && t.assignee) ? memberBadge(t.assignee) : state === 'queued' ? badge('queued', 'open')
+  const stateBadge = (state === 'queued' && t.assignee) ? memberBadge(t.assignee, t.queue && t.queue.stuck && t.queue.executor) : state === 'queued' ? badge('queued', 'open')
     : (state === 'done' && t.merge === 'pending') ? badge('delivered · awaiting merge', 'waiting')
     : (state === 'done' && t.merge === 'failed') ? badge('delivered · merge failed', 'error')
     : (state === 'waiting' && t.waiting.verifying) ? badge('delivered · verifying', 'done')
@@ -2176,11 +2180,18 @@ function coopHtml(c) {
     ${pend.length ? pend.map(r => row(r, `<button class="small coop-op" data-op="approve" data-id="${esc(r.id)}">Approve</button><button class="small ghost coop-op" data-op="reject" data-id="${esc(r.id)}">Reject</button>`)).join('') : '<div class="muted small">none</div>'}
     ${appr.length ? `<div class="setrow-what small"><b>Approved, token not collected yet</b></div>` + appr.map(r => row(r, '')).join('') : ''}
     <div class="setrow-what small"><b>Members</b> (${mem.length})</div>
-    ${mem.length ? mem.map(m => row(m, `<button class="small ghost coop-op" data-op="revoke" data-name="${esc(m.name)}" title="The member's token stops working at once">Revoke</button>`)).join('') : '<div class="muted small">none</div>'}
+    ${mem.length ? mem.map(m => row(m, `${coopExecutor(m.executor)}<button class="small ghost coop-op" data-op="revoke" data-name="${esc(m.name)}" title="The member's token stops working at once">Revoke</button>`)).join('') : '<div class="muted small">none</div>'}
     ${gone ? `<div class="muted small">${gone} revoked</div>` : ''}
     <div class="adapter-row"><span class="muted small">Tailscale Funnel</span>${fState}<span class="muted small">${esc(f.detail || '')}</span></div>
     ${coopFunnelAuto(c.funnel_auto)}
     ${f.state === 'on' ? '' : `<div class="setrow-what muted small">Others reach this board only while Funnel is on. The daemons turn it on while any board on this machine is shared and off when none is; to turn it on by hand, type in a terminal on this machine:</div><div class="setrow-path mono">${esc(cmd)}</div>`}`;
+}
+// R14501: a member's executor as the board service last heard it (members.executor_state): online / offline / never
+function coopExecutor(ex) {
+  if (!ex) return '';
+  if (ex.state === 'online') return `<span class="small" title="Their executor reached this board ${age(ex.last_seen)} ago">${badge('executor online', 'active')}</span>`;
+  if (ex.state === 'never') return `<span class="small" title="No call from their executor yet: their cards wait until they start it on their machine">${badge('executor never ran', 'error')}</span>`;
+  return `<span class="small" title="Their executor has not reached this board for ${age(ex.last_seen)}: their cards wait until it runs again">${badge('executor offline', 'error')} <span class="muted">${age(ex.last_seen)} ago</span></span>`;
 }
 // R10169: the daemons' last automatic Funnel on / off (members.funnel_sync): what it did, or where it got stuck,
 // with the Tailscale page to open when the tailnet has not allowed Funnel yet

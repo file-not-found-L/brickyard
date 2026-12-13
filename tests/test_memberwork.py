@@ -526,6 +526,32 @@ class MemberRunnerApiTest(ServerBase):
         self.assertEqual(card['queue']['why'][0], "waiting for alice's runner")
         self.assertEqual(self.call('/api/member/claim', {'id': mine, 'instance': 'r'})[0], 200)
 
+    def test_owner_sees_whose_executor_is_offline(self):
+        """R14501 (R14469-1): the owner's console says when a member's executor has never reached the board or has
+        stopped reaching it (queue line red, Cooperate member row); their own console's watch does not count."""
+        import json
+        import time
+        cid = self.owner_card()
+        self.assign(cid)
+
+        def queue():
+            return next(t for t in self.c.get('/api/tasks')[1]['tasks'] if t['id'] == cid)['queue']
+        self.assertEqual(self.call('/api/member/watch')[0], 200)          # alice's console, not her executor
+        q = queue()
+        self.assertEqual(q['executor'], 'never')
+        self.assertIn("alice's executor has never reached this board", q['stuck'])
+        self.assertEqual(members.cooperate_status(self.fdir)['members'][0]['executor']['state'], 'never')
+        self.assertEqual(self.call('/api/member/items')[0], 200)          # her executor's tick
+        q = queue()
+        self.assertEqual((q['executor'], q['stuck']), ('online', None))
+        ex = {m['name']: m['executor'] for m in members.cooperate_status(self.fdir)['members']}
+        self.assertEqual((ex['alice']['state'], ex['bob']['state']), ('online', 'never'))
+        with open(members.seen_path(self.fdir), 'w', encoding='utf-8') as fh:   # last call 2 h ago
+            json.dump({'seen': {'alice': time.time() - 7200}}, fh)
+        q = queue()
+        self.assertEqual(q['executor'], 'offline')
+        self.assertIn("alice's executor is offline (no contact for 2 h)", q['stuck'])
+
 
 if __name__ == '__main__':
     unittest.main()

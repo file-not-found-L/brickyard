@@ -117,7 +117,10 @@ def who(fdir, token, forwarded_remote):
 def answer(path, fdir, member, body, lock, family=None):
     """One /api/member/* call -> its reply (dict, `ok` not set). The held calls (cards, items) take `lock` per look
     and hold none while they wait; the rest run under it."""
-    if path == '/api/member/cards':          # R10318: may hold
+    if path not in ('/api/member/watch', memberwork.VERSION_PATH):   # R14501: a member's executor reached the board
+        # (watch / version: a member's own console calls those too, so they prove nothing about the executor)
+        members.note_seen(fdir, member)
+    if path == '/api/member/cards':         # R10318: may hold
         return memberwork.held_cards(fdir, member, body, lock, family=family)
     if path == '/api/member/items':          # R14518: may hold
         return memberwork.held_items(fdir, member, body, lock)

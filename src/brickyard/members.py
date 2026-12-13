@@ -107,6 +107,71 @@ def joined(fdir, name):
     return min(ts) if ts else None
 
 
+# R14501 (R14469-1, Q7 c): when each member's executor last reached the board service, so the owner's console can say
+# whose executor is gone and why that member's cards sit unclaimed. `_runtime/member_seen.json` {"seen": {name: t}};
+# boardsvc.answer notes every member call but the console's view / watch (a member's own console polls those too,
+# so they prove nothing about the executor). An executor ticks every 15 s by default and calls items each tick.
+SEEN_WRITE_S = 30          # one file write per member per this many seconds and process
+EXECUTOR_STALE_S = 180     # no call for this long: the executor counts as offline
+_SEEN_MEM = {}             # (fdir, name) -> t this process last wrote
+_SEEN_GUARD = threading.Lock()
+
+
+def seen_path(fdir):
+    return os.path.join(_runtime(fdir), 'member_seen.json')
+
+
+def note_seen(fdir, name, now=None):
+    """A call of member `name`'s executor reached the board: store the time (throttled to SEEN_WRITE_S)."""
+    if not name or name == OWNER:
+        return
+    now = time.time() if now is None else now
+    key = (os.path.normcase(os.path.abspath(fdir)), name)
+    with _SEEN_GUARD:
+        if now - _SEEN_MEM.get(key, float('-inf')) < SEEN_WRITE_S:
+            return
+        _SEEN_MEM[key] = now
+    path = seen_path(fdir)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with FileLock(path + '.lock'):
+            data = _read(path, {})
+            seen = data.get('seen') if isinstance(data.get('seen'), dict) else {}
+            seen[name] = max(now, seen.get(name) or 0)
+            _write(path, {'seen': seen})
+    except OSError:            # a liveness mark never fails the call it rides on
+        pass
+
+
+def executor_state(fdir, now=None):
+    """-> {name: {'state': 'online'|'offline'|'never', 'last_seen': t|None}} of every active member."""
+    now = time.time() if now is None else now
+    seen = _read(seen_path(fdir), {}).get('seen')
+    seen = seen if isinstance(seen, dict) else {}
+    out = {}
+    for r in _rows(fdir):
+        name = r.get('name')
+        if not name or r.get('revoked'):
+            continue
+        t = seen.get(name)
+        t = t if isinstance(t, (int, float)) and not isinstance(t, bool) else None
+        out[name] = {'state': 'never' if t is None else 'online' if now - t < EXECUTOR_STALE_S else 'offline',
+                     'last_seen': t}
+    return out
+
+
+def executor_text(name, st, now=None):
+    """-> the owner's one line on why `name`'s cards are not taken, or None while the executor is online."""
+    if not st or st.get('state') == 'online':
+        return None
+    if st.get('state') == 'never':
+        return f"{name}'s executor has never reached this board: their cards wait until they start it"
+    now = time.time() if now is None else now
+    mins = max(0, int((now - st['last_seen']) // 60))
+    gone = f'{mins} min' if mins < 120 else f'{mins // 60} h'
+    return f"{name}'s executor is offline (no contact for {gone}): their cards wait until it runs again"
+
+
 def add(fdir, name, now=None):
     """A new member; -> the token (shown only now). A name already active is refused (revoke it first)."""
     _check_name(name)
@@ -653,11 +718,13 @@ def cooperate_status(fdir):
 
     def row(r):
         return {k: r.get(k) for k in ('id', 'name', 'created', 'decided')}
+    ex = executor_state(fdir)       # R14501: each active member's executor online / offline / never
+    mem = [dict(m, executor=ex.get(m['name'])) if not m.get('revoked') else m for m in listing(fdir)]
     return {'enabled': c['enabled'], 'code': c.get('code') if c['enabled'] else None, 'public_url': PUBLIC_URL,
             'switching': switch_pending(fdir), 'last_switch': c.get('last_switch'),      # R9104-1
             'pending': [row(r) for r in c['requests'] if r.get('state') == 'pending'],
             'approved': [row(r) for r in c['requests'] if r.get('state') == 'approved'],
-            'members': listing(fdir), 'funnel': funnel_status(), 'max_pending': MAX_PENDING,
+            'members': mem, 'funnel': funnel_status(), 'max_pending': MAX_PENDING,
             'funnel_auto': _read(funnel_auto_path(fdir), None)}                 # R10169: the daemons' last try
 
 

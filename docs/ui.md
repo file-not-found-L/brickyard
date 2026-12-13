@@ -409,7 +409,9 @@ records the wish and shows the outcome under the switch):
 Member cards. A card a member posts (questions included) or is assigned runs only on that member's runner, with
 their own Claude login and quota; nothing on the owner's machine runs it, and the owner cannot take it over (post
 your own card instead). While their runner is not running the card simply waits, shown as "waiting for
-<member>'s runner". The runner pushes only the card's branch `ab/<id>`, to the host's git service (it lands in that member's own space
+<member>'s runner". When that member's executor has not reached the board for 3 minutes (or never has), the badge
+turns red ("<member>'s executor offline" / "never ran") and the queue line says since when; ⚙ Cooperate shows the
+same per member next to Revoke. Only the executor's calls count, not their console being open. The runner pushes only the card's branch `ab/<id>`, to the host's git service (it lands in that member's own space
 of the host repository; GitHub is only the public mirror); at hand-in the host's merge queue takes that branch from
 there, checks it is the handed-in commit, rebases (never squashes: the member stays the author), tests and merges
 it like any other card, and the host deletes the branch; the push thread mirrors master to GitHub as before.

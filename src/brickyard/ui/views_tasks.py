@@ -2,7 +2,7 @@
 wait / merge / restart status of a card, queue lines, and the question helpers the cards share."""
 import time
 
-from .. import famcount
+from .. import famcount, members
 from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, followups, has_read, links, merge_holds,
                      merges_after, own_merge_start, unmet_deps, wait_deadline_at as _deadline_at, wait_gate)
 from ..board_text import conclusions, event_fields, event_text, event_view, legacy_fields, result_view
@@ -1010,6 +1010,7 @@ def queue_lines(snap):
     stuck = {p['subject']: p['summary'] for p in snap.saved.get('proposals', [])
              if p['kind'] == 'unowned' and p['state'] == 'open'}
     out = {}
+    execs = None        # R14501: members.executor_state, read at the first member card
     for w in snap.view['workloads']:
         if w['name'] in snap.human:
             continue
@@ -1039,10 +1040,14 @@ def queue_lines(snap):
             if it['state'] != 'open':
                 continue
             deps = unmet_deps(it, snap.items)
+            if execs is None:
+                execs = members.executor_state(snap.fdir, snap.now)
+            # R14501: red when that member's executor is not reaching the board (or never has): why nobody takes it
+            gone = None if deps else members.executor_text(it['assignee'], execs.get(it['assignee']), snap.now)
             out[it['id']] = {'since': it.get('queued_t') or it['t'], 'ahead': None, 'member': it['assignee'],
                              'why': [f'waiting for {it["assignee"]}\'s runner'] + ([f'after {", ".join(deps)}']
                                                                                    if deps else []),
-                             'stuck': None}
+                             'executor': (execs.get(it['assignee']) or {}).get('state'), 'stuck': gone}
     return out
 
 
