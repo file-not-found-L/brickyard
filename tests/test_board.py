@@ -222,6 +222,34 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(items[bb['id']]['state'], 'done')
         self.assertIn(f'merged into {a["id"]}', items[bb['id']]['result'])
 
+    def test_part_never_merged_into_a_card_that_waits_on_its_ancestor(self):
+        """R15225 (repro: R15007/R15008, parts of R14510 under R14488, were merged into R14498, which is
+        --after R14488: R14498 waited on R14488, R14488 on R14510, R14510 on its parts, the parts on R14498): a
+        card whose after chain (or the children of a card in it) reaches the new card's ancestor or the poster's
+        held card is neither a merge target nor an --after target."""
+        b = Board(self.dir)
+        top = b.post('request', 'bk', 'user', 'refactor', instance='ui')['id']
+        b.claim(top, 'bk', 'p0')
+        step = b.post('request', 'bk', 'bk', 'step 3', instance='p0', parent=top, touches=[])['id']
+        later = b.post('request', 'bk', 'bk', 'after the refactor', instance='p0', parent=top, after=[top],
+                       touches=['src/brickyard/ui/server.py'])['id']
+        sib = b.post('request', 'bk', 'user', 'after a sibling of the refactor', instance='ui', after=[step],
+                     touches=['src/brickyard/runner.py'])['id']
+        b.claim(step, 'bk', 'p1')
+        part = b.post('request', 'bk', 'bk', 'part B', instance='p1', parent=step,
+                      touches=['src/brickyard/ui/server.py', 'src/brickyard/runner.py'])
+        self.assertNotIn('folded_into', part)          # later waits on top, top on step, step on part
+        self.assertEqual(part.get('after') or [], [])
+        b.claim(later, 'bk', 'w1')                      # started: still no --after on it (same cycle)
+        b.claim(sib, 'bk', 'w2')
+        part2 = b.post('request', 'bk', 'bk', 'part C', instance='p1', parent=step,
+                       touches=['src/brickyard/ui/server.py', 'src/brickyard/runner.py'])
+        self.assertEqual(part2.get('after') or [], [])
+        # a card outside that chain is still a target
+        free = b.post('request', 'bk', 'user', 'unrelated', instance='ui', touches=['src/brickyard/x.py'])['id']
+        part3 = b.post('request', 'bk', 'bk', 'part D', instance='p1', parent=step, touches=['src/brickyard/x.py'])
+        self.assertEqual(part3.get('folded_into'), free)
+
     def test_merged_card_goes_back_when_its_target_is_cancelled(self):
         """R13205: the card it was merged into is cancelled, so its ask was never done: it is open again."""
         b = Board(self.dir)
