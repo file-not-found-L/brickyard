@@ -35,6 +35,22 @@ def post(base, path, body, headers):
             return e.code, json.loads(e.read() or b'{}')
 
 
+def start_service(fdir, env):
+    """-> (proc, record) of a `python -m brickyard.boardsvc` child once it wrote its record. The family folder is
+    fresh, so any record is this child's: its pid is not compared with proc.pid, which under a Windows venv is the
+    launcher's (Scripts\\python.exe starts the real interpreter as its own child, R14844). No deadline: a slow start
+    under the full suite is waited out; a child that exits fails at once."""
+    proc = subprocess.Popen([sys.executable, '-m', 'brickyard.boardsvc', '--family-dir', fdir],
+                            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while True:
+        rec = boardsvc.read_record(fdir)
+        if rec:
+            return proc, rec
+        if proc.poll() is not None:
+            raise AssertionError(f'the board service exited ({proc.returncode}) without writing its record')
+        time.sleep(0.1)
+
+
 class BoardServiceTest(ServerBase):
     """The acceptance: a real `python -m brickyard.boardsvc` process; a member's token (through the console's
     address, as an old runner calls) and the owner's token (straight to the service) each go through items, claim,
@@ -47,15 +63,7 @@ class BoardServiceTest(ServerBase):
         members.enable(self.fdir)
         self.owner = {'Authorization': 'Bearer ' + members.owner_token(self.fdir)}
         env = dict(os.environ, PYTHONPATH=SRC, **{launcher.ENV: '0'})   # serve in this child, no launcher
-        self.proc = subprocess.Popen([sys.executable, '-m', 'brickyard.boardsvc', '--family-dir', self.fdir],
-                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        end = time.time() + 30
-        while time.time() < end:
-            rec = boardsvc.read_record(self.fdir)
-            if rec and rec['pid'] == self.proc.pid:
-                break
-            time.sleep(0.1)
-        self.assertIsNotNone(rec, 'the board service wrote no record')
+        self.proc, rec = start_service(self.fdir, env)
         self.svc = f'http://127.0.0.1:{rec["port"]}'
 
     def tearDown(self):
@@ -155,15 +163,7 @@ class OwnerAbTest(ServerBase):
         self.bdir = os.path.join(self.fdir, '_board')
         self.env = {k: v for k, v in os.environ.items() if k != 'AB_BOARD_TRANSPORT'}   # the real path
         env = dict(self.env, PYTHONPATH=SRC, **{launcher.ENV: '0'})
-        self.proc = subprocess.Popen([sys.executable, '-m', 'brickyard.boardsvc', '--family-dir', self.fdir],
-                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        end, rec = time.time() + 30, None
-        while time.time() < end:
-            rec = boardsvc.read_record(self.fdir)
-            if rec and rec['pid'] == self.proc.pid:
-                break
-            time.sleep(0.1)
-        self.assertTrue(rec and rec['pid'] == self.proc.pid, 'the board service wrote no record')
+        self.proc, _ = start_service(self.fdir, env)
 
     def tearDown(self):
         if self.proc.poll() is None:
