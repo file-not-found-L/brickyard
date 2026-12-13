@@ -365,8 +365,14 @@ class FamiliesTest(ServerBase):
 
     def touch_board(self, d, t, **ev):
         """Append one board event at time `t` (R4942: the sort reads event times, not the file's mtime)."""
-        e = dict({'op': 'note', 'from': 'user'}, t=t, **ev)
-        with open(os.path.join(d, '_board', 'board.jsonl'), 'a', encoding='utf-8') as fh:
+        log = os.path.join(d, '_board', 'board.jsonl')
+        try:      # R14993: a real event has its seq (the board service's items reply counts on it)
+            with open(log, encoding='utf-8') as fh:
+                n = sum(1 for _ in fh)
+        except OSError:
+            n = 0
+        e = dict({'op': 'note', 'from': 'user'}, t=t, seq=n + 1, **ev)
+        with open(log, 'a', encoding='utf-8') as fh:
             fh.write(json.dumps(e) + '\n')
 
     def test_daemon_notices_do_not_count_as_use(self):

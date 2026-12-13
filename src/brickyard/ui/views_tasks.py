@@ -603,8 +603,8 @@ def last_activity(snap, inst):
             if i:
                 acts[i] = max(acts.get(i, 0), e.get('t') or 0)
         try:
-            from ..board import Board, _safe as board_safe
-            for name, t in Board(snap.p['board']).alive().items():
+            from ..board import _safe as board_safe
+            for name, t in snap.board_files().alive().items():
                 acts[('alive', name)] = t
             snap._board_safe = board_safe
         except Exception:

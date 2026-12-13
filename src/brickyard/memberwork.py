@@ -579,6 +579,9 @@ def event_view(e):
     return {k: _clean(e[k]) for k in EVENT_KEYS if e.get(k) is not None}
 
 
+_ITEMS_SEEN = {}     # board root -> (board.jsonl stamp, its last seq) at the last items reply
+
+
 def items_view(fdir, member, body):
     """R14518: /api/member/items {since?}: the cards in this member's scope changed after seq `since` (all of them
     without it), oldest change first, and `seq` = the board's last seq, the next call's `since`. A claim whose lease
@@ -589,8 +592,16 @@ def items_view(fdir, member, body):
     if not isinstance(since, int) or isinstance(since, bool) or since < 0:
         raise MemberApiError('since: the `seq` of the last items reply (a whole number)', 400)
     b = _board(fdir)
+    # R14993: a caller already at the board's last seq while board.jsonl is unchanged gets the empty reply without a
+    # replay of the whole board (the console's mirror asks on every /api/state)
+    stamp = _log_stamp(b.root)
+    seen = _ITEMS_SEEN.get(b.root)
+    if stamp is not None and seen and seen[0] == stamp and since >= seen[1]:
+        return {'seq': seen[1], 'items': [], 'events': []}
     evs = b.events()
     items = b.fold(evs)
+    if stamp is not None:
+        _ITEMS_SEEN[b.root] = (stamp, b.last_seq(evs))
     scope = in_scope(items, member)
     rows = [items[i] for i in scope if (items[i].get('updated') or items[i]['seq']) > since]
     rows.sort(key=lambda it: it.get('updated') or it['seq'])
@@ -989,6 +1000,7 @@ OWNER_EXTRA = {
     'check_restarts': _owner_restarts,                       # `ab wait --commit`: board R331
     'guard': guard_rows,                                     # the instances' file-write hooks
     'drop_alive': lambda b, instance: _drop_alive(b, instance),     # `handoff write`
+    'archived_events': lambda b, item_id: b.archived_events(item_id),   # R14993: the console's mirror
 }
 
 

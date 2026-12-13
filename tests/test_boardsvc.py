@@ -143,6 +143,39 @@ class BoardServiceTest(ServerBase):
         self.assertEqual(post(self.svc, '/api/member/list', {}, {'Authorization': 'Bearer abo_x'})[0], 401)
         self.assertEqual(post(self.svc, '/api/member/list', {}, dict(self.owner, **{'X-AB-UI': '0'}))[0], 403)
 
+    def test_console_reads_the_board_through_the_service_views(self):
+        """R14993: the console's board views come from the service (POST /api/member/view): the owner's whole,
+        a member's cut to the memberview whitelist, 304 while unchanged; the console itself (real HTTP transport)
+        reads its /api/state there and says the board cannot be read once the service is gone."""
+        from unittest import mock
+        from brickyard import boardclient
+        from brickyard.ui import memberview
+        cid = self.board.post('request', 'scripts', 'user', 'a task')['id']
+        code, res = post(self.svc, '/api/member/view', {'what': 'state'}, self.owner)
+        self.assertEqual(code, 200, res)
+        self.assertEqual(set(res['value']), {'family', 'tasks', 'waiting', 'workloads', 'power'})
+        self.assertEqual(post(self.svc, '/api/member/view', {'what': 'state', 'etag': res['etag']}, self.owner)[0],
+                         304)
+        code, card = post(self.svc, '/api/member/view', {'what': 'card', 'id': cid}, self.owner)
+        self.assertEqual((code, card['value']['id']), (200, cid))
+        self.assertEqual(post(self.svc, '/api/member/view', {'what': 'card', 'id': 'R99999'}, self.owner)[0], 404)
+        code, mine = self.console('/api/member/view', {'what': 'state'}, self.alice)   # through the host console
+        self.assertEqual(code, 200, mine)
+        self.assertEqual(mine['value']['member'], 'alice')
+        self.assertLessEqual(set(mine['value']), set(memberview.STATE_KEYS) | {'sessions', 'family_dir', 'member'})
+        self.assertIsNone(mine['value']['family_dir'])
+        with mock.patch.dict(os.environ, {boardclient.TRANSPORT_ENV: ''}):
+            code, st, _ = self.c.get('/api/state')
+            self.assertEqual(code, 200, st)
+            self.assertIn(cid, {t['id'] for t in st['tasks']['tasks']})
+            self.proc.kill()
+            self.proc.wait(10)
+            code, st, _ = self.c.get('/api/state')
+            self.assertEqual(code, 503, st)
+            self.assertIn('board service', st['error'])
+            code, res = self.console('/api/member/view', {'what': 'state'}, self.alice)
+            self.assertEqual(code, 503, res)          # never answered from the board files by the console
+
     def test_console_answers_itself_while_the_service_is_down(self):
         self.proc.kill()
         self.proc.wait()

@@ -3,9 +3,10 @@ constants and helpers (_clip, instance names), and whether the daemon is down or
 import os
 import re
 
-from ..board import CLAIMABLE, Board, host_tasks, is_user_task
+from ..board import CLAIMABLE, host_tasks, is_user_task
 from ..control.common import paths, read_json, now as _now
-from ..control.reconcile import DEFAULT_POLICY as CONTROL_DEFAULTS, load_policy as load_control_policy, reconcile
+from ..control.reconcile import (DEFAULT_POLICY as CONTROL_DEFAULTS, load_policy as load_control_policy, local_view,
+                                 reconcile)
 from ..daemon.policy import load_policy as load_daemon_policy
 from ..daemon.registry import Registry
 from .procs import ownership, read_table
@@ -34,9 +35,15 @@ class _InstNames:
 
 
 class Snapshot:
-    """Everything read once per request."""
+    """Everything read once per request.
 
-    def __init__(self, family_dir, now=None, runtime=None, proc_table=None):
+    R14993: two kinds. The board service's (boardview.FamilyViews; board None): the cards from the family's board
+    files (reconcile), what Tasks, Alerts, a card, titles, route, workloads and power are built from. The console's
+    (`board` = its ui/boardconn.Mirror of the board service): the cards from the mirror, nothing read in the board
+    folder (no proposals: they are the service's Alerts), for what only this machine knows -- Sessions, attach,
+    steps, the overview of its instances."""
+
+    def __init__(self, family_dir, now=None, runtime=None, proc_table=None, board=None):
         self.fdir = os.path.abspath(family_dir)
         self.family = os.path.basename(os.path.normpath(self.fdir))   # = the top workload's name (router fallback)
         self.runtime = runtime
@@ -56,13 +63,18 @@ class Snapshot:
         except Exception as e:
             self.problems.append(f'control.json: {e}')
             cpol = dict(CONTROL_DEFAULTS, max_total=(self.dpol or {}).get('max_total'))
-        self.live_doc, self.view, _ = reconcile(self.fdir, self.now, cpol, write=False)
+        self.board = board
+        if board is None:
+            self.live_doc, self.view, _ = reconcile(self.fdir, self.now, cpol, write=False)
+            self.saved = read_json(self.p['proposals'], {}) or {}
+        else:
+            self.view = local_view(self.fdir, self.now, cpol, board)
+            self.live_doc, self.saved = {'proposals': [], 'cleared': []}, {}
         self.spec = self.view['spec']
         self.items = self.view['items']
         self.events = self.view['events']
         self.statuses = self.view['statuses']
         self.reg = Registry(self.fdir, dry_run=True)
-        self.saved = read_json(self.p['proposals'], {}) or {}
         self.human = set(self.view['human'])
         self.known = sorted({w['name'] for w in self.view['workloads']} - self.human)
         self.inst_names = _InstNames(self.reg)
@@ -106,6 +118,14 @@ class Snapshot:
             self._actions = self.reg.actions()
         return self._actions
 
+    def board_files(self):
+        """The board the cards came from: the console's mirror (archived_events, alive answered by the service),
+        the service's own board files otherwise (brickyard.boardview: the service is who opens them)."""
+        if self.board is None:
+            from ..boardview import open_board
+            self.board = open_board(self.fdir)
+        return self.board
+
     # ------------------------------------------------------------ helpers
     def item_events(self, item_id):
         """The item's events; a compacted item's come back from the board's cold archive (R1024)."""
@@ -120,7 +140,7 @@ class Snapshot:
             if self._archived is None:
                 self._archived = {}
             if item_id not in self._archived:
-                self._archived[item_id] = Board(self.p['board']).archived_events(item_id)
+                self._archived[item_id] = self.board_files().archived_events(item_id)
             seen = {e['seq'] for e in evs}
             evs = [e for e in self._archived[item_id] if e['seq'] not in seen] + evs
         return evs

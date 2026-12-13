@@ -96,13 +96,18 @@ def load_policy(family_dir, overrides=None):
 
 
 # ---------------------------------------------------------------- analysis
-def analyze(family_dir, now, policy):
-    """Read every source once and derive the per-workload / queue view. Pure."""
+def analyze(family_dir, now, policy, board=None):
+    """Read every source once and derive the per-workload / queue view. Pure.
+    R14993: `board` = where the cards come from instead of the family's _board folder: an object with load(now) ->
+    (events, items) (the console's mirror of the board service, ui/boardconn.Mirror)."""
     p = paths(family_dir)
     spec = load_spec(family_dir)
-    board = Board(p['board'], clock=lambda: now)
-    events = board.events()
-    items = board.fold(events, now)
+    if board is not None:
+        events, items = board.load(now)
+    else:
+        board = Board(p['board'], clock=lambda: now)
+        events = board.events()
+        items = board.fold(events, now)
     statuses = [classify(s, now, policy['stale_after']) for s in read_statuses(family_dir)]
     # R3596: items a hand-off released for the daemon's own successor are not backlog (no scale start for them)
     from ..handoff import reserved_items
@@ -395,6 +400,20 @@ def _lock(p):
     return FileLock(p['lock'])
 
 
+def _runtime_view(family_dir, view):
+    rt = read_json(os.path.join(os.path.abspath(family_dir), '_runtime', 'instances.json'), {}) or {}
+    view['actuated'], view['daemon_held'] = rt.get('actuated') or {}, rt.get('held') or {}   # R470
+    view['not_started'] = rt.get('not_started') or {}     # R2668: the daemon's own "why no session" per workload
+    return view
+
+
+def local_view(family_dir, now, policy, board):
+    """R14993: the console's view of this machine's instances: analyze() on the cards of `board` (the board
+    service's mirror) plus the daemon's _runtime records; no proposals (they are read from the board folder, and
+    what shows them -- Tasks, Alerts -- is the board service's view now)."""
+    return _runtime_view(family_dir, analyze(family_dir, now, policy, board=board))
+
+
 def _run(family_dir, now, policy, write, background=False):
     p = paths(family_dir)
     view = analyze(family_dir, now, policy)
@@ -403,9 +422,7 @@ def _run(family_dir, now, policy, write, background=False):
     props, cleared, gens = merge(prev, cands, read_decisions(family_dir), now, policy['cleared_keep'])
     doc = {'family': p['name'], 'generated_t': now, 'generated': iso(now), 'policy': policy,
            'proposals': props, 'cleared': cleared, 'gens': gens}
-    rt = read_json(os.path.join(os.path.abspath(family_dir), '_runtime', 'instances.json'), {}) or {}
-    view['actuated'], view['daemon_held'] = rt.get('actuated') or {}, rt.get('held') or {}   # R470
-    view['not_started'] = rt.get('not_started') or {}     # R2668: the daemon's own "why no session" per workload
+    _runtime_view(family_dir, view)
     if not write:
         return doc, view, _render(doc, view)
     if not background:

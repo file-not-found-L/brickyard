@@ -145,9 +145,11 @@ class RemoteConsoleTest(ServerBase):
             self.assertEqual(row['needs_you'], 2)  # unread for alice, plus the question only
             with mock.patch.object(self.srv.families.home, 'state', side_effect=AssertionError), \
                     mock.patch.object(views_tasks, '_task_card', side_effect=AssertionError):
-                self.assertEqual(fams.board_summary(fams.home, 'alice'), {'needs_you': 2, 'power': row['power']})
+                # R14993: the board service's summary view, asked with the member's token
+                self.assertEqual(fams.board_summary(fams.home, 'alice', self.tok),
+                                 {'needs_you': 2, 'power': row['power']})
                 self.assertEqual(self.c.post('/api/read', {'id': tid}, headers=self.auth)[0], 200)
-                self.assertEqual(fams.board_summary(fams.home, 'alice')['needs_you'], 1)
+                self.assertEqual(fams.board_summary(fams.home, 'alice', self.tok)['needs_you'], 1)
 
     def test_member_state_has_model_pickers_only(self):
         # R10228: the Model / Effort pickers' lists reach the member; nothing else of sessions does
@@ -176,16 +178,24 @@ class RemoteConsoleTest(ServerBase):
                 return e.code, e.headers.get('ETag'), None
 
     def test_member_state_is_cut_from_owner_cache(self):
-        # R8540: a member's poll on an unchanged board neither rebuilds the state nor returns a body
+        # R8540: a member's poll on an unchanged board neither rebuilds the state nor returns a body.
+        # R14993: the member's state is the board service's state view for their token (boardview.FamilyViews),
+        # never the owner's console state
+        from brickyard import boardview
         from brickyard.board import Board
         sib = os.path.join(os.path.dirname(self.fdir), 'otherfam')
         Board(os.path.join(sib, '_board')).post('request', 'x', 'user', 'a sibling task')
         self.assertIn('otherfam', [f['name'] for f in self.c.get('/api/state')[1]['families']])   # owner sees it
         builds = []
-        real = self.srv.families.state
-        self.srv.families.state = lambda app: (builds.append(1), real(app))[1]
+        real = boardview.FamilyViews.build_state
+        self.srv.families.state = mock.Mock(side_effect=AssertionError('the owner state is not built for a member'))
+        with mock.patch.object(boardview.FamilyViews, 'build_state',
+                               lambda s, m: (builds.append(m), real(s, m))[1]):
+            self._cut_checks(sib, builds)
+
+    def _cut_checks(self, sib, builds):
         code, tag, raw = self._member_state()          # no etag: rebuilt once, like the owner's forced refresh
-        self.assertEqual((code, len(builds)), (200, 1))
+        self.assertEqual((code, builds), (200, ['alice']))
         st = json.loads(raw)
         self.assertEqual(next(iter(st)), 'now')
         self.assertEqual((st['member'], st['family_dir']), ('alice', None))
@@ -194,7 +204,7 @@ class RemoteConsoleTest(ServerBase):
             self.assertNotIn(p, raw)
         for _ in range(3):
             self.assertEqual(self._member_state(tag)[:2], (304, tag))
-        self.assertEqual(len(builds), 1)                # served from the owner's cache: no rebuild
+        self.assertEqual(len(builds), 1)                # served from the service's cache: no rebuild
         owner_tag = self.srv.families.home.state_cache[3]
         self.assertNotEqual(owner_tag, tag)             # the member's own ETag, not the owner's
         self.assertEqual(self._member_state(owner_tag)[0], 200)

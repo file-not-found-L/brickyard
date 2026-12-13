@@ -145,7 +145,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import boardsvc, gitserve, identity, members, memberhome, memberwork, wakeup
+from .. import boardsvc, boardview, gitserve, identity, members, memberhome, memberwork, wakeup
 from ..board import ITEM_ID_RE, Board, BoardError, reader_of, split_family_id
 from ..control.common import paths
 from ..daemon.registry import runtime_dir
@@ -173,7 +173,7 @@ MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
 # R9163 (R9045-1): a member's runner works its cards here (brickyard.memberwork). R14782: forwarded to the board
 # service (brickyard.boardsvc, answered here while it is down); a member token, or the owner token at loopback (the
 # owner without a token still gets 403). The owner assigns a card with POST /api/assign {id, member}.
-MEMBER_RUNNER = set(memberwork.ROUTES) | {memberwork.VERSION_PATH}
+MEMBER_RUNNER = set(boardsvc.ROUTES)     # R14993: with /api/member/view (boardview), the service's alone
 # R8635-1: the two Cooperate calls anyone may make without a token (the join code / credential is the check),
 # and the owner's Cooperate controls, refused to any remote caller (403) even with a member token
 JOIN_PUBLIC = {'/api/join/apply', '/api/join/claim'}
@@ -245,43 +245,21 @@ class App:
         self.state_lock = threading.Lock()   # R1220: one rebuild at a time for the conditional polls
         self.state_cache = None       # (files signature, built at (monotonic), build seconds, etag,
         #                               state json without `now`, its `now`, build start (monotonic))
-        self.member_cache = {}        # R8540: member -> ((owner etag, board_sig) it was built at, member etag, member json)
+        self.member_cache = {}        # R8540: member -> (service etag, member etag, member json)
+        self._conn = None             # R14993: the board connection (ui/boardconn), built on first use
+        self.board_state = None       # R14993: (etag, value) of the service's last state view
 
-    def board_sig(self):
-        """R10192: (mtime, size) of board.jsonl: a member's own read changes it even when the owner's state
-        stays the same (the card is on a later Done page of the owner's)."""
-        try:
-            st = os.stat(os.path.join(paths(self.fdir)['board'], 'board.jsonl'))
-        except OSError:
-            return None
-        return st.st_mtime_ns, st.st_size
+    def conn(self):
+        """R14993: this family's board connection: every board read of this console goes through it."""
+        if self._conn is None:
+            from .boardconn import Conn
+            self._conn = Conn(self)
+        return self._conn
 
     def state_sig(self):
-        """R1220: a cheap signature of the files a state is built from: name, mtime and size of what sits
-        directly in the family dir, _board/, _board/alive/, _runtime/, _status/ and each _status/<workload>/.
-        Unchanged = a conditional poll may get the cached state (see STATE_MAX_AGE for what it cannot see)."""
-        p = paths(self.fdir)
-        dirs = [self.fdir, p['board'], os.path.join(p['board'], 'alive'), os.path.join(self.fdir, '_runtime'),
-                p['status']]
-        try:
-            dirs += sorted(e.path for e in os.scandir(p['status']) if e.is_dir() and e.name != '_old')
-        except OSError:
-            pass
-        out = []
-        for i, d in enumerate(dirs):
-            try:
-                ents = sorted(os.scandir(d), key=lambda e: e.name)
-            except OSError:
-                out.append(None)
-                continue
-            for e in ents:
-                try:   # a fresh stat for the few top-level files (a Windows dir entry lags behind an open
-                    # file); the per-instance mark dirs (hundreds of files) use the listing's own stat
-                    s = os.stat(e.path) if i in (0, 1, 3) else e.stat()
-                except OSError:
-                    continue
-                out.append((e.name, s.st_mtime_ns, s.st_size))
-        return tuple(out)
+        """R1220: a cheap signature of the files a state is built from (boardview.state_sig). R14993-C replaces
+        its look at the board folder with the service's ETag (push.py uses it too)."""
+        return boardview.state_sig(self.fdir)
 
     def retire_marks(self, snap):
         """R402: once a day per family (and on the first request after a console start), move the alive/ and
@@ -307,8 +285,22 @@ class App:
             threading.Thread(target=run, daemon=True).start()
 
     def snap(self):
+        """R14993: this machine's view (Sessions, attach, steps, overview): the cards from the board service's mirror."""
         return views.Snapshot(self.fdir, self.now, runtime=self.runtime,
-                              proc_table=self.proc_table() if self.proc_table else None)
+                              proc_table=self.proc_table() if self.proc_table else None, board=self.conn().mirror())
+
+    def view(self, what, member=None, token=None, **args):
+        """R14993: one board view of the board service (boardview): the owner's, or a member's with their `token`."""
+        return self.conn().view(what, token=token if member else None, remote=bool(member), **args)[1]
+
+    def fetch_board_state(self):
+        """R14993: the service's state view (Tasks, Alerts, workloads, power), conditional on the last one."""
+        have = self.board_state
+        tag, value, _ = self.conn().view('state', etag=have[0] if have else None)
+        if value is None and have:
+            return have[1]
+        self.board_state = (tag, value)
+        return value
 
     def attach_status(self):
         if self.runtime is not None:
@@ -317,33 +309,36 @@ class App:
                                      '(or set runtime.adapter in policy.json) to talk to instances')
         return {'enabled': False, 'reason': why}
 
-    def workloads(self, snap):
-        return {'targets': [{'name': w['name'], 'kind': w['kind'], 'executor': w['executor'], 'owns': w['owns'],
-                             'notes': w['notes']} for w in router.targets(snap.spec)],
-                'known': snap.known, 'spec_found': snap.spec['found']}
-
     def state(self):
-        snap = self.snap()
-        self.retire_marks(snap)
-        return {'family': paths(self.fdir)['name'], 'family_dir': self.fdir, 'now': snap.now,
-                'tasks': views.tasks(snap), 'waiting': views.waiting(snap),
-                'sessions': views.sessions(snap, self.runtime), 'workloads': self.workloads(snap),
-                'overview': views.overview(snap, self.runtime),      # R11071: the "now" block at the top
-                'attach': dict(self.attach_status(), instances=views.attachable(snap, self.runtime)),
-                'reflect': views.reflect(snap), 'manual': views.manual(snap), 'power': views.power_state(snap), 'gateway': views.gateway(),
-                'mcp': views.mcp_servers(snap.dpol), 'cooperate': members.cooperate_brief(self.fdir)}   # R8635-2
+        """R14993: the board part (family, tasks, waiting, workloads, power) is the board service's state view,
+        fetched while this console builds what only this machine knows from its mirror of the cards."""
+        box = {}
+
+        def fetch():
+            try:
+                box['board'] = self.fetch_board_state()
+            except Exception as e:
+                box['error'] = e
+        th = threading.Thread(target=fetch, daemon=True)
+        th.start()
+        try:
+            snap = self.snap()
+            self.retire_marks(snap)
+            local = {'family_dir': self.fdir, 'now': snap.now,
+                     'sessions': views.sessions(snap, self.runtime),
+                     'overview': views.overview(snap, self.runtime),      # R11071: the "now" block at the top
+                     'attach': dict(self.attach_status(), instances=views.attachable(snap, self.runtime)),
+                     'reflect': views.reflect(snap), 'manual': views.manual(snap), 'gateway': views.gateway(),
+                     'mcp': views.mcp_servers(snap.dpol), 'cooperate': members.cooperate_brief(self.fdir)}   # R8635-2
+        finally:
+            th.join()
+        if 'error' in box:
+            raise box['error']
+        return dict(box['board'], **local)
 
     def reader(self, member):
         """R10192: (readers entry, joined time) of who is looking: the owner (member None) or a member."""
         return reader_of(member), (members.joined(self.fdir, member) if member else None)
-
-    def member_own(self, member, snap=None):
-        """R10192: the parts of a member's /api/state that are their own: Tasks with unread / Done by their own
-        reads, and the notices to the user they have not read (memberview.state puts them in)."""
-        snap = snap or self.snap()
-        reader, joined = self.reader(member)
-        return {'tasks': views.tasks(snap, reader=reader, joined=joined),
-                'notices': views.orphan_notices(snap, reader, joined)}
 
     def cache_reply(self, inst, n, text):
         try:
@@ -451,10 +446,9 @@ class Families:
         return tuple(out)
 
     def _count(self, d, key, sig):
-        try:
-            snap = views.Snapshot(d, self.home.now)
-            n, al = self.picker_count(views.tasks(snap), views.waiting(snap))
-            pw = views.power_state(snap)['state']
+        try:   # R14993: the board service's summary view of that family
+            got = self.app_of(d).view('summary')
+            n, al, pw = got.get('needs_you'), got.get('alerts'), got.get('power')
         except Exception as e:   # a broken sibling must not break the console
             print(f'ui: needs-you count for {d}: {e!r}', file=sys.stderr)
             n = pw = al = None
@@ -501,17 +495,21 @@ class Families:
             threading.Thread(target=self._count, args=(d, key, sig), daemon=True).start()
         return have[1:] if have else (None, None, None)
 
-    def board_summary(self, app, member):
+    def board_summary(self, app, member, token=None):
         """R14225: what /api/events pushes as `summary`: this reader's picker count and the power state, without
-        building the console state or full task cards."""
-        snap = app.snap()
-        reader, joined = app.reader(member)
-        tasks = views.tasks(snap, reader=reader, joined=joined, counts_only=True)
-        waiting = views.waiting(snap)
-        if member:
-            waiting = memberview.waiting(waiting)
-        n, _ = self.picker_count(tasks, waiting)
-        return {'needs_you': n, 'power': views.power_state(snap).get('state')}
+        building the console state or full task cards. R14993: the board service's summary view."""
+        got = app.view('summary', member, token)
+        return {'needs_you': got.get('needs_you'), 'power': got.get('power')}
+
+    def app_of(self, d):
+        """The App of family dir `d` (the home one, or a sibling's built once by `factory`)."""
+        key = os.path.normcase(os.path.abspath(d))
+        with self.lock:
+            if key not in self.apps:
+                a = self.factory(d)
+                a.proc_table = self.home.proc_table
+                self.apps[key] = a
+            return self.apps[key]
 
     @staticmethod
     def shared_pair(st):
@@ -684,36 +682,30 @@ class Families:
         return dict(st, families=fams, joining=members.joining_status(app.fdir),   # R8635-3
                     console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
 
-    @staticmethod
-    def member_view(st, member, own=None):
-        """R8369: what a member may see of the owner's state `st` (without `now`): only the family the token
-        is for (the current one), no local paths, and the member's own name. R8635-3: not the owner's own
-        join requests to other boards. R9539: a whitelist of board fields (memberview.state): nothing read
-        from or worked out of the plan folder (spec, policy, skills, _runtime). R10192: `own` = App.member_own,
-        their own Tasks and notices in place of the owner's."""
-        return memberview.state(st, member, own)
-
-    def member_state_reply(self, app, member, etag=None):
-        """R8540: /api/state for a member, cut from the owner's cached state (state_core: same cache, same
-        rules) instead of a rebuild per poll. The cut is cached per member under the owner's ETag, so a poll on
-        an unchanged board costs one signature check and is a 304 when the member's own ETag still matches.
-        R10192: the member's Tasks and notices are built for them (App.member_own: read / Done are their own),
-        under the owner's ETag plus board.jsonl's signature (a member's read may leave the owner's state as is)."""
-        otag, ocore, now = self.state_core(app, etag)
-        key = (otag, app.board_sig())
+    def member_state_reply(self, app, member, etag=None, token=None):
+        """R8540/R14993: /api/state for a member: the board service's state view for their token (memberview's cut,
+        their own Tasks and unread notices, R10192), plus the one picker row of this family and `console`. Kept
+        per member under the service's ETag: an unchanged board is a 304 from the service and from here."""
         with app.state_lock:
             hit = app.member_cache.get(member)
-        if hit and hit[0] == key:
+        stag, st, now = app.conn().view('state', etag=hit[0] if hit else None, token=token, remote=True)
+        if st is None and hit:
             tag, core = hit[1], hit[2]
         else:
-            own = app.member_own(member)
-            core = json.dumps(self.member_view(json.loads(ocore), member, own),
-                              ensure_ascii=False).encode('utf-8')
+            ny, al = self.picker_count(st.get('tasks'), st.get('waiting'))
+            row = {'name': st.get('family') or paths(app.fdir)['name'], 'dir': None, 'home': False, 'current': True,
+                   'needs_you': ny, 'power': (st.get('power') or {}).get('state'), 'alerts': al}
+            st = dict(st, families=[row],
+                      console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
+            core = json.dumps(st, ensure_ascii=False).encode('utf-8')
             tag = '"' + hashlib.sha1(core).hexdigest() + '"'
             with app.state_lock:
-                app.member_cache[member] = (key, tag, core)
+                app.member_cache[member] = (stag, tag, core)
         if tag == etag:
             return tag, None
+        if now is None:
+            from ..control.common import now as real_now
+            now = real_now() if app.now is None else app.now
         return tag, b'{"now": ' + json.dumps(now).encode('ascii') + b', ' + core[1:]
 
     def state_reply(self, app, etag=None):
@@ -888,7 +880,7 @@ def make_handler(fams):
                 def state():
                     if member:
                         tag, body = fams.member_state_reply(fams.get(q.get('family')), member,
-                                                            self.headers.get('If-None-Match'))
+                                                            self.headers.get('If-None-Match'), self._token())
                         return self._send(304 if body is None else 200, body or b'', etag=tag)
                     tag, body = fams.state_reply(fams.get(q.get('family')), self.headers.get('If-None-Match'))
                     self._send(304 if body is None else 200, body or b'', etag=tag)
@@ -900,8 +892,8 @@ def make_handler(fams):
                 '/api/tasks': lambda app: self._tasks(app, q, member),
                 '/api/waiting': lambda app: self._waiting(app, member),
                 '/api/sessions': lambda app: views.sessions(app.snap(), app.runtime),
-                '/api/workloads': lambda app: app.workloads(app.snap()),
-                '/api/route': lambda app: self._route_preview(app, q),
+                '/api/workloads': lambda app: app.view('workloads', member, self._token()),
+                '/api/route': lambda app: app.view('route', member, self._token(), text=q.get('text', '')),
                 '/api/attach': lambda app: self._attach_view(app, q),
                 '/api/steps': lambda app: self._steps(app, q),
                 '/api/manual': lambda app: self._manual_page(app, q),
@@ -956,7 +948,8 @@ def make_handler(fams):
                 data = b'data: ' + json.dumps(msg).encode('utf-8') + b'\n\n'
                 self.wfile.write(b'%x\r\n%s\r\n' % (len(data), data))
                 self.wfile.flush()
-            summary = None if sharedproxy.local_of(key) else (lambda: fams.board_summary(app, member))
+            token = self._token()
+            summary = None if sharedproxy.local_of(key) else (lambda: fams.board_summary(app, member, token))
             push.stream(key, write, fdir, query, summary)
             try:
                 self.wfile.write(b'0\r\n\r\n')
@@ -991,17 +984,18 @@ def make_handler(fams):
             ctype = CTYPES.get(os.path.splitext(name)[1], 'application/octet-stream')
             self._send(200, data, f'{ctype}; charset=utf-8')
 
+        def _token(self):
+            return members.bearer(self.headers.get('Authorization'))
+
         def _waiting(self, app, member=None):
-            """GET /api/waiting; R10192: a member's notice rows are the ones they have not read."""
-            snap = app.snap()
-            if not member:
-                return views.waiting(snap)
-            return memberview.waiting(views.waiting(snap), views.orphan_notices(snap, *app.reader(member)))
+            """GET /api/waiting (the board service's view); R10192: a member's notice rows are the ones they have
+            not read."""
+            return app.view('waiting', member, self._token())
 
         def _tasks(self, app, q, member=None):
             """R1036: no page= -> live cards + the first page of Done; page=done (R2064: old 'cancelled' = done)
             with offset= / limit= -> one more page of that bucket (the console's 'more' button).
-            R10192: a member's Done is theirs (App.reader)."""
+            R10192: a member's Done is theirs. R14993: the board service's view."""
             page = q.get('page') or None
             page = views.OLD_PAGES.get(page, page)
             if page is not None and page not in views.FINISHED_READ:
@@ -1012,12 +1006,7 @@ def make_handler(fams):
                     if not q[k].isdigit():
                         raise actions.UsageError(f'{k}= must be a whole number')
                     nums[k] = int(q[k])
-            reader, joined = app.reader(member)
-            return views.tasks(app.snap(), page=page, reader=reader, joined=joined, **nums)
-
-        def _route_preview(self, app, q):
-            snap = app.snap()
-            return router.route(q.get('text', ''), snap.spec, snap.known, fallback=snap.family)
+            return app.view('tasks', member, self._token(), page=page, **nums)
 
         def _attach_view(self, app, q):
             inst = q.get('instance')
@@ -1059,9 +1048,13 @@ def make_handler(fams):
             if not ITEM_ID_RE.fullmatch(cid):
                 raise actions.UsageError('id= must be a card id like R123, N45 or <family>:R123')
             capp = self._card_app(app, fam, member)
-            v = views.card_view(capp.snap(), cid, *capp.reader(member))   # R13079: unread is the looker's own
-            if v is None:
-                raise actions.ControlError(f'no card {cid} on the {fam} board' if fam else f'no card {cid} on this board')
+            try:   # R13079: unread is the looker's own; R14993: the board service's view
+                v = capp.view('card', member, self._token(), id=cid)
+            except members.MemberError as e:
+                if e.http != 404:
+                    raise
+                raise actions.ControlError(f'no card {cid} on the {fam} board' if fam else
+                                           f'no card {cid} on this board') from None
             if capp is not app:
                 v['family'] = fam      # the page links the ids it names to that board
                 # the drawer's Quote / Mark read / Rewind post to this page's board: none for another family's card
@@ -1080,10 +1073,10 @@ def make_handler(fams):
             out = {}
             for fam, pairs in by_fam.items():
                 try:
-                    snap = self._card_app(app, fam, member).snap()
+                    capp = self._card_app(app, fam, member)
                 except actions.ControlError:
                     continue
-                got = views.card_titles(snap, [c for _, c in pairs])['titles']
+                got = capp.view('titles', member, self._token(), ids=[c for _, c in pairs])['titles']
                 out.update({raw: got[c] for raw, c in pairs if c in got})
             return {'titles': out}
 
@@ -1180,6 +1173,9 @@ def make_handler(fams):
             got = boardsvc.forward(fams.home.fdir, u.path, u.query, self.headers, raw, remote)
             if got is not None:
                 return self._send(got[0], got[1])
+            if u.path == boardview.VIEW_PATH:     # R14993: a board view is the service's alone, never read here
+                return self._err(503, 'the board service of this machine is not running: the board cannot be read '
+                                      'now (the daemon starts it again on its next tick)')
 
             def here():
                 try:

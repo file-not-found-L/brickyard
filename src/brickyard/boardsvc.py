@@ -39,7 +39,9 @@ from urllib.parse import parse_qs, urlsplit
 from . import members, memberwork
 from .board_base import BoardError
 
-ROUTES = frozenset(memberwork.ROUTES) | {memberwork.VERSION_PATH}
+from .boardview import VIEW_PATH, Views   # noqa: E402  R14993: the console's board views
+
+ROUTES = frozenset(memberwork.ROUTES) | {memberwork.VERSION_PATH, VIEW_PATH}
 FORWARDED = 'X-AB-Forwarded'        # the console's mark: 'remote' (from outside) or 'local'
 MAX_BODY = 4 << 20
 CODE_LOOK_S = 30.0
@@ -139,6 +141,7 @@ class Service:
         self._families = families
         self._locks = {}
         self._guard = threading.Lock()
+        self.views = Views()          # R14993: POST /api/member/view (boardview), no family lock: a read
 
     def family_dir(self, name):
         from .control.common import paths
@@ -172,6 +175,11 @@ class Service:
             fdir = self.family_dir(family)
             remote = (headers.get(FORWARDED) or '').lower() == 'remote'
             member = who(fdir, members.bearer(headers.get('Authorization')), remote)
+            if path == VIEW_PATH:
+                res = self.views.answer(fdir, member, body)
+                if res.get('unchanged'):
+                    return 304, {'etag': res['etag']}
+                return 200, dict(jsonable(res), ok=True)
             res = answer(path, fdir, member, body, self.lock(fdir), family=family)
             return 200, dict(jsonable(res), ok=True)
         except members.MemberError as e:
@@ -194,6 +202,12 @@ def make_handler(svc):
             pass
 
         def _send(self, code, obj):
+            if code == 304:          # R14993: a view still as the caller has it: no body, its ETag
+                self.send_response(304)
+                self.send_header('ETag', obj.get('etag') or '')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
             data = json.dumps(obj, ensure_ascii=False).encode('utf-8')
             self.send_response(code)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
