@@ -1,0 +1,218 @@
+"""R14770: how long the owner's everyday `ab` commands take, cold process start included (each `ab` a worker runs
+is a new process). The before/after yardstick of R14508 (step 2: the owner's `ab` goes through the board service).
+
+    python tools/ab_bench.py [--source <family>/_board] [--reps 15] [--via local|service] [--json out.json]
+
+It copies the source board's top-level files (board.jsonl, snapshot.json, decisions.jsonl, ...; it never writes
+there) into a temp family folder, then per round runs, each as a fresh `python adapters/claude_code/abx.py ab
+--board <copy> --as <family>` process (the way a worker types it today):
+
+    post A; claim A; show A; list; post B; claim B; wait B --on child:A; done A
+
+and prints, per command, the median and p90 (nearest rank) of the wall time in milliseconds, with the machine and
+the board size (event lines in board.jsonl, snapshot.json bytes). Every command's exit code is checked: a failing
+command stops the run (a fast refusal is no measurement). Only the first post and claim of a round are timed.
+
+--via local   (default) the board is read and written directly, the owner's way before step 2.
+--via service each command runs with AB_REMOTE=<--remote-file> (the settings file `ab` uses to reach a board
+              service, remote.py): the after-step-2 measurement. The service must serve a board copy (make one
+              with --via local --keep-dir DIR --reps 0). Commands remote `ab` does not offer
+              (remote.COMMANDS) are reported as "unsupported" and are not run; step 2 extends REMOTE_COMMANDS
+              when it adds them.
+
+Tests never assert these times (knowledge: timing-tests-under-full-suite); tests/test_ab_bench.py only checks that
+a round runs.
+"""
+import argparse
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+ABX = os.path.join(REPO, 'adapters', 'claude_code', 'abx.py')
+DEFAULT_SOURCE = os.path.join(os.path.expanduser('~'), 'brickyard-plans', 'brickyard', '_board')
+COMMANDS = ('show', 'post', 'claim', 'wait', 'done', 'list')
+REMOTE_COMMANDS = ('show', 'post', 'done', 'wait')        # those of remote.COMMANDS this bench times
+SKIP_FILES = ('board.lock', 'control.lock', 'upkeep.lock', 'wake.port', 'console.wake.port', 'poke')
+ID_RE = re.compile(r'\bR\d+(?:-\d+)*\b')
+
+
+def percentile(xs, q):
+    """Nearest-rank percentile of a non-empty list (q in 0..100)."""
+    s = sorted(xs)
+    k = -(-len(s) * q // 100) - 1
+    return s[max(0, min(len(s) - 1, int(k)))]
+
+
+def median(xs):
+    s = sorted(xs)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+def copy_board(source, family_dir):
+    """Copy the board's top-level files into <family_dir>/_board (board.jsonl cut at its last full line: the
+    daemon may be appending while we read). -> the board dir."""
+    bdir = os.path.join(family_dir, '_board')
+    os.makedirs(bdir, exist_ok=True)
+    for name in os.listdir(source):
+        src = os.path.join(source, name)
+        if name in SKIP_FILES or not os.path.isfile(src):
+            continue
+        if name == 'board.jsonl':
+            with open(src, 'rb') as fh:
+                data = fh.read()
+            with open(os.path.join(bdir, name), 'wb') as fh:
+                fh.write(data[:data.rfind(b'\n') + 1])
+        else:
+            shutil.copyfile(src, os.path.join(bdir, name))
+    return bdir
+
+
+def board_size(bdir):
+    def lines(p):
+        if not os.path.exists(p):
+            return 0
+        with open(p, 'rb') as fh:
+            return sum(1 for _ in fh)
+    bj, snap = os.path.join(bdir, 'board.jsonl'), os.path.join(bdir, 'snapshot.json')
+    return {'board_jsonl_events': lines(bj), 'board_jsonl_bytes': os.path.getsize(bj) if os.path.exists(bj) else 0,
+            'snapshot_bytes': os.path.getsize(snap) if os.path.exists(snap) else 0}
+
+
+def child_env(family_dir, instance, remote_file=None):
+    """The environment of one `ab` process: none of the caller's AB_* (a daemon worker's own card, repos and
+    knowledge must not leak in), no user-wide policy / accounts, the bench's own instance and family folder."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('AB_') and k != 'PYTHONPATH'}
+    env.update({'PYTHONIOENCODING': 'utf-8', 'AB_GLOBAL_POLICY': 'off', 'AB_ACCOUNTS': 'off',
+                'AB_RELEASE': 'off', 'AB_FUNNEL_AUTO': 'off', 'AB_MEMORY_SNAPSHOT': '0',
+                'AB_FAMILIES_ROOT': 'off', 'AB_INSTANCE': instance,
+                'AB_FAMILY_DIR': family_dir, 'AB_PLAN_DIR': family_dir,
+                'AB_RUNTIME_DIR': os.path.join(family_dir, '_runtime')})
+    if remote_file:
+        env['AB_REMOTE'] = remote_file
+    return env
+
+
+class Runner:
+    def __init__(self, bdir, family, env, supported):
+        self.bdir, self.family, self.env, self.supported = bdir, family, env, supported
+        self.times = {c: [] for c in COMMANDS}
+
+    def ab(self, cmd, *args, timed=True):
+        """Run one `ab <cmd>` process -> its stdout, or None when `cmd` is not offered on this path."""
+        if cmd not in self.supported:
+            return None
+        argv = [sys.executable, ABX, 'ab', '--board', self.bdir, '--as', self.family, cmd] + list(args)
+        t0 = time.perf_counter()
+        r = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', errors='replace', env=self.env,
+                           stdin=subprocess.DEVNULL)
+        dt = (time.perf_counter() - t0) * 1000
+        if r.returncode != 0:
+            raise SystemExit(f'ab {cmd} {" ".join(args)} failed (exit {r.returncode}):\n{r.stdout}{r.stderr}')
+        if timed:
+            self.times[cmd].append(dt)
+        return r.stdout
+
+
+def posted_id(out):
+    """The id `ab post` printed (its first R<digits> token)."""
+    m = ID_RE.search(out or '')
+    if not m:
+        raise SystemExit(f'no id in ab post output:\n{out}')
+    return m.group(0)
+
+
+def write_fields(path, conclusion):
+    with open(path, 'w', encoding='utf-8') as fh:
+        json.dump({'conclusion': conclusion, 'explain': 'ab_bench round', 'basis': [
+            {'fact': 'none (a benchmark round)', 'from': 'none'}], 'knowledge': 'none'}, fh, ensure_ascii=False)
+    return path
+
+
+def one_round(r, n, scratch):
+    a = posted_id(r.ab('post', '--to', r.family, '--title', f'ab_bench round {n} A', '--body', 'bench',
+                       '--touches', '-'))
+    r.ab('claim', a)
+    r.ab('show', a)
+    r.ab('list')
+    b = posted_id(r.ab('post', '--to', r.family, '--title', f'ab_bench round {n} B', '--body', 'bench',
+                       '--touches', '-', timed=False))
+    r.ab('claim', b, timed=False)
+    r.ab('wait', b, '--on', f'child:{a}', '--fields-file',
+         write_fields(os.path.join(scratch, f'wait-{n}.json'), 'waits on A'))
+    r.ab('done', a, '--no-autocommit', '--fields-file', write_fields(os.path.join(scratch, f'done-{n}.json'), 'done'))
+
+
+def machine():
+    return {'host': platform.node(), 'os': platform.platform(), 'cpu': platform.processor(),
+            'cpus': os.cpu_count(), 'python': platform.python_version()}
+
+
+def summary(times, supported):
+    out = {}
+    for c in COMMANDS:
+        xs = times.get(c) or []
+        out[c] = ({'n': len(xs), 'median_ms': round(median(xs)), 'p90_ms': round(percentile(xs, 90))} if xs
+                  else {'n': 0, 'note': 'unsupported' if c not in supported else 'not run'})
+    return out
+
+
+def run(source, reps, via='local', remote_file=None, keep_dir=None, family='brickyard', warmup=1):
+    base = keep_dir or tempfile.mkdtemp(prefix='ab_bench_')
+    family_dir = os.path.join(base, family)
+    bdir = os.path.join(family_dir, '_board')
+    if not os.path.exists(os.path.join(bdir, 'board.jsonl')):
+        copy_board(source, family_dir)
+    scratch = os.path.join(base, '_scratch')
+    os.makedirs(scratch, exist_ok=True)
+    size = board_size(bdir)
+    supported = COMMANDS if via == 'local' else REMOTE_COMMANDS
+    env = child_env(family_dir, f'ab-bench-{os.getpid()}', remote_file if via == 'service' else None)
+    r = Runner(bdir, family, env, supported)
+    try:
+        for n in range(warmup if reps else 0):      # OS file cache, .pyc writes: not a worker's typical call
+            one_round(r, f'w{n}', scratch)
+        r.times = {c: [] for c in COMMANDS}
+        for n in range(reps):
+            one_round(r, n, scratch)
+    finally:
+        if not keep_dir:
+            shutil.rmtree(base, ignore_errors=True)
+    return {'via': via, 'reps': reps, 'when': time.strftime('%Y-%m-%d %H:%M'), 'machine': machine(),
+            'board': size, 'source': source, 'commands': summary(r.times, supported)}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('--source', default=DEFAULT_SOURCE, help='the board folder to copy (read only)')
+    p.add_argument('--reps', type=int, default=15)
+    p.add_argument('--warmup', type=int, default=1)
+    p.add_argument('--via', choices=('local', 'service'), default='local')
+    p.add_argument('--remote-file', help='with --via service: the AB_REMOTE settings file')
+    p.add_argument('--keep-dir', help='make / reuse the board copy here (default: a temp dir, removed after)')
+    p.add_argument('--family', default='brickyard')
+    p.add_argument('--json', dest='json_out', help='also write the result here')
+    a = p.parse_args(argv)
+    if a.via == 'service' and not a.remote_file:
+        p.error('--via service needs --remote-file')
+    res = run(a.source, a.reps, a.via, a.remote_file, a.keep_dir, a.family, a.warmup)
+    print(f"via={res['via']} reps={res['reps']} board={res['board']}\nmachine={res['machine']}")
+    for c, s in res['commands'].items():
+        print(f"  {c:6} " + (f"median {s['median_ms']:>5} ms  p90 {s['p90_ms']:>5} ms  (n={s['n']})" if s['n']
+                             else s['note']))
+    if a.json_out:
+        with open(a.json_out, 'w', encoding='utf-8') as fh:
+            json.dump(res, fh, ensure_ascii=False, indent=1)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
