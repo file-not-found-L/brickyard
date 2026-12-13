@@ -448,10 +448,9 @@ def _server_base():
     return ServerBase
 
 
-class ExecutorEndToEndTest(_server_base()):
-    """R14555 acceptance: an instance started by the executor against a test host (the console's real
-    /api/member/* routes over HTTP) runs `ab wait / note / read / cause` there, and its modify guard refuses a
-    write for a card the user did not authorize."""
+class EndToEndBase(_server_base()):
+    """A test host (the console's real /api/member/* routes over HTTP, member `alice`) and a member executor on its
+    own family folder; start() posts and assigns a card and ticks once, ab() runs `ab` with an instance's env."""
     runtime = False
 
     def setUp(self):
@@ -492,6 +491,11 @@ class ExecutorEndToEndTest(_server_base()):
             rc = cli.main(['--as', 'scripts', *argv])
         return rc, out.getvalue(), err.getvalue()
 
+
+class ExecutorEndToEndTest(EndToEndBase):
+    """R14555 acceptance: an instance started by the executor against a test host runs `ab wait / note / read /
+    cause` there, and its modify guard refuses a write for a card the user did not authorize."""
+
     def test_ab_commands_of_an_executor_instance_reach_the_host(self):
         import json
         cid, env = self.start()
@@ -527,6 +531,166 @@ class ExecutorEndToEndTest(_server_base()):
         out = hook_entry.dispatch(data, env={}, guard=hook_entry.guard_from_env(env))
         self.assertEqual(out['hookSpecificOutput']['permissionDecision'], 'deny')
         self.assertIn(f'{cid} is not authorized', out['hookSpecificOutput']['permissionDecisionReason'])
+
+
+class MemberGapsAcceptanceTest(EndToEndBase):
+    """R14532 (R14507-5): R14443's member gaps, end to end on one test host (the console's real /api/member/* over
+    HTTP) and one member executor; the agent's `ab` runs with the env the executor gave it, its hooks with the guard
+    that env gives; the host's daemon settling waits is Board.settle. Gap 5 (context hand-off) and gap 7 (the member's
+    console shows their instances' live output) are not closed here: R14532's child cards. The switch of an old
+    runner.json machine by one restart: test_runner.RunnerShellTest."""
+
+    def starts(self):
+        return [c for c in self.mrt.calls if c['op'] == 'start']
+
+    def on_host(self, inst):
+        return f'm.alice.{wire(inst)}'
+
+    def reg(self):
+        return Registry(self.fam)
+
+    def fields(self):
+        import json
+        p = os.path.join(self.tmp.name, 'fields.json')
+        with open(p, 'w', encoding='utf-8') as fh:
+            json.dump({'conclusion': 'asked the user', 'explain': 'waiting for the answer', 'knowledge': 'none',
+                       'basis': [{'fact': 'none (test)', 'from': 'none'}]}, fh)
+        return p
+
+    def ask(self, env, cid):
+        import re
+        rc, out, err = self.ab(env, 'post', '--to', 'user', '--kind', 'request', '--parent', cid,
+                               '--title', 'which way, A or B?', '--body', 'context')
+        self.assertEqual(rc, 0, err)
+        qid = re.search(r'R\d+', out).group(0)
+        self.assertEqual(self.items()[qid]['to'], 'user')
+        return qid
+
+    def edit(self, env, path):
+        """The instance's PreToolUse hook on an Edit of `path` -> (decision, reason)."""
+        sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'adapters', 'claude_code'))
+        import hook_entry
+        from brickyard import remote
+        remote._CFG_MEMO.clear()
+        remote._GUARD_MEMO.clear()
+        data = {'hook_event_name': 'PreToolUse', 'tool_name': 'Edit', 'tool_input': {'file_path': path}}
+        out = hook_entry.dispatch(data, env={}, guard=hook_entry.guard_from_env(env)) or {}
+        h = out.get('hookSpecificOutput') or {}
+        return h.get('permissionDecision'), h.get('permissionDecisionReason') or ''
+
+    def test_gap1_a_question_answered_wakes_the_same_instance(self):
+        """The instance asks and ends its turn holding its card: it stays, idle; the answer wakes it."""
+        cid, env = self.start()
+        inst = env['AB_INSTANCE']
+        qid = self.ask(env, cid)
+        self.mrt.finish(inst)
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        self.assertEqual(self.reg().instances[inst]['state'], 'active')     # parked, not stopped
+        self.board.done(qid, 'user', 'A', force=True)  # the user answers on the host
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        wakes = [c for c in self.mrt.calls if c['op'] == 'send']
+        self.assertEqual([c['instance'] for c in wakes], [inst])            # the same instance, woken
+        self.assertIn(qid, wakes[0]['text'])
+        self.assertEqual(len(self.starts()), 1)
+        it = self.items()[cid]
+        self.assertEqual((it['state'], it['instance']), ('claimed', self.on_host(inst)))
+        self.assertEqual(self.items()[qid]['delivered_to']['to'], 'instance:' + self.on_host(inst))
+
+    def test_gap1_ab_wait_on_the_question_resumes_the_card_with_the_answer(self):
+        """`ab wait --on after:<q> --resume` hands the card to the board (no instance has to stay alive); the host
+        settles it once answered and the card comes back to this member's executor with the answer."""
+        cid, env = self.start()
+        inst = env['AB_INSTANCE']
+        qid = self.ask(env, cid)
+        rc, out, err = self.ab(env, 'wait', cid, '--on', f'after:{qid}', '--resume', '--fields-file', self.fields())
+        self.assertEqual(rc, 0, err)
+        self.mrt.finish(inst)
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        self.assertEqual(self.reg().instances[inst]['state'], 'stopped')    # it holds nothing while the card waits
+        self.board.done(qid, 'user', 'A', force=True)
+        self.board.settle()
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        (later,) = self.starts()[1:]
+        it = self.items()[cid]
+        self.assertEqual((it['state'], it['instance']), ('claimed', self.on_host(later['instance'])))
+        self.assertEqual(self.items()[qid]['delivered_to']['to'], cid)      # the answer went with the card
+
+    def test_gap2_guards_refuse_an_unauthorized_card_and_a_card_without_a_cause(self):
+        repo = os.path.join(self.tmp.name, 'repo')
+        os.makedirs(repo)
+        git('init', '-q', '-b', 'master', cwd=repo)
+        git('commit', '-q', '--allow-empty', '-m', 'one', cwd=repo)
+        write_policy(self.fam, {'max_total': 3, 'usd_per_day': 10.0, 'max_concurrent_turns': 2,
+                                'worktrees': {'scripts': {'repo': repo.replace('\\', '/')}}})
+        path = os.path.join(repo, 'x.py')
+        cid, env = self.start(modify=False)
+        decision, why = self.edit(env, path)
+        self.assertEqual(decision, 'deny')
+        self.assertIn(f'{cid} is not authorized', why)
+        self.board.cancel(cid, 'user', 'next case')
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        cid, env = self.start(modify=True)
+        decision, why = self.edit(env, path)
+        self.assertEqual(decision, 'deny')
+        self.assertIn(f'{cid} has no cause on record', why)
+        self.assertEqual(self.ab(env, 'cause', cid, '--not-a-fix', 'a new feature')[0], 0)
+        self.assertIsNone(self.edit(env, path)[0])      # let through once the cause is on record
+
+    def test_gap3_a_card_cancelled_on_the_host_stops_its_instance(self):
+        cid, env = self.start()
+        inst = env['AB_INSTANCE']
+        self.board.cancel(cid, 'user', 'not needed')
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        rec = self.reg().instances[inst]
+        self.assertEqual(rec['state'], 'stopped')
+        self.assertIn('cancelled', rec['stop_reason'])
+        self.assertIn({'op': 'stop', 'instance': inst}, self.mrt.calls)  # its turn in flight was stopped
+        self.assertFalse(os.path.exists(env['AB_REMOTE']))
+
+    def test_gap4_a_plan_limit_holds_the_executor_instead_of_claiming_again(self):
+        from brickyard import memberwork
+        first, env = self.start()
+        inst = env['AB_INSTANCE']
+        self.mrt.turns[inst]['running'] = False         # the turn refused: the account hit its plan limit
+        self.mrt.turns[inst]['tele'] = {'ended': True, 'ok': False, 'error': "You've hit your limit",
+                                        'session': 's', 'plan_usage_pct': 100.0,
+                                        'plan_usage_resets_t': _now() + 3600}
+        ids = []
+        for t in ('second', 'third'):
+            ids.append(self.board.post('request', 'scripts', 'user', t)['id'])
+            memberwork.assign(self.fdir, ids[-1], 'alice')
+        for _ in range(3):
+            tick(self.fam, self.mrt, port=self.port, executor=True)
+        items = self.items()
+        self.assertEqual([items[i]['state'] for i in ids], ['open', 'open'])
+        self.assertEqual((items[first]['state'], items[first]['instance']), ('claimed', self.on_host(inst)))
+        self.assertIn('plan usage limit', self.reg().data['not_started']['scripts'])
+        self.assertEqual(len(self.starts()), 1)
+
+    def test_gap6_a_process_the_instance_registered_is_met_after_it_ends(self):
+        """R14532: the instance's AB_BOARD is <family>/_board, so `ab proc` registers where kept_procs reads (it
+        was the family folder: the registration went one folder up and the process was reported unregistered)."""
+        import subprocess
+        from brickyard import procs
+        cid, env = self.start()
+        inst = env['AB_INSTANCE']
+        self.assertEqual(os.path.normcase(env['AB_BOARD']), os.path.normcase(os.path.join(self.fam, '_board')))
+        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
+        self.addCleanup(lambda: p.poll() is None and p.kill())
+        rc, out, err = self.ab(env, 'proc', 'add', '--pid', str(p.pid), '--label', 'a long job', '--keep')
+        self.assertEqual(rc, 0, err)
+        self.assertEqual([e['pid'] for e in procs.read_procs(self.fam, 'scripts', inst)], [p.pid])
+        self.assertEqual(self.items()[cid]['waiting']['on'], [f'proc:{p.pid}'])
+        self.mrt.finish(inst)
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        self.assertTrue(self.items()[cid].get('waiting'))     # still running: the card keeps waiting
+        p.kill()
+        p.wait()
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        it = self.items()[cid]
+        self.assertFalse(it.get('waiting'))
+        self.assertTrue(any('a long job' in n['text'] for n in it['notes']), it['notes'])
+        self.assertEqual(procs.read_procs(self.fam, 'scripts', inst), [])
 
 
 def _now():

@@ -65,7 +65,9 @@ class RemoteBoard:
         self.clock = clock
         self._call = call
         self.local_ids = local_ids or (lambda: ())
-        self.root = os.path.abspath(self.cfg.get('root') or '.')   # briefs name it; nothing is read there
+        # the board path the briefs and the instances' AB_BOARD name (nothing is read there): the executor's tick
+        # sets it to its family's <family>/_board (core.Tick)
+        self.root = os.path.abspath(self.cfg.get('root') or '.')
         self.seq = 0
         self.code_head = None   # R14600: the commit this executor process started on (cmd_executor), None: unknown
         self._events = []

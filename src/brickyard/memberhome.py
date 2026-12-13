@@ -499,7 +499,7 @@ class Home:
     def settings(self):
         """-> the RemoteBoard settings (boardport.remote_config's keys)."""
         return {'url': self.cfg['url'].rstrip('/'), 'family': self.cfg['family'], 'token': self.cfg['token'],
-                'member': self.member, 'root': self.fdir}
+                'member': self.member, 'root': os.path.join(self.fdir, '_board')}
 
     # ---- what the member sees
     def say(self, key, msg):

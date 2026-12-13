@@ -60,7 +60,7 @@ class HomeTest(unittest.TestCase):
             self.assertIn('refs/heads/ab/*', fh.read())
         with open(settings, encoding='utf-8') as fh:
             s = json.load(fh)
-        self.assertEqual((s['member'], s['family'], s['token'], s['root']), ('alice', 'fam', 'abm_x', fdir))
+        self.assertEqual((s['member'], s['family'], s['token'], s['root']), ('alice', 'fam', 'abm_x', os.path.join(fdir, '_board')))
         self.assertEqual((over['max_concurrent_turns'], over['usd_per_day']), (2, 5))   # this machine's budget
         self.assertEqual(over['worktrees']['*']['repo'], os.path.join(self.home, 'repo'))   # R14569's card trees
         self.assertEqual(self.calls, ['/api/member/cards'])

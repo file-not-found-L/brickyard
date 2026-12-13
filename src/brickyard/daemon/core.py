@@ -97,6 +97,11 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         # R14519: the board port: the owner's _board folder (LocalBoard), or a member executor's host API
         # (boardport.RemoteBoard, given with executor=True); `assignee` = whose cards this daemon starts
         self.board = port if port is not None else LocalBoard(self.p['board'], clock=lambda: self.now)
+        if port is not None:
+            # R14532: the instances' AB_BOARD (env_for) and the briefs' `--board` name this family's board path, as
+            # on the owner's machine: `ab proc` registers in its parent folder, where kept_procs reads (a root of the
+            # family folder itself put a member's registrations one folder up, never seen)
+            port.root = self.p['board']
         self.executor = bool(executor)
         self.assignee = getattr(self.board, 'member', None)
         self.actions = []
