@@ -21,6 +21,12 @@ opens a family's `_board` to read it.
 
   Conn.watch(since, hold_s) -> the board's change stamp (R14997, /api/member/watch, held while unchanged): the
       console's change subscription (ui/push.py).
+  Conn.peek() -> {stamp, last_used} (R15248): the unheld watch, what the family picker stamps and sorts with.
+
+R15248 (R14993-C) closed the rest: the family list is control.common.is_family (one stat), Rename's open-task count
+is /api/member/list, the daily mark sweep's alive/ half is the owner call retire_alive, the git service's cards come
+from the mirror, /api/state's cache is keyed by the service's state ETag. Only ui/demo.py makes a Board (it builds a
+new demo board, as `ab init` does).
 
 The shared board a member's console joined: HostConn(fdir), the same watch() / view() sent to the host's address
 with the member token (R14997: the subscription and the shared summary; R15247: every read of the shared board,
@@ -155,12 +161,19 @@ class Conn:
     def watch(self, since=None, hold_s=0):
         """R14997 (R14510-3): /api/member/watch -> the board's change stamp; held up to hold_s while it is still
         `since` (ui/push.py's subscription). Raises ConnError when the service is not there."""
-        body = {'since': since, 'hold_s': hold_s} if hold_s else {}
+        return self._watch({'since': since, 'hold_s': hold_s} if hold_s else {}).get('stamp')
+
+    def peek(self):
+        """R15248 (R14993-C): the unheld /api/member/watch reply, {stamp, last_used}: has the board moved, and when
+        was it last used (Families: the picker's order and its counts' signature). Raises ConnError as watch()."""
+        return self._watch({})
+
+    def _watch(self, body):
         if boardclient.inproc():
             from ..boardsvc import answer
             return _wire(answer('/api/member/watch', self.fdir, members.OWNER,
-                                _wire(dict(body, api=memberwork.API_VERSION)), self.lock)).get('stamp')
-        return self._post('/api/member/watch', body)[1].get('stamp')
+                                _wire(dict(body, api=memberwork.API_VERSION)), self.lock))
+        return self._post('/api/member/watch', body)[1]
 
     def owner_call(self, method, *args):
         return self.call('/api/member/call', {'method': method, 'args': list(args), 'kwargs': {}}).get('value')

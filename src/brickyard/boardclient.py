@@ -28,7 +28,8 @@ Still opening the board files themselves, and why:
                                                 the one that serves them; a card's result reaching its
                                                 origin family's board (Board._deliver_result -> peer_board) is
                                                 written there directly when this process is that family's service
-  the console (ui/*)                            R14510
+  the console's demo builder (ui/demo.py)       makes a new demo board (R15248: the rest of ui/ goes through
+                                                the service, ui/boardconn)
 
 R14985 (R14509's first child): the daemon's tick, its head thread, loaded, selfrestart, cli notices and the
 watchdog go through the service too (daemon/boardport.owner_port, the owner token).

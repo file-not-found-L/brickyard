@@ -148,8 +148,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from .. import boardclient, boardsvc, boardview, gitserve, identity, members, memberhome, memberwork, wakeup
-from ..board import ITEM_ID_RE, Board, BoardError, reader_of, split_family_id
-from ..control.common import paths
+from ..board import ITEM_ID_RE, BoardError, reader_of, split_family_id
+from ..control.common import is_family, paths
 from ..daemon.registry import runtime_dir
 from ..control.status import mark_keepers, retire_marks
 from . import actions, famadmin, memberview, router, sharedproxy, views
@@ -165,6 +165,7 @@ STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.
 # If-None-Match always rebuilds. R14211: no rebuild floor for a busy board any more: the page reads only when
 # told (ui/push.py) that the files changed, and a floor would hand it the state from before that change.
 STATE_MAX_AGE = 5.0
+PEEK_WORKERS = 3   # R15248: Families.peeks' calls to the board service side by side (its listen queue holds 5)
 LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
 # R8369: a tunnel (Tailscale Funnel/serve, cloudflared) or reverse proxy adds one of these; any of them = remote
 PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'X-Real-IP', 'Tailscale-Funnel-Request',
@@ -260,26 +261,30 @@ class App:
         return self._conn
 
     def state_sig(self):
-        """R1220: a cheap signature of the files a state is built from (boardview.state_sig). R14993-C replaces
-        its look at the board folder with the service's ETag (push.py uses it too)."""
-        return boardview.state_sig(self.fdir)
+        """R1220: what a state is built from, unchanged = a cached state may answer. R15248 (R14993-C): this
+        machine's files (boardview.local_sig: the family dir, _runtime, _status) and, for the board, the ETag of the
+        service's state view (a conditional view call: a 304 while the board is unchanged); no look at _board.
+        ui/push.py takes only the local part: it hears of the board from the service's /api/member/watch."""
+        return boardview.local_sig(self.fdir), self.fetch_board_state()[0]
 
     def retire_marks(self, snap):
         """R402: once a day per family (and on the first request after a console start), move the alive/ and
         _status/ marks of long-silent instances to _old/, as the daemon's tick does (R333). The console's
         home family may have no daemon running (skills-setup was switched off, so its ~2300 marks were never
         retired and the first /api/state after each of the ~15 daily console restarts took ~20 s). Runs in a
-        background thread so this request is not slowed; never fails the request."""
+        background thread so this request is not slowed; never fails the request.
+        R15248 (R14993-C): the alive/ half is the board service's (owner call retire_alive, the one R14985 gave the
+        daemon's tick through boardport.owner_port); the _status/ half is this machine's files and stays here."""
         day = time.strftime('%Y-%m-%d', time.localtime(snap.now))
         if self.marks_day == day or (self.now is not None and not self.marks_sync):   # pinned clock = a test
             return
         self.marks_day = day
-        keep = mark_keepers(snap.reg.active(), snap.items)
-        fdir, now = self.fdir, snap.now
+        keep = sorted(k for k in mark_keepers(snap.reg.active(), snap.items) if k)   # a list: it goes over JSON
+        fdir, now, board = self.fdir, snap.now, self.conn().board()
 
         def run():
             try:
-                retire_marks(fdir, Board(paths(fdir)['board']), now, keep)
+                retire_marks(fdir, board, now, keep)
             except Exception as e:
                 print(f'ui: retire marks for {fdir}: {e!r}', file=sys.stderr)
         if self.marks_sync:
@@ -297,13 +302,14 @@ class App:
         return self.conn().view(what, token=token if member else None, remote=bool(member), **args)[1]
 
     def fetch_board_state(self):
-        """R14993: the service's state view (Tasks, Alerts, workloads, power), conditional on the last one."""
+        """R14993: the service's state view (Tasks, Alerts, workloads, power), conditional on the last one.
+        -> (its etag, value)."""
         have = self.board_state
         tag, value, _ = self.conn().view('state', etag=have[0] if have else None)
         if value is None and have:
-            return have[1]
+            return have
         self.board_state = (tag, value)
-        return value
+        return tag, value
 
     def attach_status(self):
         if self.runtime is not None:
@@ -312,14 +318,17 @@ class App:
                                      '(or set runtime.adapter in policy.json) to talk to instances')
         return {'enabled': False, 'reason': why}
 
-    def state(self):
+    def state(self, used=None):
         """R14993: the board part (family, tasks, waiting, workloads, power) is the board service's state view,
-        fetched while this console builds what only this machine knows from its mirror of the cards."""
+        fetched while this console builds what only this machine knows from its mirror of the cards. R15248:
+        `used` (a dict) gets 'board_tag', the ETag of the board part this state holds (state_core's cache key)."""
         box = {}
 
         def fetch():
             try:
-                box['board'] = self.fetch_board_state()
+                tag, box['board'] = self.fetch_board_state()
+                if used is not None:
+                    used['board_tag'] = tag
             except Exception as e:
                 box['error'] = e
         th = threading.Thread(target=fetch, daemon=True)
@@ -371,7 +380,8 @@ def board_families(home, cfg=None):
     folder), then every family reachable from a root registered in config.toml (a registered
     path that is itself a family is added directly; otherwise its children are scanned). The
     rest are deduped by path and name and sorted by name. `<family>--<workload>` plan dirs are
-    not families. -> [(name, abs dir)]"""
+    not families. A family is control.common.is_family (R15248: one stat, no Board; the board service's
+    family_dir answers from this listing too). -> [(name, abs dir)]"""
     home = os.path.abspath(home)
     homename = paths(home)['name']
     seen = {os.path.normcase(home)}
@@ -397,12 +407,12 @@ def board_families(home, cfg=None):
             d = os.path.join(parent, n)
             if '--' in n or not os.path.isdir(d):
                 continue
-            if Board(paths(d)['board']).exists():
+            if is_family(d):
                 add(d)
 
     scan(os.path.dirname(home.rstrip('\\/')))
     for r in registered_roots(cfg):
-        if os.path.isdir(r) and Board(paths(r)['board']).exists():
+        if os.path.isdir(r) and is_family(r):
             add(r)
         else:
             scan(r)
@@ -433,15 +443,32 @@ class Families:
         self.counted = 0          # R14211: background counts finished so far (in picker_sig)
         self.on_counted = None    # R14211: called when one finished (ui/push.py: the open pages read again)
 
-    @staticmethod
-    def _sig(d):
-        """What a cached count/power state depends on: the board files, plus (R3277) the plan (Pause edits
-        its Desired) and the _runtime shutdown marker / daemon record (Terminate / Start)."""
+    def peek(self, d):
+        """R15248 (R14993-C): family `d`'s board as the service last saw it, {stamp, last_used} (boardconn.Conn.peek,
+        the unheld /api/member/watch); {} when its service does not answer (the picker then shows what it had)."""
+        try:
+            return self.app_of(d).conn().peek() or {}
+        except Exception:
+            return {}
+
+    def peeks(self, dirs):
+        """Families.peek of each of `dirs` at once (one loopback call each, run side by side: one after another
+        they cost the picker several ms each). At most PEEK_WORKERS at a time: the service's listen queue is
+        socketserver's default 5, and a connect it drops is retried by Windows only after about half a second."""
+        dirs = list(dirs)
+        if len(dirs) < 2:
+            return {d: self.peek(d) for d in dirs}
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(PEEK_WORKERS, len(dirs)), thread_name_prefix='console-peek') as ex:
+            return dict(zip(dirs, ex.map(self.peek, dirs)))
+
+    def _sig(self, d, peek=None):
+        """What a cached count/power state depends on: the board (R15248: the service's change stamp, `peek` or
+        asked now), plus (R3277) the plan (Pause edits its Desired) and the _runtime shutdown marker / daemon record
+        (Terminate / Start)."""
         from ..daemon import power, selfrestart
-        p = paths(d)
-        out = []
-        for f in (os.path.join(p['board'], 'board.jsonl'), os.path.join(p['board'], 'snapshot.json'), p['plan'],
-                  power.marker_path(d), selfrestart.record_path(d)):
+        out = [(self.peek(d) if peek is None else peek).get('stamp')]
+        for f in (paths(d)['plan'], power.marker_path(d), selfrestart.record_path(d)):
             try:
                 s = os.stat(f)
                 out.append((s.st_mtime_ns, s.st_size))
@@ -465,7 +492,9 @@ class Families:
 
     def picker_sig(self):
         """R14211: what the picker shows of every family may have changed: each one's _sig and the counts done."""
-        return tuple(self._sig(d) for _, d in self.listing()) + (self.counted,)
+        dirs = [d for _, d in self.listing()]
+        pk = self.peeks(dirs)
+        return tuple(self._sig(d, pk[d]) for d in dirs) + (self.counted,)
 
     @staticmethod
     def picker_count(tasks, waiting):
@@ -476,12 +505,12 @@ class Families:
         al = (waiting or {}).get('count', 0) or 0
         return ny + al, al
 
-    def summary(self, d, known=None):
+    def summary(self, d, known=None, peek=None):
         """R179/R3277: (picker count, power state, alerts part) of family `d`, each None while not counted yet.
         The count is picker_count (R13527: Needs you + Alerts). `known` = that triple the caller has just
         computed for that family (the current one's /api/state), stored without recounting. Counting is in a
-        background thread (sync: in this one)."""
-        key, sig = os.path.normcase(d), self._sig(d)
+        background thread (sync: in this one). `peek`: the family's Families.peek, when the caller has it."""
+        key, sig = os.path.normcase(d), self._sig(d, peek)
         with self.lock:
             if known is not None:
                 self.counts[key] = (sig,) + tuple(known)
@@ -605,72 +634,30 @@ class Families:
                 self.apps[key] = a
             return self.apps[key]
 
-    _LAST_USED = {}   # board.jsonl path -> ((mtime_ns, size), t), see last_used
-
-    @staticmethod
-    def real_use(ev):
-        """R4942: an event that counts as using the family: anything but a notice the daemon posts by itself
-        (its "auto-restarted the daemon" notice lands on every family's board after each restart)."""
-        return not (ev.get('op') == 'post' and ev.get('kind') == 'notice' and ev.get('from') == 'daemon')
-
-    @classmethod
-    def last_used(cls, d):
-        """R4731/R4942: when family `d` was last used = the time `t` of the newest real_use event in its
-        board.jsonl, read backwards from the end and cached by (mtime, size); 0 when it has none. Not the
-        file's mtime: daemon notices and compact() rewrites move that on families nobody touched."""
-        f = os.path.join(paths(d)['board'], 'board.jsonl')
-        try:
-            stt = os.stat(f)
-        except OSError:
-            return 0
-        sig = (stt.st_mtime_ns, stt.st_size)
-        hit = cls._LAST_USED.get(f)
-        if hit and hit[0] == sig:
-            return hit[1]
-        t = 0
-        try:
-            with open(f, 'rb') as fh:
-                end, rest = stt.st_size, b''
-                while end > 0 and not t:
-                    start = max(0, end - 65536)
-                    fh.seek(start)
-                    buf = fh.read(end - start) + rest
-                    lines = buf.split(b'\n')
-                    rest = lines.pop(0) if start > 0 else b''   # maybe a partial line: finish it next chunk
-                    for ln in reversed(lines):
-                        try:
-                            ev = json.loads(ln)
-                        except ValueError:
-                            continue
-                        if isinstance(ev, dict) and cls.real_use(ev):
-                            t = float(ev.get('t') or 0)
-                            if t:
-                                break
-                    end = start
-        except OSError:
-            return 0
-        cls._LAST_USED[f] = (sig, t)
-        return t
-
     def info(self, current, current_known=None, shared=None):
         """Each family for the picker: name, dir, home, current, needs_you and (R3277) power =
         running / paused / terminated / never_ticked (views.power_state; None while not counted yet).
         `current_known` = (needs_you, power, alerts) of the current family, from its own fresh state.
         R13527: needs_you = Tasks' Needs you + Alerts count (picker_count); alerts = the Alerts part of it.
-        R4731: most recently used first (last_used); ties keep the listing order (home, then by name).
+        R4731: most recently used first (boardview.last_used, R15248: the service's, in Families.peek); ties keep
+        the listing order (home, then by name).
         R10564-1: a family that has joined a shared board is followed by that board's item: name =
         members.shared_key(<local family>), label = '<host family> · shared', shared = {family, url, name},
         no dir; it is gone once the family leaves (members.shared_board is None).
         R10564-3: its needs_you / power = shared_summary (from the host, cached). `shared` = (key, known pair)
         when the page shows that shared board (current None then): that item is the current one."""
-        out = []
+        out, used = [], {}
         skey, sknown = shared or (None, None)
-        for i, (n, d) in enumerate(self.listing()):
+        listing = self.listing()
+        peeks = self.peeks(d for _, d in listing)
+        for i, (n, d) in enumerate(listing):
             cur = current is not None and os.path.normcase(d) == os.path.normcase(current.fdir)
-            ny, pw, al = self.summary(d, current_known if cur else None)
+            pk = peeks[d]
+            ny, pw, al = self.summary(d, current_known if cur else None, pk)
+            used[d] = pk.get('last_used') or 0
             out.append({'name': n, 'dir': d, 'home': i == 0, 'current': cur, 'needs_you': ny, 'power': pw,
                         'alerts': al})
-        out.sort(key=lambda f: -self.last_used(f['dir']))   # stable: ties keep the listing order
+        out.sort(key=lambda f: -used[f['dir']])   # stable: ties keep the listing order
         res = []
         for f in out:
             res.append(f)
@@ -683,8 +670,8 @@ class Families:
                             'needs_you': ny, 'power': pw})
         return res
 
-    def state(self, app):
-        st = app.state()
+    def state(self, app, used=None):
+        st = app.state(used)
         n, al = self.picker_count(st.get('tasks'), st.get('waiting'))
         known = (n, (st.get('power') or {}).get('state'), al)
         fams = self.info(app, known)
@@ -732,24 +719,29 @@ class Families:
         and "x left" itself), so a rebuild of an unchanged board has the same ETag and is a 304 too. Only a
         conditional request (any etag) may be served from the cache (rules at STATE_MAX_AGE); one without an
         etag (the page after the user's own action, curl, tests) always rebuilds. `now` is the time of the
-        reply, also when the rest comes from the cache."""
-        def build(sig):
+        reply, also when the rest comes from the cache.
+        R15248 (R14993-C): the cache key is App.state_sig's pair, this machine's files and the ETag of the board
+        part the state holds; a build takes the local part before it and the board's from what it fetched (in
+        parallel with the local build, as before), so a build costs no extra service call."""
+        def build(lsig):
             t0 = time.monotonic()
-            st = self.state(app)
+            used = {}
+            st = self.state(app, used)
             now = st.pop('now')
             core = json.dumps(st, ensure_ascii=False).encode('utf-8')
             tag = '"' + hashlib.sha1(core).hexdigest() + '"'
             end = time.monotonic()
-            app.state_cache = (sig, end, end - t0, tag, core, now, t0)
+            app.state_cache = ((lsig, used.get('board_tag')), end, end - t0, tag, core, now, t0)
             return tag, core, now
 
         if not etag:
-            return build(app.state_sig())
+            return build(boardview.local_sig(app.fdir))
         with app.state_lock:
-            sig, c = app.state_sig(), app.state_cache
-            if c and sig == c[0] and time.monotonic() - c[1] < STATE_MAX_AGE:
+            lsig, c = boardview.local_sig(app.fdir), app.state_cache
+            if (c and lsig == c[0][0] and time.monotonic() - c[1] < STATE_MAX_AGE
+                    and app.fetch_board_state()[0] == c[0][1]):
                 return c[3], c[4], c[5] + (time.monotonic() - c[6])
-            return build(sig)
+            return build(lsig)
 
 
 def make_handler(fams):
@@ -848,9 +840,8 @@ def make_handler(fams):
             try:
                 app = fams.get(family)
 
-                def items():
-                    with app.lock:
-                        return Board(paths(app.fdir)['board']).fold()
+                def items():   # R15248: the cards from the board service (the connection's mirror)
+                    return app.conn().mirror().load()[1]
                 gitserve.serve(self, app.fdir, family, which, tail, u.query, member, items,
                                bool(members.cooperate_brief(app.fdir).get('enabled')), self.server.git_slots)
             except gitserve.GitServeError as e:

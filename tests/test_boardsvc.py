@@ -766,9 +766,11 @@ class GlobalModulesTest(unittest.TestCase):
         self.assertEqual([r for r in self.made if r.startswith(self.bdir)], [])
 
     def test_only_the_listed_modules_make_a_board(self):
-        """The source: `Board(` only where boardclient's module doc says why (ui/* is R14510's)."""
+        """The source: `Board(` only where boardclient's module doc says why. R15248 (R14993-C): ui/ too, where
+        only the demo builder makes one (a new board, as `ab init`)."""
         import re
         allowed = {
+            'ui/demo.py': 'R15248: builds a new demo board before any service serves it',
             'boardclient.py': 'the in-process transport and peer_board in the service process',
             'memberwork.py': 'the board service\'s own Board',
             'boardview.py': 'R14993: the board service\'s views, built in its process',
@@ -783,7 +785,7 @@ class GlobalModulesTest(unittest.TestCase):
         for dp, _dn, fns in os.walk(pkg):
             for fn in fns:
                 rel = os.path.relpath(os.path.join(dp, fn), pkg).replace(os.sep, '/')
-                if not fn.endswith('.py') or rel.startswith('ui/'):
+                if not fn.endswith('.py'):
                     continue
                 with open(os.path.join(dp, fn), encoding='utf-8') as fh:
                     if re.search(r'(?<![\w.])Board\(', fh.read()):

@@ -671,8 +671,14 @@ def watch_stamp(fdir):
 def watch_view(fdir, member, body):
     """R14997: /api/member/watch {since?, hold_s?} -> {stamp}: the console's change subscription (ui/push.py). No
     card is in the reply, so a member's watch tells them only that the board moved; they read what they may see with
-    /api/member/view. Unheld (no hold_s) it answers at once: the console's first call proves the service is there."""
-    return {'stamp': watch_stamp(fdir)}
+    /api/member/view. Unheld (no hold_s) it answers at once: the console's first call proves the service is there.
+    R15248 (R14993-C): an unheld call of the owner also carries `last_used` (boardview.last_used: the newest real
+    use of the board), what the console's family picker sorts by and stamps each family's counts with."""
+    out = {'stamp': watch_stamp(fdir)}
+    if is_owner(member):
+        from .boardview import last_used
+        out['last_used'] = last_used(os.path.join(fdir, '_board'))
+    return out
 
 
 def held_watch(fdir, member, body, clock=None, nap=None):
@@ -682,11 +688,13 @@ def held_watch(fdir, member, body, clock=None, nap=None):
     clock, nap = clock or time.monotonic, nap or time.sleep
     wait = hold_s(body)
     since = body.get('since')
+    if not wait:
+        return watch_view(fdir, member, body)
     end = clock() + wait
     while True:
         stamp = watch_stamp(fdir)
-        if not wait or stamp != since or clock() >= end:
-            return dict(stamp=stamp, hold_s=wait) if wait else {'stamp': stamp}
+        if stamp != since or clock() >= end:
+            return {'stamp': stamp, 'hold_s': wait}
         nap(HOLD_POLL_S)
 
 

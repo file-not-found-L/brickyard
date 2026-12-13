@@ -845,7 +845,7 @@ class ServerTest(ServerBase):
         self.assertEqual(next(iter(st)), 'now')
         builds = []
         real = self.srv.families.state
-        self.srv.families.state = lambda app: (builds.append(1), real(app))[1]
+        self.srv.families.state = lambda app, used=None: (builds.append(1), real(app, used))[1]
         self.assertEqual(self._state(tag)[:2], (304, tag))            # same state: no body
         self.assertEqual(self._state(tag)[:2], (304, tag))
         self.assertEqual(builds, [])                                   # ... and no rebuild (files unchanged)

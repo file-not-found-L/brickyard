@@ -26,8 +26,9 @@ writes into every family's runtime dir, the member runner's home and the executo
 (resident.py), a console action (server.py), the daemon going idle after a tick, the runner rewriting status.json,
 a join decision stored (members), a running turn's output growing (daemon/outwatch.py), the picker's background
 count finishing. On a ring it runs the hooks (a restart request, the module list in console.json) and compares,
-for each family a page has open, the cheap file signature (App.state_sig + Families.picker_sig) with the one it
-last told; only pages whose family changed get a line. Board folders are no longer listened in.
+for each family a page has open, the cheap signature (boardview.local_sig: this machine's files of the family,
+R15248; + Families.picker_sig) with the one it last told; only pages whose family changed get a line. Board
+folders are no longer listened in nor looked at: the board's changes are the subscription's.
 """
 import json
 import os
@@ -131,9 +132,10 @@ class Push:
         board's: its subscription tells), the picker (every family's count and power) and the page files (R1816:
         a new version reloads it)."""
         from .server import ui_version
+        from ..boardview import local_sig
         own = None
-        if not sharedproxy.local_of(key):
-            own = self.fams.get(key).state_sig()
+        if not sharedproxy.local_of(key):   # R15248: this machine's files only; the board is the subscription's
+            own = local_sig(self.fams.get(key).fdir)
         return own, self.fams.picker_sig(), ui_version()
 
     def runner_status(self):

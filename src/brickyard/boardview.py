@@ -68,16 +68,34 @@ def etag_of(value):
 def state_sig(fdir):
     """R1220: a cheap signature of the files a state is built from: name, mtime and size of what sits directly in
     the family dir, _board/, _board/alive/, _runtime/, _status/ and each _status/<workload>/. Unchanged = a cached
-    state may answer (see STATE_MAX_AGE for what it cannot see)."""
+    state may answer (see STATE_MAX_AGE for what it cannot see). The service's (it may look at _board)."""
+    from .control.common import paths
+    board = paths(fdir)['board']
+    return _sig([(fdir, True), (board, True), (os.path.join(board, 'alive'), False)] + _local_dirs(fdir))
+
+
+def local_sig(fdir):
+    """R15248 (R14993-C): state_sig without the board folders -- what the console of this machine looks at itself
+    (ui.server.App.state_sig adds the service's state ETag for the board; ui/push.py hears of board changes from
+    the service's /api/member/watch)."""
+    return _sig([(fdir, True)] + _local_dirs(fdir))
+
+
+def _local_dirs(fdir):
     from .control.common import paths
     p = paths(fdir)
-    dirs = [fdir, p['board'], os.path.join(p['board'], 'alive'), os.path.join(fdir, '_runtime'), p['status']]
+    dirs = [(os.path.join(fdir, '_runtime'), True), (p['status'], False)]
     try:
-        dirs += sorted(e.path for e in os.scandir(p['status']) if e.is_dir() and e.name != '_old')
+        dirs += [(d, False) for d in sorted(e.path for e in os.scandir(p['status'])
+                                            if e.is_dir() and e.name != '_old')]
     except OSError:
         pass
+    return dirs
+
+
+def _sig(dirs):
     out = []
-    for i, d in enumerate(dirs):
+    for d, fresh in dirs:
         try:
             ents = sorted(os.scandir(d), key=lambda e: e.name)
         except OSError:
@@ -86,11 +104,60 @@ def state_sig(fdir):
         for e in ents:
             try:   # a fresh stat for the few top-level files (a Windows dir entry lags behind an open file); the
                 # per-instance mark dirs (hundreds of files) use the listing's own stat
-                s = os.stat(e.path) if i in (0, 1, 3) else e.stat()
+                s = os.stat(e.path) if fresh else e.stat()
             except OSError:
                 continue
             out.append((e.name, s.st_mtime_ns, s.st_size))
     return tuple(out)
+
+
+def last_used(board_dir):
+    """R4731/R4942 (R15248: moved here from ui.server.Families, the service answers it in /api/member/watch): when
+    the family was last used = the time `t` of the newest real_use event in board.jsonl, read backwards from the end
+    and cached by (mtime, size); 0 when it has none. Not the file's mtime: daemon notices and compact() rewrites
+    move that on families nobody touched."""
+    f = os.path.join(board_dir, 'board.jsonl')
+    try:
+        stt = os.stat(f)
+    except OSError:
+        return 0
+    sig = (stt.st_mtime_ns, stt.st_size)
+    hit = _LAST_USED.get(f)
+    if hit and hit[0] == sig:
+        return hit[1]
+    t = 0
+    try:
+        with open(f, 'rb') as fh:
+            end, rest = stt.st_size, b''
+            while end > 0 and not t:
+                start = max(0, end - 65536)
+                fh.seek(start)
+                buf = fh.read(end - start) + rest
+                lines = buf.split(b'\n')
+                rest = lines.pop(0) if start > 0 else b''   # maybe a partial line: finish it next chunk
+                for ln in reversed(lines):
+                    try:
+                        ev = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if isinstance(ev, dict) and real_use(ev):
+                        t = float(ev.get('t') or 0)
+                        if t:
+                            break
+                end = start
+    except OSError:
+        return 0
+    _LAST_USED[f] = (sig, t)
+    return t
+
+
+_LAST_USED = {}   # board.jsonl path -> ((mtime_ns, size), t)
+
+
+def real_use(ev):
+    """R4942: an event that counts as using the family: anything but a notice the daemon posts by itself (its
+    "auto-restarted the daemon" notice lands on every family's board after each restart)."""
+    return not (ev.get('op') == 'post' and ev.get('kind') == 'notice' and ev.get('from') == 'daemon')
 
 
 def picker_count(tasks, waiting):

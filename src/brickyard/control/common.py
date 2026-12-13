@@ -75,6 +75,14 @@ def paths(family_dir):
     }
 
 
+def is_family(d):
+    """R15248 (R14993-C): folder `d` carries a board family = it has `_board/board.jsonl` (what Board.exists looked
+    at), seen with one stat: no Board made, nothing of the board read. Not the board service's family list (the
+    service answers from this listing, ui.server.board_families) and not task_plan.md alone (a planning-with-files
+    folder without a board has one too)."""
+    return os.path.isfile(os.path.join(d, '_board', 'board.jsonl'))
+
+
 def family_from_plan(plan_dir):
     """<root>/.planning/<family>--<workload>/ -> (<root>/.planning/<family>, workload).
     The family's top plan <root>/.planning/<family>/ maps to itself, workload = family."""

@@ -129,6 +129,8 @@ def build_demo(root, family='demo'):
     os.environ['AB_GLOBAL_POLICY'] = demo_policy_path(fdir)
     with open(demo_policy_path(fdir), 'w', encoding='utf-8', newline='\n') as fh:
         json.dump(policy, fh, indent=2)
+    # R15248 (R14993-C): the one Board the console's package makes: this builds a new board before any board
+    # service serves it (as `ab init` / planinit do, boardclient's module doc), so it writes the files itself
     b = Board(os.path.join(fdir, '_board'))
     b.ensure()
     rt = EchoRuntime()

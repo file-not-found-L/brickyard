@@ -38,6 +38,19 @@ class MemberRunnerApiTest(ServerBase):
         code, res = self.c.post('/api/assign', {'id': cid, 'member': member})[:2]
         self.assertEqual(code, 200, res)
 
+    def test_unheld_watch_tells_the_owner_when_the_board_was_last_used(self):
+        """R15248 (R14993-C): the owner's unheld watch carries last_used (the console's picker sorts by it without
+        reading board.jsonl); a member's does not, and a held watch stays {stamp, hold_s}."""
+        self.board.post('request', 'scripts', 'user', 'used now')
+        t = self.board.fold()[max(self.board.fold(), key=lambda i: int(i[1:]))]['t']
+        got = memberwork.held_watch(self.fdir, members.OWNER, {'api': API})
+        self.assertEqual((got['last_used'], got['stamp']), (t, memberwork.watch_stamp(self.fdir)))
+        code, res = self.call('/api/member/watch')
+        self.assertEqual(code, 200, res)
+        self.assertNotIn('last_used', res)
+        held = memberwork.held_watch(self.fdir, members.OWNER, {'api': API, 'since': 'x', 'hold_s': 1})
+        self.assertEqual(sorted(held), ['hold_s', 'stamp'])
+
     def test_knowledge_delivery_conflict_goes_to_a_knowledge_card(self):
         """R12075: knowledge a member pushed that conflicts with the card/<id> the host already had: the card is
         handed in all the same, the merge undone, and one knowledge-only card names the member's branch."""

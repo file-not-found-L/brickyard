@@ -27,6 +27,13 @@ command stops the run (a fast refusal is no measurement). Only the first post an
               (Board.events + fold) against boardclient.SvcBoard.scan through a board service on the copy, cold
               (holding nothing) and warm (holding the events and snapshot: only new events and alive/ come over).
 
+--console     R15248 (R14993-C): the console's GET /api/state on a copy (board, task_plan.md, plus --siblings small
+              families beside it for the picker): a board service and a console (python -m brickyard.ui) started
+              from --src (default this repo's src; give an older checkout's src for the before run), then per
+              round one unconditional read (always rebuilt), one conditional read with the last ETag (the push
+              path: nothing moved, a 304) and GET /api/families. Measure before and after close together and
+              compare (knowledge ab-command-latency: the R14787 bar, median +100 ms or 1.5x).
+
 Tests never assert these times (knowledge: timing-tests-under-full-suite); tests/test_ab_bench.py only checks that
 a round runs.
 """
@@ -266,9 +273,95 @@ def scan_bench(source, reps, family='brickyard'):
                      for k, v in times.items()}}
 
 
+def _free_port():
+    import socket
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def _get(port, path, etag=None, timeout=120):
+    import http.client
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
+    try:
+        conn.request('GET', path, headers={'If-None-Match': etag} if etag else {})
+        r = conn.getresponse()
+        r.read()
+        return r.status, r.getheader('ETag')
+    finally:
+        conn.close()
+
+
+def console_bench(source, reps, src=None, siblings=8, family='brickyard', start_timeout_s=120):
+    """--console (R15248): the console's /api/state and /api/families on a copy, served by a board service and a
+    console from `src`. -> {name: {median_ms, p90_ms, n}}."""
+    src = os.path.abspath(src or os.path.join(REPO, 'src'))
+    base = tempfile.mkdtemp(prefix='ab_bench_')
+    family_dir = os.path.join(base, family)
+    bdir = copy_board(source, family_dir)
+    plan = os.path.join(os.path.dirname(os.path.abspath(source)), 'task_plan.md')
+    if os.path.isfile(plan):
+        shutil.copyfile(plan, os.path.join(family_dir, 'task_plan.md'))
+    for i in range(siblings):                       # the picker counts each one (background) and stamps it
+        d = os.path.join(base, f'sib{i}')
+        os.makedirs(os.path.join(d, '_board'))
+        open(os.path.join(d, '_board', 'board.jsonl'), 'w').close()
+        with open(os.path.join(d, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write(f'# sib{i}\n')
+    env = dict(child_env(family_dir, 'ab-bench-console'), PYTHONPATH=src, BRICKYARD_LAUNCHER='0')
+    procs = []
+    times = {'state_full': [], 'state_304': [], 'families': []}
+    try:
+        procs.append(subprocess.Popen([sys.executable, '-m', 'brickyard.boardsvc', '--family-dir', family_dir],
+                                      env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      stdin=subprocess.DEVNULL))
+        port = _free_port()
+        procs.append(subprocess.Popen([sys.executable, '-m', 'brickyard.ui', '--port', str(port), '--family-dir',
+                                       family_dir], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      stdin=subprocess.DEVNULL))
+        end = time.time() + start_timeout_s
+        while True:                                  # the console up and its board service answering
+            try:
+                if _get(port, '/api/state', timeout=30)[0] == 200:
+                    break
+            except OSError:
+                pass
+            if time.time() > end or any(p.poll() is not None for p in procs):
+                raise SystemExit('the console or board service on the copy did not start')
+            time.sleep(0.5)
+        for n in range(reps + 1):                    # the first round warms caches: not timed
+            t = time.perf_counter()
+            code, tag = _get(port, '/api/state')
+            full = time.perf_counter() - t
+            t = time.perf_counter()
+            _get(port, '/api/state', etag=tag)
+            cond = time.perf_counter() - t
+            t = time.perf_counter()
+            _get(port, '/api/families')
+            fams = time.perf_counter() - t
+            if code != 200:
+                raise SystemExit(f'/api/state answered {code}')
+            if n:
+                for k, v in (('state_full', full), ('state_304', cond), ('families', fams)):
+                    times[k].append(v * 1000)
+    finally:
+        for p in procs:
+            p.kill()
+            p.wait(10)
+        size = board_size(bdir)
+        shutil.rmtree(base, ignore_errors=True)
+    return {'reps': reps, 'src': src, 'siblings': siblings, 'when': time.strftime('%Y-%m-%d %H:%M'),
+            'machine': machine(), 'board': size,
+            'console': {k: {'median_ms': round(median(v)), 'p90_ms': round(percentile(v, 90)), 'n': len(v)}
+                        for k, v in times.items()}}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--scan', action='store_true', help='R14986: time reconcile\'s whole-board read, files vs service')
+    p.add_argument('--console', action='store_true', help='R15248: time the console\'s /api/state on a copy')
+    p.add_argument('--src', help='with --console: the brickyard src dir to serve from (default this repo\'s)')
+    p.add_argument('--siblings', type=int, default=8, help='with --console: small families beside the copy')
     p.add_argument('--source', default=DEFAULT_SOURCE, help='the board folder to copy (read only)')
     p.add_argument('--reps', type=int, default=15)
     p.add_argument('--warmup', type=int, default=1)
@@ -280,10 +373,12 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.via == 'service' and not a.remote_file:
         p.error('--via service needs --remote-file')
-    if a.scan:
-        res = scan_bench(a.source, a.reps, a.family)
-        print(f"scan reps={res['reps']} board={res['board']}\nmachine={res['machine']}")
-        for k, s in res['scan'].items():
+    if a.scan or a.console:
+        res = (console_bench(a.source, a.reps, a.src, a.siblings, a.family) if a.console
+               else scan_bench(a.source, a.reps, a.family))
+        what = 'console' if a.console else 'scan'
+        print(f"{what} reps={res['reps']} board={res['board']}\nmachine={res['machine']}")
+        for k, s in res[what].items():
             print(f"  {k:13} median {s['median_ms']:>5} ms  p90 {s['p90_ms']:>5} ms  (n={s['n']})")
         if a.json_out:
             with open(a.json_out, 'w', encoding='utf-8') as fh:

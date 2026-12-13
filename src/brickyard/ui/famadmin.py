@@ -27,7 +27,7 @@ import os
 import re
 import time
 
-from ..board import Board, Conflict
+from ..board import Conflict
 from ..control.common import ControlError, UsageError, atomic_write, paths
 from ..control.spec import _HEAD, _SEP, _cells, _name
 
@@ -175,8 +175,9 @@ def rename(fams, name, new):
             text = fh.read()
     new_text, changed = rename_workload_row(text, name, new) if text is not None else (None, 0)
     if changed:
-        items = Board(paths(d)['board']).fold()
-        n = sum(1 for it in items.values() if it.get('to') == name and it.get('state') not in CLOSED)
+        from . import boardconn   # R15248: the board service's list, not the board files
+        rows = boardconn.for_family(d).call('/api/member/list', {'to': name}).get('items') or []
+        n = sum(1 for it in rows if it.get('state') not in CLOSED)
         if n:
             raise Conflict(f'cannot rename {name}: {n} open task(s) are addressed to its workload `{name}`, which '
                            'is renamed with the family; finish or cancel them first')
