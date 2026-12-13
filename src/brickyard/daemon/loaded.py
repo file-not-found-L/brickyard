@@ -344,8 +344,18 @@ def check_now(family_dir, board=None, run=None, alive=running, repo=None):
     out = {}
     for proc, mod in (('daemon', selfrestart), ('console', console)):
         rec = mod.read_record(family_dir)
-        if rec and started(rec) and alive(rec):
-            n = b.resolve_restarts(proc, started(rec), loaded=lambda it, rec=rec: card_loaded(it, rec, repo=repo, run=run))
+        recs = [rec]
+        if proc == 'daemon' and rec:
+            # R14811: and the owner executor, when one runs (headclock.plan_restart_waits)
+            from . import ownerexec
+            xrec = ownerexec.read_record(family_dir)
+            if xrec and ownerexec.running(family_dir):
+                recs.append(xrec)
+        if all(r and started(r) and alive(r) for r in recs):
+            def both(it, recs=recs):
+                vs = [card_loaded(it, r, repo=repo, run=run) for r in recs]
+                return False if False in vs else (True if all(v is True for v in vs) else None)
+            n = b.resolve_restarts(proc, min(started(r) for r in recs), loaded=both)
             if n:
                 out[proc] = n
     return out

@@ -81,6 +81,8 @@ DEFAULT_POLICY = {
                                      # it re-reads the tokens this often). 0/null = off (plain sleep(interval))
     'auto_restart': True,            # the daemon restarts the console / itself when code they loaded changed, without
                                      # asking (a notice says which process and which commits); false: it asks (R397)
+    'owner_executor': True,          # R14811: the working half runs in its own process (`daemon executor --owner`,
+                                     # started beside the board service); false: the daemon runs it itself
     'merge_cadence': '3m',           # R837: one merge-queue round (train: full suite -> merge) at most this often; the
                                      # gap after a train is the restart window (stale processes restart at once, the
                                      # next train waits for them). 0/null: trains start whenever branches are ready
@@ -190,7 +192,11 @@ POLICY_PANEL = {
     'eta_overrun': _p('Timing', 'number', 'Past this many times its estimate a claimed item is slow or stuck.',
                       min=1),
     'eta_quiet': _p('Timing', 'duration', 'Stuck = slow and its instance did nothing for this long.'),
-    'merge_queue': _p('Merge and restart', 'bool', 'The daemon lands worktree branches (rebase, full suite, '
+    'owner_executor': _p('Merge and restart', 'bool', 'Instances are started and looked after by their own process '
+                         '(the owner executor, beside the board service); off: by the daemon itself.',
+                         doc='R14811: it restarts by itself on new code; `restart:daemon` is met once the daemon '
+                             'and it both run the commit.'),
+    'merge_queue': _p('Merge and restart', 'bool','The daemon lands worktree branches (rebase, full suite, '
                       'fast-forward); instances only commit.'),
     'merge_cadence': _p('Merge and restart', 'duration', 'One merge round at most this often; 0 or empty = whenever '
                         'branches are ready.', nullable=True,

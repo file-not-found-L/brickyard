@@ -308,6 +308,42 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(c['action'], 'start')
         self.assertEqual(self.spawned[-1][1], console.log_path(self.fdir))
 
+    def test_owner_executor_started_beside_the_board_service(self):
+        """R14811: `daemon start` / the watchdog start the owner executor once the board service runs, with the
+        daemon's own global options; a running one (or a terminated family) is left alone."""
+        from unittest import mock
+        from brickyard import boardsvc
+        from brickyard.daemon import ownerexec, power
+        self.write_daemon_rec()
+        selfrestart.save_record(self.fdir, dict(selfrestart.read_record(self.fdir),
+                                                argv=['py', '-m', 'brickyard.daemon', '--family-dir', self.fdir,
+                                                      '--runtime', 'fake', 'run']))
+        console.save_record(self.fdir, {'pid': os.getpid(), 'ctime': proc_ctime(os.getpid()), 'argv': ['py'],
+                                        'cwd': self.tmp.name, 'pythonpath': SRC, 'url': 'http://x/'})
+        env = {k: v for k, v in os.environ.items() if k not in ('AB_BOARDSVC', 'AB_OWNEREXEC')}
+        with mock.patch.dict(os.environ, env, clear=True):
+            res = watchdog.ensure(self.fdir, spawn=self.spawn, kill=lambda r: True, handover_wait=0)
+            self.assertEqual([r['proc'] for r in res if r['proc'] == 'ownerexec'], [])   # just the service, not yet
+            self.assertEqual(self.spawned[-1][0][-3:], ['brickyard.boardsvc', '--family-dir', self.fdir])
+            boardsvc.write_record(self.fdir, '127.0.0.1', 1)        # this process stands in for the service
+            n = len(self.spawned)
+            res = watchdog.ensure(self.fdir, spawn=self.spawn, kill=lambda r: True, handover_wait=0)
+            x = [r for r in res if r['proc'] == 'ownerexec'][0]
+            self.assertEqual(x['action'], 'start', x)
+            sx = [s for s in self.spawned[n:] if 'executor' in s[0]][0]
+            self.assertEqual(sx[0][-6:], ['--family-dir', self.fdir, '--runtime', 'fake', 'executor',
+                                                       '--owner'])
+            self.assertEqual(sx[1], ownerexec.log_path(self.fdir))
+            ownerexec.write_record(self.fdir, ['test'])                # it runs now
+            res = watchdog.ensure(self.fdir, spawn=self.spawn, kill=lambda r: True, handover_wait=0)
+            self.assertEqual([r['action'] for r in res if r['proc'] == 'ownerexec'], ['ok'])
+            ownerexec.drop_record(self.fdir)
+            power.write_shutdown(self.fdir)
+            n = len(self.spawned)
+            res = watchdog.ensure(self.fdir, spawn=self.spawn, kill=lambda r: True, handover_wait=0)
+            self.assertEqual([r for r in res if r['proc'] == 'ownerexec'], [])
+            self.assertFalse(any('executor' in s[0] for s in self.spawned[n:]))
+
     def test_task_command_runs_watchdog_without_window(self):
         exe, args = watchdog.task_command(self.fdir)
         if os.name == 'nt' and os.path.isfile(os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')):

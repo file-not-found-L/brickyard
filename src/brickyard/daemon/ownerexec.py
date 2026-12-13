@@ -12,8 +12,20 @@ so a tick of one never overwrites the other's registry and the switch is one res
 records and processes do not change hands; whichever process runs the working half next tick looks after them),
 and a card can never be started by both.
 
-Record: _runtime/ownerexec.json {pid, ctime, exe, started_t, argv, cwd, launcher?} written when the executor
-starts, removed when it exits normally.
+Record: _runtime/ownerexec.json {pid, ctime, exe, started_t, argv, cwd, launcher?, head, modules} written when the
+executor starts, removed when it exits normally. `head` / `modules` (as daemon.json's, R397) say which code it
+loaded: R14811 `restart:daemon` on the owner's machine is met only once the daemon and this executor both run the
+commit (headclock.plan_restart_waits, loaded.check_now): a card that changed the starting / waking code (the
+executor's) is live only when the executor restarted, and the autorestart of both comes with the same merge.
+
+Start and stop (R14811, as the board service's, boardsvc.ensure): `executor --owner` without --once is a launcher
+(launcher.supervise, lock _runtime/ownerexec.launcher.lock) and its child the executor proper, which exits
+launcher.RESTART when a file it loaded changed (code_newer) so the launcher starts it on the new code. The daemon's
+tick (core_console.board_service) and `daemon start` / the watchdog (watchdog.ensure) start it (ensure) while the
+board service runs, the family is not terminated and policy `owner_executor` is on. It stops itself (should_stop)
+when the family is terminated (power's shutdown marker; power.terminate also stops it), the policy turns it off, or
+no daemon has held run.lock for DAEMON_GONE_S (the owner's machine stopped: the whole family stops; a self-restart
+or a watchdog restart of the daemon takes seconds, far below it).
 
 Owner settings (owner_config): the board service's recorded port (boardsvc.read_record; it is new after every
 service restart, so RemoteBoard reads it again when the service cannot be reached) and the owner token; `member` =
@@ -27,8 +39,19 @@ import time
 from .registry import runtime_dir
 
 
+DAEMON_GONE_S = 600.0       # no daemon for this long: the owner executor stops too (should_stop)
+
+
 def record_path(fdir):
     return os.path.join(runtime_dir(fdir), 'ownerexec.json')
+
+
+def log_path(fdir):
+    return os.path.join(runtime_dir(fdir), 'ownerexec.log')
+
+
+def launcher_lock(fdir):
+    return os.path.join(runtime_dir(fdir), 'ownerexec.launcher.lock')
 
 
 def read_record(fdir):
@@ -46,9 +69,26 @@ def write_record(fdir, argv=None, launcher_pid=None):
     if launcher_pid:
         from .. import launcher
         rec['launcher'] = launcher.info(launcher_pid)
+    from .loaded import current_head, loaded_files       # R14811: the code it runs (restart:daemon, code_newer)
+    try:
+        rec['head'] = current_head()
+    except Exception:
+        pass
+    rec['modules'] = loaded_files()
+    save_record(fdir, rec)
+    return rec
+
+
+def save_record(fdir, rec):
+    from ..control.common import atomic_write
     os.makedirs(runtime_dir(fdir), exist_ok=True)
     atomic_write(record_path(fdir), json.dumps(rec, ensure_ascii=False, indent=1) + '\n')
-    return rec
+
+
+def alive(rec):
+    """-> True when the recorded executor process itself runs (not only its launcher)."""
+    from ..procs import same_process
+    return bool(rec) and bool(same_process(rec.get('pid'), rec.get('ctime'), rec.get('exe')))
 
 
 def drop_record(fdir, pid=None):
@@ -80,8 +120,139 @@ def owner_config(fdir):
     from .. import boardsvc, members
     from ..control.common import paths
     fdir = os.path.abspath(fdir)
-    rec = boardsvc.read_record(fdir)
+    rec = boardsvc.read_record(service_home(fdir))
     if not rec:
         raise ValueError(f'no board service recorded for {fdir} (python -m brickyard.boardsvc --family-dir ...)')
     return {'url': f'http://127.0.0.1:{int(rec["port"])}', 'family': paths(fdir)['name'],
             'token': members.owner_token(fdir), 'member': members.OWNER, 'fdir': fdir}
+
+
+# ---------------------------------------------------------------- R14811: start, keep, stop
+
+def service_home(fdir):
+    """-> the family dir whose board service serves `fdir`: the home of the console that serves it (one console and
+    one board service serve a home family and its siblings, console.find_record), else `fdir` itself."""
+    from . import console
+    fdir = os.path.abspath(fdir)
+    return console.home_of(fdir, console.find_record(fdir))
+
+
+def service_running(fdir):
+    from .. import boardsvc
+    rec = boardsvc.read_record(service_home(fdir))
+    return bool(rec) and (boardsvc.is_running(rec) or _launcher_running(rec))
+
+
+def _launcher_running(rec):
+    from .. import launcher
+    return bool(launcher.running(rec))
+
+
+def enabled(fdir, pol=None):
+    """policy `owner_executor` (default on); $AB_OWNEREXEC=off (tests) never."""
+    if os.environ.get('AB_OWNEREXEC') == 'off':
+        return False
+    if pol is None:
+        from .policy import load_policy
+        pol = load_policy(fdir)
+    return bool(pol.get('owner_executor', True))
+
+
+def command_args(fdir, daemon_rec=None):
+    """-> the arguments of `python -m brickyard.daemon ... executor --owner`: the daemon's own global options (its
+    daemon.json argv up to the subcommand: --family-dir, --runtime, --runtime-opt; the instances it starts need the
+    same runtime), else just --family-dir."""
+    if daemon_rec is None:
+        from . import selfrestart
+        daemon_rec = selfrestart.read_record(fdir)
+    argv = list((daemon_rec or {}).get('argv') or [])
+    pre = []
+    if 'brickyard.daemon' in argv:
+        rest = argv[argv.index('brickyard.daemon') + 1:]
+        cut = rest.index('run') if 'run' in rest else len(rest)
+        pre = rest[:cut]
+    if '--family-dir' not in pre:
+        pre = ['--family-dir', os.path.abspath(fdir)] + pre
+    return pre + ['executor', '--owner']
+
+
+def ensure(fdir, spawn=None, pol=None):
+    """Start the family's owner executor when it should run and does not. -> (action, message): 'ok' (runs, or
+    restarts under its launcher), 'start', 'off' (policy / env / family terminated: not started), 'wait' (no board
+    service yet: the next tick or watchdog round starts it). A second launcher exits at once (its lock), so two
+    callers racing start only one."""
+    from .. import detach, launcher
+    from . import power
+    fdir = os.path.abspath(fdir)
+    if not enabled(fdir, pol):
+        return 'off', 'owner executor off (policy owner_executor)'
+    if power.is_shutdown(fdir):
+        return 'off', 'family terminated: owner executor not started'
+    rec = read_record(fdir)
+    if rec and alive(rec):
+        return 'ok', f'owner executor pid {rec["pid"]}'
+    if rec and _launcher_running(rec):
+        return 'ok', f'owner executor restarting under its launcher (pid {rec["launcher"]["pid"]})'
+    if not service_running(fdir):
+        return 'wait', 'owner executor waits for the board service'
+    argv, env, cwd = launcher.module_command('brickyard.daemon', command_args(fdir))
+    os.makedirs(runtime_dir(fdir), exist_ok=True)
+    pid, how = (spawn or detach.spawn)(argv, log_path(fdir), cwd=cwd, env=env)
+    return 'start', f'owner executor started: pid {pid} ({how})'
+
+
+def stop(fdir, kill=None):
+    """Stop the owner executor and its launcher (power.terminate). Its instances' supervisors are spared (they run
+    on; the next daemon or executor looks after them). -> (ok, message)."""
+    from . import watchdog
+    rec = read_record(fdir)
+    if not rec or not (alive(rec) or _launcher_running(rec)):
+        return True, 'no owner executor running'
+    if kill is None:
+        def kill(r):
+            return watchdog._kill(r, spare=watchdog.resident_pids(fdir))
+    if kill(rec):
+        drop_record(fdir, rec.get('pid'))
+        return True, f'owner executor pid {rec["pid"]} stopped'
+    return False, f'owner executor pid {rec["pid"]} could not be stopped'
+
+
+class Keeper:
+    """In the owner executor, between ticks: should it stop (should_stop) or restart on new code (restart_due)?"""
+
+    def __init__(self, fdir, rec, clock=time.time, daemon_held=None):
+        self.fdir, self.rec, self.clock = os.path.abspath(fdir), rec, clock
+        self.gone_since = None
+        self.restarting = False
+        if daemon_held is None:
+            from .watchdog import lock_held
+            daemon_held = lock_held
+        self.daemon_held = daemon_held
+
+    def should_stop(self):
+        """-> why it should stop now, or None."""
+        from . import power
+        if power.is_shutdown(self.fdir):
+            return 'the family was terminated'
+        if not enabled(self.fdir):
+            return 'policy owner_executor is off'
+        now = self.clock()
+        if self.daemon_held(self.fdir):
+            self.gone_since = None
+        elif self.gone_since is None:
+            self.gone_since = now
+        elif now - self.gone_since >= DAEMON_GONE_S:
+            return f'no daemon for {int(now - self.gone_since)}s'
+        return None
+
+    def restart_due(self):
+        """-> True when a file this process loaded changed after it started (as the daemon's, selfrestart)."""
+        if not self.rec:
+            return False
+        from .loaded import refresh_modules
+        from .selfrestart import code_newer
+        try:
+            refresh_modules(self.rec, lambda r: save_record(self.fdir, r))
+        except OSError:
+            pass
+        return bool(code_newer(self.rec))

@@ -6,6 +6,7 @@ FakeRuntime plays the agent; no process starts."""
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1000,6 +1001,127 @@ class OwnerExecutorTests(ExecutorBase):
             step()
         got = self.same(scenario)
         self.assertEqual(got['started'], ['scripts'])
+
+    # ---- R14811: start / keep / stop, restart:daemon, the switch, the console
+    def test_switch_back_and_forth_keeps_the_live_instance(self):
+        """The switch is one restart: an instance the daemon started lives on under the executor and back."""
+        from brickyard.daemon import ownerexec
+        ownerexec.drop_record(self.fam)
+        rid = self.card(assignee=None)
+        self.daemon_tick()                                            # the daemon starts it (no executor yet)
+        self.assertEqual(self.host.fold()[rid]['instance'], 'fake-1')
+        self.executor_runs()
+        self.tick()
+        self.tick()
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'active')
+        self.assertEqual([c['op'] for c in self.rt.calls].count('stop'), 0)
+        ownerexec.drop_record(self.fam)                               # the executor stops: the daemon takes over
+        self.daemon_tick()
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'active')
+        self.assertEqual(self.host.fold()[rid]['state'], 'claimed')
+        self.assertEqual(len(self.rt.started()), 1)
+
+    def test_keeper_stops_on_terminate_policy_off_or_a_long_gone_daemon(self):
+        from brickyard.daemon import ownerexec, power
+        clock = [1000.0]
+        held = [True]
+        k = ownerexec.Keeper(self.fam, ownerexec.read_record(self.fam), clock=lambda: clock[0],
+                             daemon_held=lambda f: held[0])
+        self.assertIsNone(k.should_stop())
+        held[0] = False                                               # a daemon restart: a gap of seconds
+        self.assertIsNone(k.should_stop())
+        clock[0] += 30
+        held[0] = True
+        self.assertIsNone(k.should_stop())
+        held[0] = False
+        self.assertIsNone(k.should_stop())
+        clock[0] += ownerexec.DAEMON_GONE_S
+        self.assertIn('no daemon', k.should_stop())
+        held[0] = True
+        with unittest.mock.patch.dict(os.environ, {'AB_OWNEREXEC': 'off'}):
+            self.assertIn('owner_executor', k.should_stop())
+        power.write_shutdown(self.fam)
+        self.assertIn('terminated', k.should_stop())
+
+    def test_restart_due_when_a_loaded_file_changed(self):
+        from brickyard.daemon import ownerexec
+        rec = ownerexec.read_record(self.fam)
+        self.assertIn('daemon/core_executor.py', rec['modules'])
+        k = ownerexec.Keeper(self.fam, dict(rec, started_t=time.time() + 3600, ctime=None))
+        self.assertFalse(k.restart_due())
+        k = ownerexec.Keeper(self.fam, dict(rec, started_t=1.0, ctime=None))
+        self.assertTrue(k.restart_due())
+
+    def test_restart_daemon_is_met_once_daemon_and_executor_run_the_commit(self):
+        from brickyard.daemon import headclock, ownerexec, selfrestart
+        rid = self.card(assignee=None)
+        self.tick()
+        self.host.wait(rid, 'fake-1', ['restart:daemon'], 'live after the restart', commit='abc1234')
+        selfrestart.write_record(self.fam, ['run'])
+        dpid = os.getpid()
+        have = {dpid: True}
+
+        class T:
+            family_dir, now, board = self.fam, time.time(), self.host
+            restart_code_newer = {'daemon': lambda r: True, 'console': lambda r: True}
+            log = staticmethod(lambda what, **k: self.assertNotIn('error', what))
+
+            @staticmethod
+            def card_loaded(it, rec):
+                return have.get(rec.get('_who', rec['pid']))
+        ownerexec.save_record(self.fam, dict(ownerexec.read_record(self.fam), _who='x'))
+        have['x'] = False                                            # the executor still runs the old code
+        headclock.apply_restart_waits(T, headclock.plan_restart_waits(T))
+        self.assertIn('restart:daemon', self.host.fold()[rid]['waiting']['on'])
+        self.assertNotIn('restart:daemon', self.host.fold()[rid]['waiting']['resolved'])
+        have['x'] = True                                             # it restarted on the commit
+        headclock.apply_restart_waits(T, headclock.plan_restart_waits(T))
+        w = self.host.fold()[rid].get('waiting')
+        self.assertTrue(not w or 'restart:daemon' in w['resolved'], w)
+
+    def test_executor_wait_wakes_when_an_instance_process_ends(self):
+        import subprocess
+        import sys as _sys
+        from brickyard.daemon import cli
+        from brickyard.daemon.registry import Registry
+        p = subprocess.Popen([_sys.executable, '-c', 'import time; time.sleep(1.5)'])
+        self.addCleanup(p.wait)
+        from brickyard.procs import proc_ctime
+        r = Registry(self.fam)
+        r.instances['w-1'] = {'id': 'w-1', 'workload': 'scripts', 'state': 'active',
+                              'handle': {'pid': p.pid, 'ctime': proc_ctime(p.pid)}}
+        r.save()
+        rt = type('RT', (), {'watch_processes': True})()
+        t0 = time.monotonic()
+        self.assertTrue(cli._executor_wait(self.fam, rt, 60.0))
+        self.assertLess(time.monotonic() - t0, 30.0)
+
+    def test_owner_executor_without_once_runs_under_a_launcher(self):
+        from brickyard import launcher
+        from brickyard.daemon import cli, ownerexec
+        got = {}
+
+        def supervise(command, lock_path=None, name=''):
+            got.update(argv=command(0)[0], lock=lock_path)
+            return 0
+        with unittest.mock.patch.object(launcher, 'supervise', supervise), \
+                unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(launcher.ENV, None)
+            self.assertEqual(cli.main(['--family-dir', self.fam, 'executor', '--owner']), 0)
+        self.assertEqual(got['argv'][-5:], ['brickyard.daemon', '--family-dir', self.fam, 'executor', '--owner'])
+        self.assertEqual(got['lock'], ownerexec.launcher_lock(self.fam))
+
+    def test_console_daemon_card_shows_the_owner_executor(self):
+        from types import SimpleNamespace
+        from brickyard.ui.views_sessions import owner_executor
+        self.exec_tick()
+        snap = SimpleNamespace(fdir=self.fam, reg=self.reg())
+        ox = owner_executor(snap)
+        self.assertEqual((ox['running'], ox['pid'], ox['last_tick']), (True, os.getpid(), self.now))
+        from brickyard.daemon import ownerexec
+        ownerexec.drop_record(self.fam)
+        ox = owner_executor(SimpleNamespace(fdir=self.fam, reg=self.reg()))
+        self.assertEqual((ox['running'], ox['pid']), (False, None))
 
     def test_owner_config_reads_the_board_services_port_and_the_owner_token(self):
         from brickyard import boardsvc, members

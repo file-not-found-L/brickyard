@@ -283,7 +283,22 @@ def _daemon(snap):
     rs = restart_state(snap)
     out['merging'] = [dict(m) for m in rs['merging']]   # each carries `since`; the page counts from it (R1236)
     out['restart_why'] = {p: restart_why(snap, p, merging=False) for p in ('console', 'daemon') if rs.get(p)}
+    out['owner_executor'] = owner_executor(snap)
     return out
+
+
+def owner_executor(snap):
+    """R14811: the owner executor (ownerexec) for the Daemon card: whether it runs (then it, not the daemon, starts
+    and looks after the instances) and its last tick (registry executor_tick). None when none was ever recorded."""
+    from ..daemon import ownerexec
+    rec = ownerexec.read_record(snap.fdir)
+    last = snap.reg.data.get('executor_tick')
+    if not rec and not last:
+        return None
+    alive = ownerexec.alive(rec) if rec else False
+    return {'running': bool(rec) and ownerexec.running(snap.fdir), 'restarting': bool(rec) and not alive
+            and ownerexec.running(snap.fdir), 'pid': (rec or {}).get('pid') if alive else None,
+            'started_t': (rec or {}).get('started_t') if alive else None, 'last_tick': last}
 
 def monitors(snap):
     """R2889: the pure-Python conditions the daemon watches for a parked card that show nowhere else. One

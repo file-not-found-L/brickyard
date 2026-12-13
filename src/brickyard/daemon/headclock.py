@@ -210,6 +210,31 @@ def _verdict_key(it):
     return (it['id'], kind, tuple(shas))
 
 
+def _judge(t, proc, rec, key, items, base_loaded):
+    """-> (start, {verdict key: loaded verdict}) of one process, or None when its start is not known.
+    Code on disk no newer than the process: it runs everything merged so far. Otherwise only what was merged before
+    it started; a wait naming its commit is checked against that (R331)."""
+    from . import loaded
+    start = t.now if not t.restart_code_newer[proc](rec) else loaded.started(rec)
+    if not start:
+        return None
+    verdicts = {}
+    for it in items.values():
+        w = it.get('waiting')
+        if w and it['state'] == 'claimed' and key in w['on'] and key not in w['resolved'] \
+                and (w.get('commit') or it.get('merge')):
+            # R12137: by the commit its branch landed as (merge record), plain ancestry; None: can't tell
+            verdicts[_verdict_key(it)] = base_loaded(it, rec)
+    return start, verdicts
+
+
+def _all_loaded(vs):
+    """R14811: every process has it -> True; one has not -> False; else None (can't tell)."""
+    if any(v is False for v in vs):
+        return False
+    return True if all(v is True for v in vs) else None
+
+
 def plan_restart_waits(t):
     """-> {'procs': [(proc, start, {verdict key: loaded verdict})], 'logs'}: for each running daemon / console, the
     moment its code counts from and, for every wait on its restart that names a commit, whether it has it."""
@@ -222,18 +247,22 @@ def plan_restart_waits(t):
             rec = find(t.family_dir)
             if not (rec and running(rec)):
                 continue
-            # code on disk no newer than the process: it runs everything merged so far. Otherwise only what was
-            # merged before it started; a wait naming its commit is checked against that (R331).
-            start = t.now if not t.restart_code_newer[proc](rec) else loaded.started(rec)
-            if not start:
+            recs = [rec]
+            if proc == 'daemon':
+                # R14811: on the owner's machine `restart:daemon` means the daemon and its owner executor (the
+                # starting / waking code) both run the commit; while that one restarts nothing is met
+                from . import ownerexec
+                xrec = ownerexec.read_record(t.family_dir)
+                if xrec and ownerexec.running(t.family_dir):
+                    if not ownerexec.alive(xrec):
+                        continue
+                    recs.append(xrec)
+            key = f'restart:{proc}'
+            judged = [_judge(t, proc, r, key, items, base_loaded) for r in recs]
+            if any(j is None for j in judged):
                 continue
-            key, verdicts = f'restart:{proc}', {}
-            for it in items.values():
-                w = it.get('waiting')
-                if w and it['state'] == 'claimed' and key in w['on'] and key not in w['resolved'] \
-                        and (w.get('commit') or it.get('merge')):
-                    # R12137: by the commit its branch landed as (merge record), plain ancestry; None: can't tell
-                    verdicts[_verdict_key(it)] = base_loaded(it, rec)
+            start = min(j[0] for j in judged)
+            verdicts = {k: _all_loaded([j[1][k] for j in judged]) for k in judged[0][1]}
             out.append((proc, start, verdicts))
         except Exception as e:      # never fail a tick over this
             logs.append(('restart_waits_error', {'proc': proc, 'error': repr(e)[:200]}))

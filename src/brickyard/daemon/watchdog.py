@@ -309,6 +309,15 @@ def ensure(fdir, now=None, first_argv=None, console_argv=None, handover_wait=HAN
         except OSError as e:
             out.append({'proc': 'boardsvc', 'action': 'start', 'ok': False, 'why': 'its process is gone',
                         'message': f'starting the board service failed: {e}'})
+        # R14811: the owner executor beside it (a board service only just started: the daemon's tick starts it)
+        from . import ownerexec
+        try:
+            action, msg = ownerexec.ensure(fdir, spawn=spawn, pol=pol)
+            if action not in ('off', 'wait'):
+                out.append({'proc': 'ownerexec', 'action': action, 'ok': True, 'message': msg})
+        except OSError as e:
+            out.append({'proc': 'ownerexec', 'action': 'start', 'ok': False, 'why': 'its process is gone',
+                        'message': f'starting the owner executor failed: {e}'})
     return out
 
 

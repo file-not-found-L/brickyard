@@ -82,6 +82,19 @@ class ConsoleSteps:
             action, msg = 'failed', f'starting the board service failed: {e}'
         if action != 'ok':
             self.log('boardsvc', ok=action == 'start', reason=msg)
+        self.owner_executor()
+
+    def owner_executor(self):
+        """R14811: keep the owner executor (`daemon executor --owner`, ownerexec) up beside the board service: from
+        its first round on it runs the working half and this tick leaves it (core.Tick.run: split). Its launcher
+        restarts it on new code by itself; policy owner_executor off / a terminated family: never started."""
+        from . import ownerexec
+        try:
+            action, msg = ownerexec.ensure(self.family_dir, pol=self.pol)
+        except OSError as e:
+            action, msg = 'failed', f'starting the owner executor failed: {e}'
+        if action in ('start', 'failed'):
+            self.log('ownerexec', ok=action == 'start', reason=msg)
 
     def auto_console(self):
         """policy auto_restart (R397): restart a stale console without asking, once merges settled; a notice says

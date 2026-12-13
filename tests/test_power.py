@@ -90,6 +90,19 @@ class TerminateTests(Base):
         self.assertEqual(power.read_shutdown(self.fdir)['by'], 'user')
         self.assertEqual(killed, [999999])
 
+    def test_terminate_stops_the_owner_executor_too(self):
+        """R14811: the owner's machine stopped: its executor (and its launcher) stop with the daemon."""
+        from brickyard.daemon import ownerexec
+        self.write_rec()
+        ownerexec.save_record(self.fdir, {'pid': 999998, 'ctime': None, 'exe': None,
+                                          'launcher': {'pid': os.getpid(), 'ctime': proc_ctime(os.getpid())}})
+        killed = []
+        res = power.terminate(self.fdir, kill=lambda rec: killed.append(rec['pid']) or True)
+        self.assertTrue(res['ok'], res)
+        self.assertEqual(killed, [999999, 999998])
+        self.assertIsNone(ownerexec.read_record(self.fdir))
+        self.assertIn('owner executor', res['message'])
+
     def test_marker_written_even_without_a_daemon_record(self):
         res = power.terminate(self.fdir)
         self.assertTrue(res['ok'])

@@ -781,6 +781,10 @@ function daemonExtras(st) {
       (brs ? `<br>${(tr.branches || []).length} branch(es): ${brs}` : ''));
   }
   for (const [p, why] of Object.entries(d.restart_why || {})) if (why) bits.push(`${p} restart: ${esc(why)}`);
+  // R14811: the owner executor (starts and looks after the instances while it runs; else the daemon does)
+  const ox = d.owner_executor;
+  if (ox) bits.push(`executor: ${ox.running ? (ox.restarting ? badge('restarting', 'warn') : `running <b>pid ${esc(String(ox.pid))}</b>`)
+    : 'not running (the daemon starts instances)'}` + ` · last tick <b>${ox.last_tick ? age(ox.last_tick) + ' ago' : 'never'}</b>`);
   // R747: of the tasks waiting with a commit, how many are on master already and how many still wait for the merge
   const mc = {};
   for (const t of (st.tasks && st.tasks.tasks) || []) if (t.waiting && t.waiting.merge) mc[t.waiting.merge] = (mc[t.waiting.merge] || 0) + 1;

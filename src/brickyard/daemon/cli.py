@@ -496,6 +496,16 @@ def cmd_executor(a, fdir):
     elif not (a.remote or a.owner):
         print('executor: give --owner, --remote <settings file> or --member [runner.json]', file=sys.stderr)
         return 2
+    keeper, under = None, None
+    if a.owner and not (a.once or a.dry_run):
+        # R14811: a launcher (as the board service's) whose child is the executor proper; the child exits RESTART
+        # on new code (ownerexec.Keeper.restart_due) and the launcher starts it again on the configured run copy
+        from . import ownerexec
+        under = launcher.child_of()
+        if under is None:
+            raw = list(getattr(a, 'raw_argv', None) or sys.argv[1:])
+            return launcher.supervise(lambda n: launcher.module_command('brickyard.daemon', raw),
+                                      ownerexec.launcher_lock(fdir), name='owner executor launcher')
     pol = load_policy(fdir, over)
     rt = make_runtime(a, pol)
     if a.owner:     # R14783: the owner's machine: the board service with the owner token (ownerexec)
@@ -506,7 +516,9 @@ def cmd_executor(a, fdir):
             print(f'executor: {e}', file=sys.stderr)
             return 2
         if not (a.once or a.dry_run):
-            ownerexec.write_record(fdir, getattr(a, 'raw_argv', None) or sys.argv, launcher.child_of())
+            rec = ownerexec.write_record(fdir, [sys.executable, '-m', 'brickyard.daemon']
+                                         + list(getattr(a, 'raw_argv', None) or sys.argv[1:]), under or None)
+            keeper = ownerexec.Keeper(fdir, rec)
     else:
         port = RemoteBoard(remote_config(a.remote), clock=_now)
     port.code_head = head
@@ -530,16 +542,47 @@ def cmd_executor(a, fdir):
                     return launcher.RESTART
             if a.once:
                 return 0 if err is None else 1
-            time.sleep(max(1.0, a.every))
+            if keeper is not None:       # R14811: the owner executor's stop / new-code checks
+                why = keeper.should_stop()
+                if why:
+                    print(f'executor: stopping: {why}', flush=True)
+                    return 0
+                if under and keeper.restart_due():
+                    print('executor: restarting on the new code', flush=True)
+                    keeper.restarting = True     # the record stays: its launcher runs on (ownerexec.running)
+                    return launcher.RESTART
+            _executor_wait(fdir, rt, max(1.0, a.every))
     except KeyboardInterrupt:
         return 0
     finally:
         if home is not None and not home.restarting:   # R10582: the console says "stopped" at once
             home.stopped = True
             home.save_status()
-        if a.owner and not (a.once or a.dry_run):      # R14783: the daemon takes the working half back
+        if keeper is not None and not keeper.restarting:   # R14783: the daemon takes the working half back
             from . import ownerexec
             ownerexec.drop_record(fdir)
+
+
+def _executor_wait(fdir, rt, secs, event=None):
+    """R14811: the executor's pause between ticks, cut short the moment one of its instances' processes ends
+    (procwatch, as the daemon's run loop: R14207), so a crashed or finished instance is seen at once, not after
+    --every. A runtime without real pids (fake) just sleeps."""
+    import threading
+    from . import procwatch
+    if not getattr(rt, 'watch_processes', False):
+        time.sleep(secs)
+        return False
+    ev = event or _EXEC_WAKE.setdefault('event', threading.Event())
+    try:
+        procwatch.watch(procwatch.instance_pids(Registry(fdir, dry_run=True).active()), ev.set)
+    except Exception as e:      # an unreadable registry: a plain pause
+        print(f'executor: procwatch: {e!r}', file=sys.stderr)
+    woke = ev.wait(secs)
+    ev.clear()
+    return woke
+
+
+_EXEC_WAKE = {}
 
 
 def cmd_status(a, fdir):

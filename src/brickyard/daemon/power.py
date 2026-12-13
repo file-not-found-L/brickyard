@@ -259,6 +259,11 @@ def terminate(fdir, reason='user terminated the family', kill=watchdog._kill, wa
         ok, msg = True, f'daemon pid {rec["pid"]} stopped; shutdown marker written'
     else:
         ok, msg = False, f'shutdown marker written, but daemon pid {rec["pid"]} could not be stopped'
+    from . import ownerexec       # R14811: the owner's machine stopped: its executor stops too
+    had = ownerexec.read_record(fdir)
+    xok, xmsg = ownerexec.stop(fdir, kill=kill)
+    if had or not xok:
+        ok, msg = ok and xok, f'{msg}; {xmsg}'
     task_ok = None
     if watchdog_task:
         try:

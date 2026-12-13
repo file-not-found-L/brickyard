@@ -674,6 +674,7 @@ here is this machine's run setting.
 | `eta_default` | `10m` | Timing | Expected time of an item claimed without an estimate. |
 | `eta_overrun` | 2.0 | Timing | Past this many times its estimate a claimed item is slow or stuck. |
 | `eta_quiet` | `10m` | Timing | Stuck = slow and its instance did nothing for this long. |
+| `owner_executor` | true | Merge and restart | Instances are started and looked after by their own process (the owner executor, beside the board service); off: by the daemon itself. R14811: it restarts by itself on new code; `restart:daemon` is met once the daemon and it both run the commit. |
 | `merge_queue` | true | Merge and restart | The daemon lands worktree branches (rebase, full suite, fast-forward); instances only commit. |
 | `merge_cadence` | `3m` | Merge and restart | One merge round at most this often; 0 or empty = whenever branches are ready. R837: restarts happen in the gap after a round, without `restart_quiet`. |
 | `restart_quiet` | `3m` | Merge and restart | (merge_cadence off) restart once no code changed for this long. |
