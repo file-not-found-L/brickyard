@@ -28,7 +28,7 @@ def post(base, path, body, headers):
     req = urllib.request.Request(base + path, data=json.dumps(dict({'api': API}, **body)).encode('utf-8'),
                                  headers=h, method='POST')
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req) as r:           # R15024: no time limit (R11189)
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         with e:
@@ -39,8 +39,12 @@ def start_service(fdir, env):
     """-> (proc, record) of a `python -m brickyard.boardsvc` child once it wrote its record. The family folder is
     fresh, so any record is this child's: its pid is not compared with proc.pid, which under a Windows venv is the
     launcher's (Scripts\\python.exe starts the real interpreter as its own child, R14844). No deadline: a slow start
-    under the full suite is waited out; a child that exits fails at once."""
-    proc = subprocess.Popen([sys.executable, '-m', 'brickyard.boardsvc', '--family-dir', fdir],
+    under the full suite is waited out; a child that exits fails at once.
+    R15024: started with the base interpreter, not the venv launcher, so `proc` IS the service: killing it and
+    waiting for it means the service is gone (no longer answering, its files closed) before a test goes on or
+    tearDown removes the folder. brickyard needs nothing from the venv (no dependencies; PYTHONPATH in env)."""
+    python = getattr(sys, '_base_executable', None) or sys.executable
+    proc = subprocess.Popen([python, '-m', 'brickyard.boardsvc', '--family-dir', fdir],
                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     while True:
         rec = boardsvc.read_record(fdir)
@@ -68,7 +72,7 @@ class BoardServiceTest(ServerBase):
 
     def tearDown(self):
         self.proc.kill()
-        self.proc.wait(10)
+        self.proc.wait()
         super().tearDown()
 
     def console(self, path, body, headers):
@@ -141,7 +145,7 @@ class BoardServiceTest(ServerBase):
 
     def test_console_answers_itself_while_the_service_is_down(self):
         self.proc.kill()
-        self.proc.wait(10)
+        self.proc.wait()
         cid = self.board.post('request', 'scripts', 'user', 'x')['id']
         self.assertEqual(self.c.post('/api/assign', {'id': cid, 'member': 'alice'})[0], 200)
         code, res = self.console('/api/member/claim', {'id': cid, 'instance': 'r'}, self.alice)
@@ -168,7 +172,7 @@ class OwnerAbTest(ServerBase):
     def tearDown(self):
         if self.proc.poll() is None:
             self.proc.kill()
-        self.proc.wait(10)
+        self.proc.wait()
         super().tearDown()
 
     def ab(self, *argv, inst='scripts-1', inproc=False):
@@ -239,7 +243,7 @@ class OwnerAbTest(ServerBase):
     def test_no_service_is_a_clear_error_not_a_local_read(self):
         self.board.post('request', 'scripts', 'user', 'x')
         self.proc.kill()
-        self.proc.wait(10)
+        self.proc.wait()
         code, out, err = self.ab('list')
         self.assertEqual(code, 5, out + err)
         self.assertIn('board service', err)
@@ -296,7 +300,7 @@ class OwnerMemberAcceptanceTest(ServerBase):
     def tearDown(self):
         from brickyard import gitserve
         self.proc.kill()
-        self.proc.wait(10)
+        self.proc.wait()
         for _ in range(gitserve.MAX_PROCS):     # test_gitserve R13789: transfers done before the folder goes
             self.srv.git_slots.acquire()
         super().tearDown()

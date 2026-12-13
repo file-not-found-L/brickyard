@@ -540,24 +540,25 @@ class JoinTwoConsolesTest(ServerBase):
 
     def test_watcher_stores_the_decision_when_it_is_made(self):
         """R14214 (R14137 P4): after apply the applicant's console holds a claim call on the host; the owner's
-        approval answers it at once and the token is stored with no page asking (no 15 s polling)."""
+        approval answers it at once and the token is stored with no page asking (no 15 s polling).
+        R15024: no time limit and no elapsed-time bound (R11189): the held call's look interval and its longest hold
+        are 3600 s here, so a decision stored at all was heard through the wake-up, not a later look or a new call."""
+        for name in ('JOIN_HOLD_LOOK_S', 'JOIN_HOLD_MAX_S'):
+            p = mock.patch.object(members, name, 3600)
+            p.start()
+            self.addCleanup(p.stop)        # cleanups run after tearDown: its reject wakes the held call first
         code = self.code()
         self.assertEqual(self.joining(op='apply', code=code, name='bob', url=self.host)[0], 200)
         self.assertTrue(members._watching(self.jdir))
         pend = self.c.get('/api/cooperate')[1]['pending']
-        time.sleep(0.5)                                   # the watcher's call is held on the host by now
-        t0 = time.monotonic()
+        time.sleep(0.5)                                   # most likely held on the host by now (R14876 covers not yet)
         self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id']})[0], 200)
         with members._WATCH:
-            members._WATCH.wait_for(lambda: members.joining_status(self.jdir)['state'] != 'pending', 20)
+            members._WATCH.wait_for(lambda: members.joining_status(self.jdir)['state'] != 'pending')
         self.assertEqual(members.joining_status(self.jdir)['state'], 'joined')
-        self.assertLess(time.monotonic() - t0, members.JOIN_HOLD_LOOK_S)   # woken by the decision, not a look
         self.assertEqual(members.coordinator(self.jdir)['url'], self.host)
-        for _ in range(100):
-            if not members._watching(self.jdir):
-                break
-            time.sleep(0.05)
-        self.assertFalse(members._watching(self.jdir))   # nothing pending: the watcher ended
+        with members._WATCH:                              # nothing pending: the watcher ends
+            members._WATCH.wait_for(lambda: not members._watching(self.jdir))
         self.assertIsNone(members.watch_join(self.jdir))
 
     def test_held_claim_sees_a_decision_written_between_look_and_wait(self):
@@ -598,7 +599,7 @@ class JoinTwoConsolesTest(ServerBase):
         time.sleep(0.5)
         self.assertTrue(th.is_alive())
         self.assertEqual(self.c.post('/api/cooperate', {'op': 'reject', 'id': res['id']})[0], 200)
-        th.join(10)
+        th.join()                                         # R15024: no deadline (R11189)
         self.assertEqual((got['res']['state'], got['res']['hold_s']), ('rejected', 25))
 
     def test_apply_approve_open(self):
@@ -709,6 +710,10 @@ class JoinTwoConsolesTest(ServerBase):
         code = self.code()
         self.joining(op='apply', code=code, name='bob', url=self.host)
         self.c.post('/api/cooperate', {'op': 'approve', 'id': self.c.get('/api/cooperate')[1]['pending'][0]['id']})
+        # R15024 (as R14876 at test_apply_approve_open): the check waits only JOIN_CHECK_WAIT_S for the watcher to
+        # store the decision, too short under a loaded full suite: wait for it with no deadline (R11189) first
+        with members._WATCH:
+            members._WATCH.wait_for(lambda: members.joining_status(self.jdir)['state'] != 'pending')
         self.assertEqual(self.joining(op='check')[1]['joining']['state'], 'joined')
         c, st, _ = self.j.get('/api/state' + q)
         self.assertEqual((c, st.get('member')), (200, 'bob'), st)
