@@ -895,6 +895,37 @@ class ConsoleRestartLiveTest(unittest.TestCase):
         self.assertIsNone(p.poll())
         self.assertTrue(console.is_running(new))
 
+    def test_restart_asked_right_after_the_record_is_heard(self):
+        """R15096: the daemon asks the moment console.json appears (daemon/console.restart: request file, then one
+        ring). Before the fix the record was written before the wake port opened, so that one ring went nowhere
+        and the console never looked: test_restart_a_real_console hung on it (R15062)."""
+        import threading
+        from unittest import mock
+        from brickyard import launcher, wakeup
+        from brickyard.ui import __main__ as uimain
+        from brickyard.ui import server as uiserver
+        real_write, real_make = console.write_record, uiserver.make_server
+        stopped = threading.Event()
+
+        def write_then_ask(fdir, *a, **kw):            # what the daemon does as soon as it reads the record
+            rec = real_write(fdir, *a, **kw)
+            console.atomic_write(console.request_path(fdir), json.dumps({'pid': rec['pid']}) + '\n')
+            wakeup.ring_console(console.runtime_dir(fdir))
+            return rec
+
+        def make(*a, **kw):
+            srv = real_make(*a, **kw)
+            srv.shutdown = stopped.set
+            srv.serve_forever = stopped.wait             # R11189: no deadline; before R15096 this waited forever
+            return srv
+        with mock.patch.object(launcher, 'child_of', return_value=os.getpid()), \
+                mock.patch.object(console, 'write_record', write_then_ask), \
+                mock.patch.object(uiserver, 'make_server', make), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            code = uimain.main(['--family-dir', self.fdir, '--port', '0', '--no-attach'])
+        self.assertEqual(code, launcher.RESTART)
+        self.assertFalse(os.path.exists(console.request_path(self.fdir)))   # taken by this console
+
     def test_no_record(self):
         ok, msg = console.restart(self.fdir)
         self.assertFalse(ok)

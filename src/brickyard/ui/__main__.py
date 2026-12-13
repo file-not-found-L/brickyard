@@ -213,6 +213,12 @@ def main(argv=None):
         restart['yes'] = True
         srv.push.close()                 # R14211: open pages hear `restart` and connect again to the new one
         threading.Thread(target=srv.shutdown, daemon=True).start()
+    # R15096: the wake port opens before console.json is written: the daemon asks for a restart as soon as it
+    # reads the record and rings once (daemon/console.restart); a ring before the port is open is lost for good
+    try:
+        print(f'  pages told of changes on 127.0.0.1:{srv.push.start()} (no timer)', flush=True)
+    except OSError as e:
+        print(f'ui: no wake socket ({e!r}); open pages update after their own actions only', file=sys.stderr)
     try:   # lets the daemon restart this console when the user approves it (daemon/console.py)
         from ..daemon.console import modules_keeper, restart_asked, write_record
         args = [x for x in argv if not _is_flag(x, '--detach', *_OPEN_FLAGS)]   # a restart opens no page
@@ -225,10 +231,6 @@ def main(argv=None):
             srv.push.hooks.append(lambda: restart_asked(fdir, rec) and not restart and on_restart())
     except OSError as e:
         print(f'ui: could not write _runtime/console.json ({e}); the daemon cannot restart this console', file=sys.stderr)
-    try:
-        print(f'  pages told of changes on 127.0.0.1:{srv.push.start()} (no timer)', flush=True)
-    except OSError as e:
-        print(f'ui: no wake socket ({e!r}); open pages update after their own actions only', file=sys.stderr)
     from ..daemon.cli import mark_live      # items waiting on a console restart are live now (board R300)
     mark_live(fdir, 'console')
     if a.host not in ('127.0.0.1', 'localhost', '::1'):
