@@ -800,9 +800,6 @@ class GlobalModulesTest(unittest.TestCase):
         allowed = {
             'ui/demo.py': 'builds a new demo board, as `ab init` does',
             'ui/boardconn.py': 'names the board folder for the service client (SvcBoard), opens nothing',
-            # R15248 (R14993-C) moves these to the service; drop each once it no longer matches
-            'ui/server.py': 'R15248: board_families, retire_marks, state_sig, gitserve items',
-            'ui/famadmin.py': 'R15248: counting a family\'s cards',
         }
         pat = re.compile(r'(?<![\w.])Board\(|[\'"]_board[\'"]|'
                          r'(?:paths\([^)]*\)|(?<![\w.])p|self\.p)\[[\'"](?:board|proposals)[\'"]\]')
