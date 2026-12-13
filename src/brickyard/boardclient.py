@@ -119,6 +119,10 @@ def post(fdir, path, body, timeout=TIMEOUT_S):
     if status == 200:
         return reply
     msg = reply.get('error') or f'http {status}'
+    if status == 400 and msg.startswith('method: one of'):
+        # R14986: a service still on older code (its launcher restarts it on the new code by itself): not answered
+        raise ServiceError(f'the board service of {os.path.basename(home)} (pid {rec.get("pid")}) does not know '
+                           f'{body.get("method")!r} yet (older code; it restarts on new code by itself): {msg}')
     if status == 409:
         raise Conflict(msg)
     e = BoardError(msg)

@@ -304,6 +304,8 @@ class OwnerAbTest(ServerBase):
             self.assertEqual(len(view['events']), n + 1)
             self.assertEqual(view['items'][b['id']]['t'], at)
             self.assertEqual(sent, [n, 1])              # the second round got only the new event
+            with self.assertRaises(boardclient.ServiceError):   # a service on older code: not answered (exit 5)
+                boardclient.call(self.bdir, 'no_such_call')
         self.assertEqual([r for r in made if r.startswith(self.bdir)], [])
         self.assertIn('folded', self.ok('compact', '--after', '1s'))
 
