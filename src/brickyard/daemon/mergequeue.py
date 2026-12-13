@@ -452,18 +452,22 @@ def probe(info, path, tests, names, timeout):
             'output': '' if ok else failure_text(out)}
 
 
-_NOT_FOUND_RE = re.compile(r'^ERROR: not found: (.+?)\s*$', re.M)
+_NOT_FOUND_RE = re.compile(r'^ERROR: (?:file or directory )?not found: (.+?)\s*$', re.M)
 
 
 def not_found(out, path, names):
     """R14830: those of `names` pytest reports as `ERROR: not found:` (absolute, or relative to `path`): tests
-    that do not exist in that checkout (a branch added them). pytest then runs none of the names (exit 4)."""
+    that do not exist in that checkout (a branch added them). pytest then runs none of the names (exit 4).
+    R14835: also `ERROR: file or directory not found: <file>`, a test file the branch adds: all names in it."""
     root = os.path.abspath(path).replace('\\', '/').rstrip('/').lower() + '/'
     seen = set()
     for m in _NOT_FOUND_RE.finditer(out or ''):
         s = m.group(1).replace('\\', '/')
         seen.add(s[len(root):] if s.lower().startswith(root) else s)
-    return [n for n in names if n.replace('\\', '/') in seen]
+    def gone(n):
+        n = n.replace('\\', '/')
+        return n in seen or n.split('::', 1)[0] in seen
+    return [n for n in names if gone(n)]
 
 
 def base_path(repo):

@@ -639,6 +639,16 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(res[0]['failed_names'], ['tests/test_x.py::test_new'])
         self.assertEqual(res[1]['failed_names'], ['tests/test_x.py::test_y'])
 
+    def test_not_found_reads_pytest_output(self):
+        """R14830/R14835: a node id pytest reports `not found` (absolute path), and every test of a file it reports
+        `file or directory not found` (a test file the branch adds); a test still there is not listed."""
+        base = os.path.join(self.repo, 'x-basecheck')
+        out = ('no tests ran in 2.60s\nERROR: not found: ' + os.path.join(base, 'tests', 'test_b.py') +
+               '::C::test_a\n(no match in any of [<Module test_b.py>])\n\n'
+               'ERROR: file or directory not found: tests/test_gone.py\n')
+        names = ['tests/test_b.py::C::test_a', 'tests/test_b.py::C::test_kept', 'tests/test_gone.py::test_q']
+        self.assertEqual(mergequeue.not_found(out, base, names), [names[0], names[2]])
+
     def test_base_and_branch_both_broken(self):
         """R8890: base fails test_y, a branch also fails test_z: that branch is bisected and handed back for
         test_z only; the others wait as base_broken (base still fails test_y), nothing lands."""
