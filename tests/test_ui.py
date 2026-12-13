@@ -179,6 +179,10 @@ class ServerBase(unittest.TestCase):
         self.c = Client(self.srv)
 
     def tearDown(self):
+        # R15292: an open /api/events stream's handler thread (a daemon thread: server_close does not join it)
+        # reads board.jsonl for its summary after each `changed`; end the streams first (close waits until every
+        # stream has left), or on Windows that open file keeps the temp dir from being removed
+        self.srv.push.close()
         self.srv.shutdown()
         self.srv.server_close()
         self.tmp.cleanup()
