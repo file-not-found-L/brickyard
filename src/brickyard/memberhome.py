@@ -21,7 +21,15 @@ Layout under `home` (prepare):
 This machine's own budget (never the host's): runner.json's max_concurrent_turns and usd_per_day are the policy
 overrides the executor ticks with (load_policy(..., overrides)); the member's own policy file gives the rest.
 The member name is the host's (its cards reply names whose token this is), so RemoteBoard starts the cards
-assigned to them."""
+assigned to them. Card worktrees: policy `worktrees` '*' = home/repo, in home/wt/<id> (R14569, policy_overrides).
+
+Self-update (R14574, the runner's R10306-1 / R10306-3 / R14214): `daemon executor --member` outside a launcher is
+the launcher (supervise): it pulls the clone and starts the executor as its child on the clone's brickyard. Every
+poll_s after a tick the child asks the host's cards reply for host.code (the sha members clone); one the clone is
+not on is pulled (only with no live instance, while it runs from the clone); a HEAD other than the one it started
+on, with no live instance, exits RESTART and the launcher starts it on the new code. A 409 "this host speaks api N"
+from a newer host does the same at once. Dependencies are installed only when the clone's pyproject changed
+(sync_deps, home/deps.json). `python -m brickyard.runner run` is a shell that starts this same launcher."""
 import json
 import os
 import re
@@ -44,14 +52,15 @@ DEFAULTS = {
     'name': None,                  # this machine's name (default: the host name)
     'max_concurrent_turns': 1,
     'usd_per_day': None,           # null: no cap
-    'poll_s': 30,
-    'hold_s': memberwork.HOLD_MAX_S,   # R10318: ask the host to hold the cards call this long (0: plain polling)
+    'poll_s': 30,                  # R14574: ask the host which code its members clone (host.code) this often
+    'update_s': 300,               # R10306-1: a host that names no code sha: pull the clone this often (0: never)
+    # R14574: the runner's own keys, still accepted so an old runner.json loads; the executor does not read them
+    # (its heartbeats, leases, agent command and turn limits are the daemon's own)
+    'hold_s': memberwork.HOLD_MAX_S,
     'heartbeat_s': 120,
     'lease_s': memberwork.MEMBER_LEASE_S,
     'turn_timeout_s': 3600,
-    'agent': None,                 # the agent command (brief on stdin); null: Repo.default_agent
-    'update_s': 300,               # R10306-1: check the clone for a new master this often when idle (0: never);
-                                   # R14214: only until the host names its code sha in a cards reply
+    'agent': None,
 }
 PRE_PUSH = """#!/bin/sh
 # brickyard member machine (R9179): this clone pushes only card branches ab/<id>, never master or another branch
@@ -218,52 +227,6 @@ class Repo:
                 git(['worktree', 'add', '--no-track', '-b', branch, path, start], cwd=self.path)
         return path
 
-    def adapter(self):
-        """-> adapter.json of the adapter adapters/default_runtime.json names, from this clone."""
-        with open(os.path.join(self.path, 'adapters', 'default_runtime.json'), encoding='utf-8') as fh:
-            folder = os.path.dirname(json.load(fh)['adapter'].split(':')[0])
-        with open(os.path.join(self.path, folder, 'adapter.json'), encoding='utf-8') as fh:
-            return json.load(fh)
-
-    def pick_args(self):
-        """R10226: -> the adapter's `runner_pick` ({'model'|'effort': [arg, ...] with '{}' for the value,
-        'refused': {'model'|'effort': regex of the agent's output when this machine cannot take it}}), else {}."""
-        try:
-            spec = self.adapter().get('runner_pick')
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return {}
-        return spec if isinstance(spec, dict) else {}
-
-    def own_picks(self):
-        """R12888-1 (R12926): -> {'model'?, 'effort'?} this member's own console starts its work with by default:
-        the model of this machine's accounts file (the console's `Default (<model>)`; none = the CLI's own) and
-        the clone adapter's `default_effort` (`Default (medium)`). A card's model / effort is the owner's own
-        setting and never reaches here (memberwork._row)."""
-        from . import accounts
-        out = {}
-        try:
-            m = accounts.model()
-        except (OSError, ValueError, TypeError, AttributeError):
-            m = None
-        try:
-            e = self.adapter().get('default_effort')
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            e = None
-        for k, v in (('model', m), ('effort', e)):
-            if isinstance(v, str) and v.strip():
-                out[k] = v.strip()
-        return out
-
-    def default_agent(self):
-        """-> the `runner_agent` command of the adapter adapters/default_runtime.json names, from this clone."""
-        try:
-            cmd = self.adapter()['runner_agent']
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
-            raise MemberError(f'no agent command: set "agent" in the config (the clone names none: {e!r})') from None
-        if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd)):
-            raise MemberError('the adapter\'s runner_agent is not a list of strings: set "agent" in the config')
-        return cmd
-
     def email(self):
         """R12041: -> the user.email the agents' commits in this clone carry (its own config, else the global
         one), '' when none is set."""
@@ -276,9 +239,10 @@ class Repo:
         return git(['rev-parse', 'HEAD'], cwd=self.path)
 
     def code_root(self):
-        """R10306-1: -> <clone>/src when the clone is brickyard's own repository (the executor can run from it)."""
+        """R10306-1: -> <clone>/src when the clone is brickyard's own repository with this module (the executor can
+        run from it)."""
         src = os.path.join(self.path, 'src')
-        return src if os.path.isfile(os.path.join(src, 'brickyard', 'runner.py')) else None
+        return src if os.path.isfile(os.path.join(src, 'brickyard', 'memberhome.py')) else None
 
     def drop(self, item_id):
         path = os.path.join(self.home, 'wt', item_id)
@@ -383,10 +347,23 @@ def family_dir(cfg):
     return os.path.join(cfg['home'], cfg['family'])
 
 
-def policy_overrides(cfg):
+def policy_overrides(cfg, base=None):
     """-> what the executor's policy takes from runner.json over the member's own policy file: this machine's
-    budget (max_concurrent_turns, usd_per_day; never the host's)."""
-    return {'max_concurrent_turns': int(cfg['max_concurrent_turns']), 'usd_per_day': cfg['usd_per_day']}
+    budget (max_concurrent_turns, usd_per_day; never the host's), and R14569's card worktrees: every workload's
+    (key '*') come from the code clone home/repo, in home/wt/<id> on ab/<id> from origin/<base>."""
+    wt = {'repo': os.path.join(cfg['home'], 'repo'), 'dir': os.path.join(cfg['home'], 'wt')}
+    if base:
+        wt['base'] = base
+    return {'max_concurrent_turns': int(cfg['max_concurrent_turns']), 'usd_per_day': cfg['usd_per_day'],
+            'worktrees': {'*': wt}}
+
+
+API_REFUSED_RE = re.compile(r'this host speaks api (\d+)')    # memberwork.check_api's 409 (R10306-3)
+
+
+class Restart(MemberError):
+    """R14574: prepare found new code to run (the host refused this api, the clone has a newer HEAD): the executor
+    exits with launcher.RESTART."""
 
 
 class Home:
@@ -408,6 +385,110 @@ class Home:
         self.started = clock()
         self.stopped = False
         self.remote_path = os.path.join(cfg['home'], 'remote', 'executor.json')
+        # R14574 (the runner's self-update, R10306-1 / R14214): see check_code
+        self.started_head = None    # the clone's HEAD this process started on; None: no self-update
+        self.checked_code = None    # the last host.code pulled for (once per sha: a clone on another base never
+        self.next_check = 0.0       # gets it)
+        self.next_pull = 0.0        # an older host naming no sha: pull every update_s
+        self.restarting = False     # restart_due said yes: the status is not marked stopped
+
+    def enable_self_update(self):
+        """Only when this process runs the clone's brickyard (the launcher started it so): -> whether it is on.
+        The HEAD is read before prepare's pull, so a pull that brings new code makes the first check restart."""
+        root = self.repo.code_root()
+        if not root or os.path.normcase(os.path.abspath(root)) != os.path.normcase(PKG_ROOT):
+            return False
+        self.started_head = self.repo.head()
+        return True
+
+    def idle(self):
+        """-> no live instance of this executor (the clone's files may change under none of them)."""
+        from .daemon.registry import Registry
+        return not Registry(self.fdir, dry_run=True).active()
+
+    def pull_code(self):
+        """Pull the code clone (card worktrees start from its origin/<base>). While the executor runs from the
+        clone only when idle: the files of live code must not change under it. -> whether it pulled."""
+        if self.started_head and not self.idle():
+            return False
+        try:
+            self.repo.pull()
+        except (MemberError, OSError, subprocess.SubprocessError) as e:
+            self.say('update', f'could not update the code clone: {e} (tried again later)')
+            return False
+        self.clear('update')
+        return True
+
+    def restart_due(self):
+        """-> True when the clone's HEAD is not the one this process started on and no instance runs."""
+        if not self.started_head:
+            return False
+        try:
+            head = self.repo.head()
+        except (MemberError, OSError, subprocess.SubprocessError):
+            return False
+        if head == self.started_head or not self.idle():
+            return False
+        self.restarting = True
+        self.out(f'[{time.strftime("%H:%M:%S")}] new code {head[:8]} in the clone and no card in hand: restarting '
+                 'on it')
+        return True
+
+    def check_code(self):
+        """After a tick, every poll_s: the host's cards reply names the sha its members clone (host.code,
+        memberwork.code_head). One the clone is not on -> pull it (once per sha); an older host naming none ->
+        pull every update_s. -> True when the executor should exit RESTART now (restart_due)."""
+        now = self.clock()
+        if now >= self.next_check:
+            self.next_check = now + int(self.cfg['poll_s'])
+            from .remote import RemoteError
+            try:
+                sha = (self.call('/api/member/cards').get('host') or {}).get('code')
+            except RemoteError:
+                sha = None      # the tick's own call shows the host trouble
+            else:
+                if isinstance(sha, str) and sha:
+                    if sha != self.checked_code:
+                        try:
+                            on = self.repo.head() == sha
+                        except (MemberError, OSError, subprocess.SubprocessError):
+                            on = False
+                        if on or self.pull_code():
+                            self.checked_code = sha
+                elif int(self.cfg.get('update_s') or 0) > 0 and now >= self.next_pull:
+                    if self.pull_code():
+                        self.next_pull = now + int(self.cfg['update_s'])
+        return self.restart_due()
+
+    def api_refused(self, error):
+        """R10306-3: the host refused this executor's api number (409, memberwork.check_api): a newer host -> pull
+        the clone and restart on a new HEAD when idle; else say why it cannot. -> True when it restarts now."""
+        m = API_REFUSED_RE.search(str(error or ''))
+        if not m:
+            return False
+        host_api, ours = int(m.group(1)), memberwork.API_VERSION
+        head = f'the host board speaks api {host_api}, this executor api {ours}'
+        if host_api < ours:
+            self.say('api', f'{head}: the owner\'s brickyard is older than this one; asked again every tick until '
+                            'they update')
+            return False
+        if not self.started_head:
+            self.say('api', f'{head}: this executor does not run from its clone ({PKG_ROOT}), so it cannot update '
+                            'itself: update brickyard on this machine and start it again')
+            return False
+        if self.pull_code() and self.restart_due():
+            return True
+        self.say('api', f'{head}: pulled the clone, but no newer code there yet (or a card in hand); checked again '
+                        'every tick')
+        return False
+
+    def should_restart(self, error=None):
+        """The executor loop's question after every tick (and after_tick): -> True: exit RESTART now."""
+        if error is not None and self.api_refused(error):
+            return True
+        if error is None:
+            self.clear('api')
+        return self.check_code()
 
     def call(self, path, body=None):
         if self._call is not None:
@@ -471,6 +552,8 @@ class Home:
             got = self.call('/api/member/cards')
         except RemoteError as e:
             self.contacted(False, str(e))
+            if self.api_refused(e):
+                raise Restart(str(e)) from None
             raise MemberError(f'the host board at {self.cfg["url"]} did not answer: {e}') from None
         self.contacted(True, 'answered')
         member = got.get('member')
@@ -479,18 +562,31 @@ class Home:
                               'brickyard is older than this executor; asked again at the next start')
         return member
 
-    def prepare(self):
+    def prepare(self, self_update=False):
         """Clones up to date, the family folder, the member name, the RemoteBoard settings file. -> (family_dir,
-        settings path, policy overrides). A code clone that cannot be pulled raises (nothing to work in)."""
+        settings path, policy overrides). A code clone that cannot be pulled raises (nothing to work in).
+        self_update (R14574, the launcher's child): when it runs from the clone, restart on new code it pulls, and
+        install the clone's dependencies when they changed (sync_deps); a host refusing this api raises Restart
+        when the pull brought newer code."""
         os.makedirs(self.fdir, exist_ok=True)
+        if self_update and os.path.isdir(os.path.join(self.repo.path, '.git')):
+            self.enable_self_update()
         self.repo.pull()
+        if self_update and not self.started_head:
+            self.enable_self_update()       # the first start: the clone came with this pull
+        if self.started_head:
+            sync_deps(self.repo.path, self.cfg['home'], out=self.out)
+            try:
+                self.checked_code = self.repo.head()
+            except MemberError:
+                pass
         self.adopt_old_knowledge()
         self.pull_knowledge()
         self.check_identity()
         self.member = self.ask_member()
         write_json(self.remote_path, self.settings())
         self.save_status()
-        return self.fdir, self.remote_path, policy_overrides(self.cfg)
+        return self.fdir, self.remote_path, policy_overrides(self.cfg, self.repo.base)
 
     # ---- after every tick
     def save_status(self, working=(), spent=0.0, every_s=None):
@@ -525,6 +621,73 @@ class Home:
         else:
             self.clear('budget')
         self.save_status(working, spent, every_s)
+
+
+# ------------------------------------------------------------------ self-update (R10306-1, R14574)
+def clone_deps(clone):
+    """-> the [project] dependencies of the clone's pyproject.toml, sorted."""
+    import tomllib
+    with open(os.path.join(clone, 'pyproject.toml'), 'rb') as fh:
+        deps = (tomllib.load(fh).get('project') or {}).get('dependencies') or []
+    return sorted(str(d) for d in deps)
+
+
+def pip_install(deps):
+    import sys
+    return subprocess.call([sys.executable, '-m', 'pip', 'install', *deps], **quiet_kw())
+
+
+def sync_deps(clone, home, install=pip_install, out=print):
+    """Install the clone's dependencies only when they differ from the ones installed last (home/deps.json).
+    -> True installed / recorded, False unchanged, None failed or no pyproject."""
+    try:
+        deps = clone_deps(clone)
+    except (OSError, ValueError):
+        return None
+    path = os.path.join(home, 'deps.json')
+    try:
+        with open(path, encoding='utf-8') as fh:
+            if json.load(fh) == deps:
+                return False
+    except (OSError, ValueError):
+        pass
+    if deps:
+        out(f'executor: the clone\'s dependencies changed: pip install {" ".join(deps)}')
+        rc = install(deps)
+        if rc:
+            out(f'executor: installing them failed (exit {rc}); going on, tried again at the next start')
+            return None
+    write_json(path, deps)
+    return True
+
+
+def executor_argv(config_path, extra=()):
+    """-> the daemon's arguments of a member's executor on runner.json `config_path`."""
+    return ['executor', '--member', config_path, *extra]
+
+
+def supervise(cfg, argv, call=subprocess.call, out=print):
+    """R14574 (the runner's launcher, R10306-1): pull the clone and start `python -m brickyard.daemon <argv>` (the
+    executor) as a child on the clone's brickyard (PYTHONPATH=<clone>/src; else on this copy), cwd home (a brickyard
+    folder in the member's current directory would come before PYTHONPATH), one launcher per home
+    (home/launcher.lock). Its exit RESTART (new code, no card in hand) starts it again. -> the child's exit code."""
+    import sys
+    from . import launcher
+    repo = Repo(cfg['repo'], cfg['home'], cfg['base'], git_env(cfg))
+
+    def command(n):
+        try:
+            repo.pull()
+        except MemberError as e:
+            out(f'executor: could not update the clone ({e}); starting on what it has')
+        root = repo.code_root() or PKG_ROOT
+        if n:
+            out(f'executor: restarting on the clone\'s new code ({root})')
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (root, os.environ.get('PYTHONPATH')) if p))
+        os.makedirs(cfg['home'], exist_ok=True)
+        return [sys.executable, '-m', 'brickyard.daemon', *argv], env, cfg['home']
+    return launcher.supervise(command, os.path.join(cfg['home'], 'launcher.lock'), call=call, out=out,
+                              name='executor launcher')
 
 
 def console_status(config=None, clock=time.time):

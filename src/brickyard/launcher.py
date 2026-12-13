@@ -1,9 +1,10 @@
-"""One way to restart brickyard's long-lived processes (R10306-4): the daemon, the console and a member's runner.
+"""One way to restart brickyard's long-lived processes (R10306-4): the daemon, the console and a member's executor.
 
-`python -m brickyard.daemon run`, `python -m brickyard.ui` (serving) and `python -m brickyard.runner run` are each a
-small launcher. It starts the program proper as a child process and waits for it. A child that wants to run newer
-code exits with RESTART; the launcher then starts a fresh child, the command worked out again (the configured run
-copy, the runner's clone), so the new code is what loads. Any other exit code ends the launcher with that code (a
+`python -m brickyard.daemon run`, `python -m brickyard.ui` (serving) and `python -m brickyard.daemon executor
+--member` (R14574: a member's machine; `python -m brickyard.runner run` starts the same, memberhome.supervise) are
+each a small launcher. It starts the program proper as a child process and waits for it. A child that wants to run
+newer code exits with RESTART; the launcher then starts a fresh child, the command worked out again (the configured
+run copy, the member's code clone), so the new code is what loads. Any other exit code ends the launcher with that code (a
 crash is left to whatever started the launcher: the watchdog, a container's restart policy).
 
 One at a time: the launcher holds a lock file for its whole life, and it starts the next child only after the

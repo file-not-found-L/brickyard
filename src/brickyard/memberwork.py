@@ -89,7 +89,7 @@ def version():
 
 def check_api(body):
     got = body.get('api')
-    if got != API_VERSION:     # 'this host speaks api N' is read by runner.API_REFUSED_RE (R10306-3): keep it
+    if got != API_VERSION:     # 'this host speaks api N' is read by memberhome.API_REFUSED_RE (R10306-3): keep it
         raise MemberApiError(f'client api {got!r}, this host speaks api {API_VERSION}: update brickyard on the '
                              f'machine that calls it (server version {version()["version"]})', 409)
 

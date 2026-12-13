@@ -465,7 +465,10 @@ def cmd_executor(a, fdir):
     (boardport.RemoteBoard, kept across ticks: its event cursor). A host it cannot reach skips that tick.
     R14531: `--member [runner.json]` = a member's machine (memberhome.Home): the clones, the family folder, the
     member name and the settings file come from the runner's config, this machine's budget overrides the policy,
-    and status.json is rewritten after every tick for the member's console."""
+    and status.json is rewritten after every tick for the member's console. R14574: `--member` without --once is
+    the launcher (memberhome.supervise) and its child the executor proper, which exits RESTART on new code
+    (memberhome.Home.should_restart)."""
+    from .. import launcher
     from .boardport import RemoteBoard, remote_config
     from . import loaded
     # R14600: the code this process runs, read before prepare() pulls the clone (what it imported is the old HEAD's)
@@ -473,12 +476,20 @@ def cmd_executor(a, fdir):
     home, over = None, None
     if a.member:
         from .. import memberhome
+        under = launcher.child_of()      # removed from the environment: the instances must not inherit it
         try:
-            home = memberhome.Home(memberhome.load_config(a.member))
-            fdir, a.remote, over = home.prepare()
+            cfg = memberhome.load_config(a.member)
+            if under is None and not (a.once or a.dry_run):
+                return memberhome.supervise(cfg, getattr(a, 'raw_argv', None) or sys.argv[1:])
+            home = memberhome.Home(cfg)
+            fdir, a.remote, over = home.prepare(self_update=under is not None)
+        except memberhome.Restart:
+            return launcher.RESTART
         except (memberhome.MemberError, ValueError) as e:
             print(f'executor: {e}', file=sys.stderr)
             return 2
+        if home.restart_due():           # the start's pull brought new code
+            return launcher.RESTART
     elif not a.remote:
         print('executor: give --remote <settings file> or --member [runner.json]', file=sys.stderr)
         return 2
@@ -499,11 +510,16 @@ def cmd_executor(a, fdir):
                 print(f'executor: {e}', file=sys.stderr)
             if home is not None:
                 home.after_tick(err, every_s=int(max(1.0, a.every)) * 2)
+                if not a.once and home.should_restart(err):
+                    home.save_status()
+                    return launcher.RESTART
             if a.once:
                 return 0 if err is None else 1
             time.sleep(max(1.0, a.every))
+    except KeyboardInterrupt:
+        return 0
     finally:
-        if home is not None:      # R10582: the console says "stopped" at once, not when the status goes stale
+        if home is not None and not home.restarting:   # R10582: the console says "stopped" at once
             home.stopped = True
             home.save_status()
 
