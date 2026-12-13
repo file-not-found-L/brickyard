@@ -160,6 +160,17 @@ class ServerBase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.fdir = make_family(self.tmp.name, {'max_total': 4, 'usd_per_day': 10,
                                                      'scale_by_backlog': False})
+        # R15208: the state's `gateway` box reads ~/.mcp-gateway/state/<pid>.json of the machine's live gateways
+        # (rewritten with every MCP call, and dead-pid files deleted): an empty dir of the test's own instead
+        gw = os.path.join(self.tmp.name, 'mcp-gateway')
+        env = mock.patch.dict(os.environ, {'MCP_GATEWAY_STATE_DIR': os.path.join(gw, 'state')})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('MCP_GATEWAY_STATE', None)
+        legacy = mock.patch('brickyard.ui.views_settings._legacy_state_file',
+                            lambda: os.path.join(gw, 'state.json'))
+        legacy.start()
+        self.addCleanup(legacy.stop)
         self.board = Board(os.path.join(self.fdir, '_board'))
         self.rt = FakeRuntime() if self.runtime else None
         self.srv = make_server(self.fdir, port=0, runtime=self.rt)
