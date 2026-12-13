@@ -564,7 +564,7 @@ class FollowUpTest(ServerBase):
         code, r, _ = self.c.post('/api/quote', {'id': tid, 'text': 'match this mockup',
                                                 'images': [{'name': 'mock.png', 'data': png}]})
         self.assertEqual(code, 200)
-        att = os.path.join(self.fdir, '_board', 'attachments')
+        att = os.path.join(self.fdir, '_runtime', 'attachments')   # R15289
         files = sorted(os.listdir(att))
         self.assertEqual(len(files), 1)
         self.assertTrue(files[0].endswith('.png'))

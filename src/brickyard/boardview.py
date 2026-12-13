@@ -53,6 +53,13 @@ def open_board(fdir):
     return Board(paths(fdir)['board'])
 
 
+def read_proposals(fdir):
+    """R15289: reconcile's recorded proposals (_board/proposals.json) for the service's own Snapshot: the Alerts
+    view's approve / reject rows. Read here, in the service's process; the console only gets the built views."""
+    from .control.common import paths, read_json
+    return read_json(paths(fdir)['proposals'], {}) or {}
+
+
 def etag_of(value):
     raw = json.dumps(value, ensure_ascii=False, sort_keys=True).encode('utf-8')
     return '"' + hashlib.sha1(raw).hexdigest() + '"'

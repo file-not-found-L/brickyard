@@ -4,7 +4,7 @@ import os
 import re
 
 from ..board import CLAIMABLE, host_tasks, is_user_task
-from ..control.common import paths, read_json, now as _now
+from ..control.common import paths, now as _now
 from ..control.reconcile import (DEFAULT_POLICY as CONTROL_DEFAULTS, load_policy as load_control_policy, local_view,
                                  reconcile)
 from ..daemon.policy import load_policy as load_daemon_policy
@@ -66,7 +66,8 @@ class Snapshot:
         self.board = board
         if board is None:
             self.live_doc, self.view, _ = reconcile(self.fdir, self.now, cpol, write=False)
-            self.saved = read_json(self.p['proposals'], {}) or {}
+            from ..boardview import read_proposals   # R15289: the service's side reads the board folder
+            self.saved = read_proposals(self.fdir)
         else:
             self.view = local_view(self.fdir, self.now, cpol, board)
             self.live_doc, self.saved = {'proposals': [], 'cleared': []}, {}

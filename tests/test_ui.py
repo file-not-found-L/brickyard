@@ -1246,7 +1246,8 @@ class ServerTest(ServerBase):
         code, res, _ = self.c.post('/api/submit', {'text': 'look at this', 'to': 'scripts',
                                                    'images': [{'name': 'shot.png', 'data': png}]})
         self.assertEqual(code, 200)
-        att = os.path.join(self.fdir, '_board', 'attachments')
+        att = os.path.join(self.fdir, '_runtime', 'attachments')   # R15289: a local file, not under _board/
+        self.assertFalse(os.path.exists(os.path.join(self.fdir, '_board', 'attachments')))
         files = sorted(os.listdir(att))
         self.assertEqual(len(files), 1)
         self.assertTrue(files[0].endswith('.png'))

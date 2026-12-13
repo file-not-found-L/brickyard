@@ -51,8 +51,11 @@ TITLE_MAX = 90
 _print_lock = threading.Lock()
 
 # Images the user attaches to a task in the console. We keep the framework vendor-neutral: the console
-# saves each image as a file under _board/attachments/ and references its absolute path in the task body,
+# saves each image as a file under _runtime/attachments/ and references its absolute path in the task body,
 # so the worker simply opens it with its own Read tool (which renders images). No model/runtime coupling.
+# R15289: not board data (no card names it but by path, the service never reads it): a file on this machine,
+# beside the daemon's other local files, so the console writes nothing under _board/.
+ATTACH_DIR = 'attachments'
 IMAGE_EXT = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp'}
 MAX_IMAGES = 8
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -60,7 +63,7 @@ _DATA_URL = re.compile(r'data:([\w.+/-]+);base64,(.*)$', re.DOTALL)
 
 
 def _save_images(fdir, images):
-    """Decode base64 data-URL images from the console into _board/attachments/, return their absolute paths.
+    """Decode base64 data-URL images from the console into _runtime/attachments/, return their absolute paths.
     `images`: list of {name?, data} (data = a `data:image/...;base64,...` URL). Raises UsageError on bad input."""
     if not images:
         return []
@@ -68,7 +71,7 @@ def _save_images(fdir, images):
         raise UsageError('images must be a list')
     if len(images) > MAX_IMAGES:
         raise UsageError(f'too many images (max {MAX_IMAGES})')
-    out_dir = os.path.join(paths(fdir)['board'], 'attachments')
+    out_dir = os.path.join(runtime_dir(fdir), ATTACH_DIR)
     os.makedirs(out_dir, exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S')
     saved = []
@@ -390,7 +393,7 @@ def _board(fdir):
     from .boardconn import for_family
     b = for_family(fdir).board()
     if not b.exists():
-        raise ControlError(f'no board in {paths(fdir)["board"]} (python -m brickyard --board … init)')
+        raise ControlError(f'no board in family {os.path.abspath(fdir)} (python -m brickyard --board … init)')
     return b
 
 
@@ -757,6 +760,16 @@ def rewind_read(fdir, key):
     return {'id': key}
 
 
+def _daemon_cap(fdir):
+    """The daemon policy's max_total (None: none, or a broken policy.json, as Snapshot.dpol). R15289: read from the
+    policy alone, not a board-less Snapshot (that one is the service's: it reads the board folder)."""
+    from ..daemon.policy import load_policy as load_daemon_policy
+    try:
+        return (load_daemon_policy(fdir) or {}).get('max_total')
+    except Exception:
+        return None
+
+
 def decide(fdir, item_id, decision, note=None):
     """approve / reject through the daemon's path: a reconcile proposal (control decide), else a held daemon
     action (recorded in decisions.jsonl, used once at the next tick)."""
@@ -765,8 +778,7 @@ def decide(fdir, item_id, decision, note=None):
     from ..control.reconcile import decide as control_decide, load_policy
     from ..daemon.cli import cmd_decide
     try:   # a reconcile proposal; the refresh uses the daemon's cap, as a tick does
-        snap = Snapshot(fdir)
-        pol = load_policy(fdir, {'max_total': (snap.dpol or {}).get('max_total')})
+        pol = load_policy(fdir, {'max_total': _daemon_cap(fdir)})
         control_decide(fdir, item_id, decision, by=USER, note=note or None, policy=pol)
         return {'id': item_id, 'decision': decision, 'message': f'{item_id}: {decision}d (reconcile proposal)'}
     except ControlError:
@@ -784,9 +796,8 @@ def decide(fdir, item_id, decision, note=None):
 
 def reconcile(fdir):
     """Re-run reconcile (with the daemon policy's cap, as a tick does) and record the proposals."""
-    snap = Snapshot(fdir)
     from ..control.reconcile import load_policy
-    cpol = load_policy(fdir, {'max_total': (snap.dpol or {}).get('max_total')})
+    cpol = load_policy(fdir, {'max_total': _daemon_cap(fdir)})
     doc, _, _ = _reconcile(fdir, policy=cpol, write=True)
     return {'open': sum(1 for p in doc['proposals'] if p['state'] == 'open')}
 

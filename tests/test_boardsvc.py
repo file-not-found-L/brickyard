@@ -788,6 +788,30 @@ class GlobalModulesTest(unittest.TestCase):
                         found.add(rel)
         self.assertEqual(sorted(found - set(allowed)), [])
 
+    def test_ui_never_opens_the_board_folder(self):
+        """R15289: no ui/ module opens a file under _board/ itself -- no Board(, no `_board` path, no
+        paths(...)['board' | 'proposals'] -- except where a reason is listed: reconcile's proposals are read by the
+        service's views (boardview.read_proposals), image attachments go to _runtime/attachments."""
+        import re
+        allowed = {
+            'ui/demo.py': 'builds a new demo board, as `ab init` does',
+            'ui/boardconn.py': 'names the board folder for the service client (SvcBoard), opens nothing',
+            # R15248 (R14993-C) moves these to the service; drop each once it no longer matches
+            'ui/server.py': 'R15248: board_families, retire_marks, state_sig, gitserve items',
+            'ui/famadmin.py': 'R15248: counting a family\'s cards',
+        }
+        pat = re.compile(r'(?<![\w.])Board\(|[\'"]_board[\'"]|'
+                         r'(?:paths\([^)]*\)|(?<![\w.])p|self\.p)\[[\'"](?:board|proposals)[\'"]\]')
+        found = set()
+        ui = os.path.join(SRC, 'brickyard', 'ui')
+        for fn in sorted(os.listdir(ui)):
+            if fn.endswith('.py'):
+                with open(os.path.join(ui, fn), encoding='utf-8') as fh:
+                    if pat.search(fh.read()):
+                        found.add('ui/' + fn)
+        self.assertEqual(sorted(found - set(allowed)), [])
+        self.assertIn('ui/demo.py', found)          # the pattern still sees a real one
+
 
 class EnsureTest(unittest.TestCase):
     def test_ensure_starts_once_and_then_sees_it_running(self):
