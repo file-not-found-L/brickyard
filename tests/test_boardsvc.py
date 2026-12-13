@@ -250,6 +250,328 @@ class OwnerAbTest(ServerBase):
         self.assertIn('no board service recorded', err)
 
 
+class OwnerMemberAcceptanceTest(ServerBase):
+    """R14812 (R14783-3) acceptance: the owner's machine as it runs now -- a real board service process, the daemon's
+    tick (the global half) and the owner executor (the working half: RemoteBoard with the owner token, over HTTP to
+    that service; this test process stands in for it, ownerexec.json names it) on the owner's family -- beside one
+    member executor on its own family folder (the console's address: it forwards /api/member/* to the service and
+    serves /git/). FakeRuntime plays each machine's agents; their `ab` and `handoff` run with the env their executor
+    gave them. One owner card (unassigned) and one member card (assigned to alice) go through each case side by side."""
+    runtime = False
+
+    def setUp(self):
+        super().setUp()
+        from polfile import write_policy
+        from test_boardport import SPEC as MEMBER_SPEC
+        from brickyard.daemon import ownerexec
+        from brickyard.daemon.boardport import RemoteBoard
+        from brickyard.runtime import FakeRuntime
+        self.tok = members.add(self.fdir, 'alice')
+        members.enable(self.fdir)
+        self.pol = {'max_total': 4, 'usd_per_day': 10.0, 'max_concurrent_turns': 4, 'scale_by_backlog': True}
+        write_policy(self.fdir, self.pol)
+        self.proc, rec = start_service(self.fdir, dict(os.environ, PYTHONPATH=SRC, **{launcher.ENV: '0'}))
+        self.svc = f'http://127.0.0.1:{rec["port"]}'
+        self.ort = FakeRuntime()
+        self.oport = RemoteBoard(ownerexec.owner_config(self.fdir), clock=time.time)
+        self.assertEqual(self.oport.cfg['url'], self.svc)
+        ownerexec.write_record(self.fdir, ['test'])      # the owner executor runs: the daemon leaves it the work
+        # the member's own folder has another name: a test's policy file has one section per family folder name
+        # (polfile), and the member's machine has its own policy
+        root = os.path.join(self.tmp.name, 'member')
+        self.mfam = os.path.join(root, '.planning', 'mfam')
+        os.makedirs(self.mfam)
+        os.makedirs(os.path.join(root, '.planning', 'mfam--scripts'))
+        with open(os.path.join(self.mfam, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write(MEMBER_SPEC)
+        write_policy(self.mfam, {'max_total': 3, 'usd_per_day': 10.0, 'max_concurrent_turns': 2})
+        self.mport = RemoteBoard({'url': self.c.base, 'family': 'fam', 'token': self.tok, 'member': 'alice',
+                                  'headers': FWD}, clock=time.time)
+        self.mrt = FakeRuntime()
+        # real instance ids are uuids; the fake's fake-<n> would give both machines a `fake-1`, and a hand-off names
+        # its writer by the writer's own id
+        ids = iter(range(1, 100))
+        self.mrt.new_instance_id = lambda: f'mfake-{next(ids)}'
+
+    def tearDown(self):
+        from brickyard import gitserve
+        self.proc.kill()
+        self.proc.wait(10)
+        for _ in range(gitserve.MAX_PROCS):     # test_gitserve R13789: transfers done before the folder goes
+            self.srv.git_slots.acquire()
+        super().tearDown()
+
+    # ---- the two machines' rounds
+    def daemon_tick(self):
+        from brickyard.daemon import tick
+        return tick(self.fdir, self.ort)
+
+    def owner_tick(self):
+        from brickyard.daemon import tick
+        return tick(self.fdir, self.ort, port=self.oport, executor=True)
+
+    def member_tick(self):
+        from brickyard.daemon import tick
+        return tick(self.mfam, self.mrt, port=self.mport, executor=True)
+
+    def rounds(self, n=1):
+        for _ in range(n):
+            self.daemon_tick()
+            self.owner_tick()
+            self.member_tick()
+
+    def on_host(self, inst):
+        from brickyard.daemon.boardport import wire
+        return f'm.alice.{wire(inst)}'
+
+    def owner_reg(self):
+        from brickyard.daemon.registry import Registry
+        return Registry(self.fdir)
+
+    def member_reg(self):
+        from brickyard.daemon.registry import Registry
+        return Registry(self.mfam)
+
+    @staticmethod
+    def starts(rt):
+        return [c for c in rt.calls if c['op'] == 'start']
+
+    @staticmethod
+    def sends(rt, inst):
+        return [c for c in rt.calls if c['op'] == 'send' and c['instance'] == inst]
+
+    def post_cards(self, owner='owner work', member='member work'):
+        o = self.board.post('request', 'scripts', 'user', owner)['id']
+        m = self.board.post('request', 'scripts', 'user', member)['id']
+        memberwork.assign(self.fdir, m, 'alice')
+        return o, m
+
+    def start_both(self):
+        """One card each, one round -> (owner card, member card, owner start call, member start call)."""
+        o, m = self.post_cards()
+        self.rounds()
+        (os_,), (ms,) = self.starts(self.ort), self.starts(self.mrt)
+        it = self.items()
+        self.assertEqual((it[o]['state'], it[o]['instance']), ('claimed', os_['instance']))
+        self.assertEqual((it[m]['state'], it[m]['instance']), ('claimed', self.on_host(ms['instance'])))
+        return o, m, os_, ms
+
+    # ---- what an instance runs
+    def _run(self, main, env, argv):
+        """`main(argv)` with the AB_* variables the executor gave the instance (`env`, its start's)."""
+        import contextlib
+        import io
+        from unittest import mock
+        from brickyard import remote
+        remote._CFG_MEMO.clear()
+        remote._GUARD_MEMO.clear()
+        out, err = io.StringIO(), io.StringIO()
+        sub = {k: v for k, v in env.items() if k.startswith('AB_')}
+        with mock.patch.dict(os.environ, sub), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            if 'AB_REMOTE' not in sub:
+                os.environ.pop('AB_REMOTE', None)     # the owner's instance: its own board, no host
+            rc = main(['--as', 'scripts', *argv])
+        return rc, out.getvalue(), err.getvalue()
+
+    def ab(self, env, *argv):
+        from brickyard import cli
+        rc, out, err = self._run(cli.main, env, argv)
+        self.assertEqual(rc, 0, f'ab {argv}: {err}{out}')
+        return out
+
+    def handoff(self, env, *argv):
+        from brickyard import handoff
+        rc, out, err = self._run(handoff.main, env, argv)
+        self.assertEqual(rc, 0, f'handoff {argv}: {err}{out}')
+        return out
+
+    def ask(self, env, cid):
+        import re
+        out = self.ab(env, 'post', '--to', 'user', '--kind', 'request', '--parent', cid, '--title',
+                      'which way, A or B?', '--body', 'context')
+        return re.search(r'R\d+', out).group(0)
+
+    def fields(self):
+        p = os.path.join(self.tmp.name, 'fields.json')
+        with open(p, 'w', encoding='utf-8') as fh:
+            json.dump({'conclusion': 'did it', 'explain': 'all fine', 'knowledge': 'none',
+                       'basis': [{'fact': 'none (test)', 'from': 'none'}]}, fh)
+        return p
+
+    # ---- the cases
+    def test_each_executor_claims_its_own_cards_and_the_daemon_starts_none(self):
+        o, m = self.post_cards()
+        self.daemon_tick()
+        self.assertEqual(self.starts(self.ort), [])                   # the global half starts nothing
+        self.assertEqual(self.items()[o]['state'], 'open')
+        self.rounds()
+        it = self.items()
+        self.assertEqual(it[o]['instance'], 'fake-1')                 # the owner's own instance name
+        self.assertEqual(it[m]['instance'], self.on_host('mfake-1'))  # the member's under m.alice.
+        self.assertEqual(self.owner_reg().instances['fake-1']['preclaimed'], o)
+        self.assertNotIn('AB_REMOTE', self.starts(self.ort)[0]['env'])          # the owner's `ab` reads its board
+        self.assertIn('AB_REMOTE', self.starts(self.mrt)[0]['env'])
+        self.assertIsNotNone(self.owner_reg().data.get('executor_tick'))
+        self.rounds()
+        self.assertEqual((len(self.starts(self.ort)), len(self.starts(self.mrt))), (1, 1))   # no double start
+
+    def test_a_users_answer_wakes_the_instance_that_asked_on_each_side(self):
+        o, m, os_, ms = self.start_both()
+        oi, mi = os_['instance'], ms['instance']
+        oq, mq = self.ask(os_['env'], o), self.ask(ms['env'], m)
+        self.ort.finish(oi)
+        self.mrt.finish(mi)
+        self.rounds()
+        self.assertEqual(self.owner_reg().instances[oi]['state'], 'active')     # parked, holding its card
+        self.assertEqual(self.member_reg().instances[mi]['state'], 'active')
+        self.board.done(oq, 'user', 'A', force=True)
+        self.board.done(mq, 'user', 'B', force=True)
+        self.daemon_tick()
+        self.assertEqual(self.sends(self.ort, oi), [])                # not the daemon's to wake any more
+        self.rounds()
+        (ow,), (mw,) = self.sends(self.ort, oi), self.sends(self.mrt, mi)
+        self.assertIn(oq, ow['text'])
+        self.assertIn(mq, mw['text'])
+        it = self.items()
+        self.assertEqual(it[oq]['delivered_to']['to'], 'instance:' + oi)
+        self.assertEqual(it[mq]['delivered_to']['to'], 'instance:' + self.on_host(mi))
+        self.assertEqual((len(self.starts(self.ort)), len(self.starts(self.mrt))), (1, 1))
+
+    def test_a_long_context_hands_each_card_to_a_successor(self):
+        o, m, os_, ms = self.start_both()
+        oi, mi = os_['instance'], ms['instance']
+        self.ort.finish(oi, context_tokens=160000)
+        self.mrt.finish(mi, context_tokens=160000)
+        self.rounds()
+        self.assertIn('rotation', self.sends(self.ort, oi)[-1]['text'])
+        self.assertIn('rotation', self.sends(self.mrt, mi)[-1]['text'])
+        self.handoff(os_['env'], 'write', '--doing', 'owner half', '--next', 'finish owner')
+        self.handoff(ms['env'], 'write', '--doing', 'member half', '--next', 'finish member')
+        self.ort.finish(oi)
+        self.mrt.finish(mi)
+        self.rounds()
+        (_, osucc), (_, msucc) = self.starts(self.ort), self.starts(self.mrt)
+        self.assertEqual(self.owner_reg().instances[osucc['instance']]['predecessor'], oi)
+        self.assertEqual(self.member_reg().instances[msucc['instance']]['predecessor'], mi)
+        self.assertEqual(self.owner_reg().instances[oi]['state'], 'stopped')
+        self.assertEqual(self.member_reg().instances[mi]['state'], 'stopped')
+        self.assertIn('next step: finish owner', self.handoff(osucc['env'], 'show', '--latest'))
+        self.assertIn('next step: finish member', self.handoff(msucc['env'], 'show', '--latest'))
+        self.handoff(osucc['env'], 'reclaim', '--latest')
+        self.handoff(msucc['env'], 'reclaim', '--latest')
+        self.rounds()
+        it = self.items()
+        self.assertEqual((it[o]['state'], it[o]['instance']), ('claimed', osucc['instance']))
+        self.assertEqual((it[m]['state'], it[m]['instance']), ('claimed', self.on_host(msucc['instance'])))
+        self.assertEqual((len(self.starts(self.ort)), len(self.starts(self.mrt))), (2, 2))   # nobody else took them
+
+    def test_a_card_cancelled_on_the_board_stops_its_instance_on_each_side(self):
+        o, m, os_, ms = self.start_both()
+        self.board.cancel(o, 'user', 'not needed')
+        self.board.cancel(m, 'user', 'not needed')
+        self.rounds()
+        for reg, rt, inst in ((self.owner_reg(), self.ort, os_['instance']), (self.member_reg(), self.mrt, ms['instance'])):
+            rec = reg.instances[inst]
+            self.assertEqual(rec['state'], 'stopped', rec)
+            self.assertIn('cancelled', rec['stop_reason'])
+            self.assertIn({'op': 'stop', 'instance': inst}, rt.calls)
+
+    def test_a_plan_limit_holds_each_executor_instead_of_claiming_again(self):
+        o, m, os_, ms = self.start_both()
+        for rt, start in ((self.ort, os_), (self.mrt, ms)):
+            inst = start['instance']
+            rt.turns[inst]['running'] = False     # the turn refused: the account hit its plan limit
+            rt.turns[inst]['tele'] = {'ended': True, 'ok': False, 'error': "You've hit your limit", 'session': 's',
+                                      'plan_usage_pct': 100.0, 'plan_usage_resets_t': time.time() + 3600}
+        o2, m2 = self.post_cards('owner second', 'member second')
+        self.rounds(3)
+        it = self.items()
+        self.assertEqual((it[o2]['state'], it[m2]['state']), ('open', 'open'))
+        self.assertEqual((it[o]['state'], it[m]['state']), ('claimed', 'claimed'))
+        self.assertIn('plan usage limit', self.owner_reg().data['not_started']['scripts'])
+        self.assertIn('plan usage limit', self.member_reg().data['not_started']['scripts'])
+        self.assertEqual((len(self.starts(self.ort)), len(self.starts(self.mrt))), (1, 1))
+
+    def test_handed_in_branches_land_through_the_owners_merge_train(self):
+        """The owner's card: its instance's worktree branch on the owner's repository, landed by the daemon's
+        merge train. The member's: its card branch ab/<id> pushed to the host's git service by the remote `ab done`,
+        fetched from the member's namespace by the same train."""
+        from test_gitserve import commit_file, git
+        from test_mergequeue import suite_cmd
+        from polfile import write_policy
+        from brickyard import gitserve
+        from brickyard.daemon import mergequeue
+        repo = os.path.join(self.tmp.name, 'host-repo')
+        git(self.tmp.name, 'init', '-q', '-b', 'master', repo)
+        commit_file(repo, 'a.txt', 'a\n', 'init')
+        cloud = os.path.join(self.tmp.name, 'cloud.git')      # Cooperate on: a train lands only after its sync
+        git(self.tmp.name, 'init', '-q', '--bare', '-b', 'master', cloud)
+        git(repo, 'remote', 'add', 'origin', cloud)
+        git(repo, 'push', '-q', '-u', 'origin', 'master')
+        write_policy(self.fdir, dict(self.pol, merge_queue=True, merge_cadence=0, repos={'scripts': [repo]},
+                                     worktrees={'scripts': {'repo': repo, 'test': suite_cmd(self.tmp.name)}}))
+        env = gitserve.auth_env(self.c.base, self.tok)
+        clone = os.path.join(self.tmp.name, 'member', 'repo')
+        git(self.tmp.name, 'clone', '-q', gitserve.remote_url(self.c.base, 'fam', 'code'), clone, env=env)
+        write_policy(self.mfam, {'max_total': 3, 'usd_per_day': 10.0, 'max_concurrent_turns': 2,
+                                 'worktrees': {'*': {'repo': clone.replace('\\', '/')}}})
+        old, mergequeue.RUNNER = mergequeue.RUNNER, mergequeue.SyncRunner()
+        self.addCleanup(setattr, mergequeue, 'RUNNER', old)
+        o, m, os_, ms = self.start_both()
+        owt = self.owner_reg().instances[os_['instance']]['worktree']['path']
+        mwt = self.member_reg().instances[ms['instance']]['worktree']['path']
+        commit_file(owt, 'owner.txt', 'o\n', f'{o}: owner change')
+        mtip = commit_file(mwt, 'member.txt', 'm\n', f'{m}: member change')
+        for start, cid in ((os_, o), (ms, m)):
+            self.ab(start['env'], 'cause', cid, '--not-a-fix', 'a new feature')
+            self.ab(start['env'], 'done', cid, '--fields-file', self.fields())
+        self.assertEqual(git(repo, 'rev-parse', mergequeue.host_ref('alice', f'ab/{m}')), mtip)   # in its namespace
+        self.ort.finish(os_['instance'])
+        self.mrt.finish(ms['instance'])
+        self.rounds(3)
+        files = git(repo, 'ls-tree', '--name-only', 'master').split()
+        self.assertIn('owner.txt', files)
+        self.assertIn('member.txt', files)
+        it = self.items()
+        self.assertEqual(it[m]['delivery']['member'], 'alice')
+        self.assertEqual(((it[o].get('merge') or {}).get('state'), (it[m].get('merge') or {}).get('state')),
+                         ('merged', 'merged'))
+
+    def test_the_switch_takes_one_daemon_restart_and_keeps_the_live_instance(self):
+        """Before: the daemon alone runs the working half and starts an instance that asks the user. The daemon's
+        restart on the new code starts the owner executor (ownerexec.ensure beside the running board service); from
+        its first round the executor looks after that instance: the answer wakes it from the executor's tick, not
+        the daemon's, and nothing is stopped or started again."""
+        from unittest import mock
+        from brickyard.daemon import ownerexec
+        ownerexec.drop_record(self.fdir)
+        o = self.board.post('request', 'scripts', 'user', 'owner work')['id']
+        self.daemon_tick()                                            # the daemon starts it (no executor yet)
+        (start,) = self.starts(self.ort)
+        inst = start['instance']
+        self.assertEqual(self.items()[o]['instance'], inst)
+        q = self.ask(start['env'], o)
+        self.ort.finish(inst)
+        self.daemon_tick()
+        spawned = []
+        with mock.patch.dict(os.environ, {'AB_OWNEREXEC': 'on'}):
+            action, msg = ownerexec.ensure(self.fdir, spawn=lambda argv, log, cwd=None, env=None:
+                                           (spawned.append(argv) or 4242, 'test'), pol=self.pol)
+        self.assertEqual(action, 'start', msg)
+        self.assertEqual(spawned[0][-2:], ['executor', '--owner'])
+        ownerexec.write_record(self.fdir, ['test'])                   # ... and the executor it started runs
+        self.board.done(q, 'user', 'A', force=True)
+        self.daemon_tick()
+        self.assertEqual(self.sends(self.ort, inst), [])
+        self.owner_tick()
+        (wake,) = self.sends(self.ort, inst)
+        self.assertIn(q, wake['text'])
+        self.assertEqual(self.owner_reg().instances[inst]['state'], 'active')
+        self.assertNotIn('stop', [c['op'] for c in self.ort.calls])
+        self.assertEqual(len(self.starts(self.ort)), 1)
+        self.assertEqual(self.items()[o]['instance'], inst)
+
+
 class EnsureTest(unittest.TestCase):
     def test_ensure_starts_once_and_then_sees_it_running(self):
         import tempfile
