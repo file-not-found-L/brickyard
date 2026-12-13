@@ -276,12 +276,15 @@ def _coop_update(fdir, fn):
             drop = {id(r) for r in sorted(done, key=lambda r: r.get('decided') or 0)[:len(done) - KEEP_DECIDED]}
             c['requests'] = [r for r in c['requests'] if id(r) not in drop]
         _write(path, c)
+    global _COOP_WRITES
     with _COOP_CHANGED:      # R14214: a held /api/join/claim in this process looks again now
+        _COOP_WRITES += 1
         _COOP_CHANGED.notify_all()
     return res
 
 
 _COOP_CHANGED = threading.Condition()   # R14214: notified on every cooperate.json write in this process
+_COOP_WRITES = 0   # R14876: counts those writes (under _COOP_CHANGED), so one made between a look and its wait is not missed
 JOIN_HOLD_MAX_S = 25       # R14214: longest a held /api/join/claim waits (as memberwork.HOLD_MAX_S, under proxy idle timeouts)
 JOIN_HOLD_LOOK_S = 5       # a decision written by another process (a CLI) is seen at the latest after this
 
@@ -299,9 +302,13 @@ def held_claim(look, wait, clock=time.monotonic):
     owner's decision when it is made instead of asking every 15 s. look() -> claim's answer (the caller takes its
     lock per look; the wait holds none). It wakes on any cooperate.json write in this process (decide), else looks
     again every JOIN_HOLD_LOOK_S. The answer carries `hold_s` only when held: an older host answers at once
-    without it, and the applicant then asks again later instead of at once."""
+    without it, and the applicant then asks again later instead of at once.
+    R14876: the write count is read before each look; a decision written after the look but before the wait (a
+    notify nobody was waiting for) shows as a changed count, and it looks again at once instead of waiting."""
     end = clock() + wait
     while True:
+        with _COOP_CHANGED:
+            seen = _COOP_WRITES
         res = look()
         if not wait:
             return res
@@ -309,7 +316,8 @@ def held_claim(look, wait, clock=time.monotonic):
         if res.get('state') != 'pending' or left <= 0:
             return dict(res, hold_s=wait)
         with _COOP_CHANGED:
-            _COOP_CHANGED.wait(min(left, JOIN_HOLD_LOOK_S))
+            if _COOP_WRITES == seen:
+                _COOP_CHANGED.wait(min(left, JOIN_HOLD_LOOK_S))
 
 
 def enable(fdir):

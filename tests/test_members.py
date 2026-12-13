@@ -560,6 +560,28 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertFalse(members._watching(self.jdir))   # nothing pending: the watcher ended
         self.assertIsNone(members.watch_join(self.jdir))
 
+    def test_held_claim_sees_a_decision_written_between_look_and_wait(self):
+        """R14876: a decision written after a look answered pending but before the held call waits (its notify
+        reaches nobody) makes it look again at once, not after JOIN_HOLD_LOOK_S."""
+        import threading
+        waits = []
+
+        class Cond(type(threading.Condition())):
+            def wait(self, timeout=None):
+                waits.append(timeout)
+                return super().wait(0)
+        answers = iter([{'state': 'pending'}, {'state': 'approved'}])
+
+        def look():
+            res = next(answers)
+            if res['state'] == 'pending':
+                members._coop_update(self.fdir, lambda c: None)    # the owner decides right after this look
+            return res
+        with mock.patch.object(members, '_COOP_CHANGED', Cond()):
+            res = members.held_claim(look, 25)
+        self.assertEqual(res, {'state': 'approved', 'hold_s': 25})
+        self.assertEqual(waits, [])
+
     def test_held_claim_answers_on_the_decision(self):
         """R14214: /api/join/claim with hold_s waits while pending and echoes hold_s; without it, answers at once."""
         import threading
@@ -593,6 +615,10 @@ class JoinTwoConsolesTest(ServerBase):
         pend = self.c.get('/api/cooperate')[1]['pending']
         self.assertEqual([p['name'] for p in pend], ['bob'])
         self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id']})[0], 200)
+        # R14876: the page's check waits only JOIN_CHECK_WAIT_S for the watcher to store the decision; a loaded
+        # full suite can take longer. Wait for the watcher with no deadline (R11189), then check what is stored.
+        with members._WATCH:
+            members._WATCH.wait_for(lambda: members.joining_status(self.jdir)['state'] != 'pending')
         c, res = self.joining(op='check')
         self.assertEqual(res['joining']['state'], 'joined', res)
         co = members.coordinator(self.jdir)
