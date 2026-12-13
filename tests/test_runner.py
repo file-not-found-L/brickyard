@@ -385,6 +385,34 @@ class SelfUpdateTest(unittest.TestCase):
         self.assertEqual(h.repo.head(), self.code)
         self.assertTrue(h.restarting)
 
+    def test_host_code_from_the_real_cards_route_restarts_and_the_new_head_is_code_head(self):
+        """R15249 (R14600's member restart:daemon): the host's real /api/member/cards (boardsvc.answer -> held_cards)
+        names its code repo's base as host.code; the executor pulls it when idle, exits RESTART, and the process
+        the launcher starts reads the new HEAD as its code_head (cmd_executor: loaded.current_head of the clone)."""
+        import threading
+        from brickyard import boardsvc
+        from brickyard.daemon import loaded
+        from polfile import write_policy
+        host = os.path.join(self.tmp.name, f'host{self.n}', 'fam')
+        os.makedirs(host)
+        write_policy(host, {'worktrees': {'fam': {'repo': self.origin, 'base': 'master'}}})
+        members.add(host, 'alice')
+        members.enable(host)
+        lock = threading.Lock()
+
+        def real(path, body):
+            return boardsvc.answer(path, host, 'alice', dict(body, api=memberwork.API_VERSION), lock, family='fam')
+        h = memberhome.Home(self.cfg, call=real, out=self.out.append)
+        h.prepare(self_update=True)
+        self.assertEqual(real('/api/member/cards', {})['host']['code'], h.started_head)
+        self.assertFalse(h.should_restart())                  # host on the code it runs: nothing
+        new = self.push_new_master()
+        self.assertEqual(real('/api/member/cards', {})['host']['code'], new)
+        with mock.patch.object(memberhome.Home, 'idle', return_value=False):
+            self.assertFalse(h.should_restart())              # a live instance: no pull, no restart
+        self.assertTrue(h.should_restart())                   # idle: pulled, restarts
+        self.assertEqual(loaded.current_head(self.src), new)  # what the restarted executor sends resolve_restart
+
     def test_a_sha_the_clone_never_gets_is_pulled_once(self):
         h = self.home_()
         pulls = []
