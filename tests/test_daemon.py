@@ -150,10 +150,11 @@ class NoBoardServiceTests(Base):
 
     def test_no_board_service_skips_the_round_and_logs_it(self):
         """R14986: reconcile reads the board through its service only; with none the tick skips that round (logged,
-        nothing started), and the next tick with the service goes on."""
+        nothing started), and the next tick with the service goes on. R14985: the tick's own board read (owner_port)
+        meets the missing service first, so the round stops there (board_service_wait) before reconcile."""
         with mock.patch.dict(os.environ, {'AB_BOARD_TRANSPORT': ''}):
             acts = self.tick()
-        self.assertEqual(self.kinds(acts), ['reconcile_skipped'])
+        self.assertEqual(self.kinds(acts), ['board_service_wait'])
         self.assertIn('no board service recorded', acts[0]['reason'])
         self.assertEqual(self.rt.started(), [])
         self.assertIn('start', self.kinds(self.tick()))
@@ -2584,6 +2585,81 @@ class RestartTests(Base):
         self.assertEqual(acts[:4], ['approve', 'preclaim', 'start', 'turn_end'])   # R7216: always preclaimed
         st = {s['instance']: s for s in read_statuses(self.fam)}
         self.assertEqual((st[a]['state'], st[a]['context_pct'], st[a]['cost_usd']), ('idle', 33.0, 0.5))
+
+
+class ServicePortTests(Base):
+    """R14985: the daemon's global tick reaches the board only through the board service (boardport.owner_port;
+    tests: AB_BOARD_TRANSPORT=inproc, memberwork.handle answering in this process)."""
+    BOARD_FILES = ('board.jsonl', 'snapshot.json', 'board.lock')
+
+    def watch_board_files(self):
+        """-> ([board files opened outside a service call (memberwork.handle) and outside reconcile (the plan
+        upkeep: its own card)], [those opened inside: the spy sees them at all])."""
+        import builtins
+        from brickyard import memberwork
+        from brickyard.daemon import core
+        bdir = os.path.normcase(os.path.join(self.fam, '_board'))
+        depth, seen, inside = [0], [], []
+
+        def allowed(fn):
+            def run(*a, **kw):
+                depth[0] += 1
+                try:
+                    return fn(*a, **kw)
+                finally:
+                    depth[0] -= 1
+            return run
+
+        def note(path):
+            p = os.path.normcase(os.path.abspath(str(path)))
+            if p.startswith(bdir) and (os.path.basename(p) in self.BOARD_FILES or any(
+                    os.sep + d + os.sep in p + os.sep for d in ('alive', 'archive'))):
+                (inside if depth[0] else seen).append(p)
+        real_open, real_listdir = builtins.open, os.listdir
+
+        def spy_open(path, *a, **kw):
+            if isinstance(path, (str, bytes, os.PathLike)):
+                note(path)
+            return real_open(path, *a, **kw)
+
+        def spy_listdir(path='.'):
+            note(path)
+            return real_listdir(path)
+        for target, name, fn in ((memberwork, 'handle', allowed(memberwork.handle)),
+                                 (core, 'reconcile', allowed(core.reconcile)),
+                                 (builtins, 'open', spy_open), (os, 'listdir', spy_listdir)):
+            patcher = mock.patch.object(target, name, fn)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return seen, inside
+
+    def test_global_tick_opens_no_board_file(self):
+        self.board.post('request', 'scripts', 'user', 'ready work')
+        waiting = self.hold('fake-x')
+        self.board.wait(waiting, 'fake-x', ['merges:1'], 'waits for a merge', deadline_s=86400)
+        q = self.board.post('request', 'user', 'scripts', 'a question?')['id']
+        self.board.claim(q, 'user', 'ui')
+        self.board.done(q, 'ui', 'yes')
+        seen, inside = self.watch_board_files()
+        acts = self.tick()
+        self.tick()
+        self.assertEqual(seen, [])
+        self.assertTrue(inside)
+        self.assertIn('start', self.kinds(acts))
+        errors = [e for e in self.reg().actions() if e['action'].endswith('_error')]
+        self.assertEqual(errors, [])
+
+    def test_no_service_no_global_step(self):
+        from brickyard.boardclient import ServiceError
+        from brickyard.daemon import boardport, core
+        self.board.post('request', 'scripts', 'user', 'ready work')
+        core.SERVICE_DOWN.pop(os.path.abspath(self.fam), None)
+        with mock.patch.object(boardport.RemoteBoard, '_inproc', side_effect=ServiceError('no board service')):
+            acts = self.tick() + self.tick()
+        self.assertEqual(self.kinds(acts), ['board_service_wait'])     # one line per wait, no step ran
+        self.assertEqual(self.rt.started(), [])
+        self.assertIn('start', self.kinds(self.tick()))                 # the service is back: the tick runs
+        self.assertNotIn(os.path.abspath(self.fam), core.SERVICE_DOWN)
 
 
 class DryRunTests(Base):

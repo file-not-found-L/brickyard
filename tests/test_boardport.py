@@ -445,6 +445,60 @@ class ExecutorInstanceEnvTests(ExecutorBase):
         self.assertFalse(os.path.exists(stray))
 
 
+class OwnerPortTests(unittest.TestCase):
+    """R14985: the owner's daemon's port (boardport.owner_port) reads only what changed after its last load, yet has
+    the fold as it is now: a child's parent, a lease that ran out, a `ran` record (no `updated` of their own)."""
+
+    def setUp(self):
+        from brickyard.daemon.boardport import owner_port
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.now = T0
+        self.fam = os.path.join(self.tmp.name, 'fam')
+        os.makedirs(self.fam)
+        self.board = Board(os.path.join(self.fam, '_board'), clock=lambda: self.now)
+        self.board.ensure()
+        self.port = owner_port(self.fam, clock=lambda: self.now)
+
+    def fresh(self):
+        return Board(os.path.join(self.fam, '_board'), clock=lambda: self.now).fold()
+
+    def test_incremental_load_matches_the_fold(self):
+        par = self.board.post('request', 'scripts', 'user', 'parent')['id']
+        held = self.board.post('request', 'scripts', 'user', 'held')['id']
+        self.board.claim(held, 'scripts', 'w1', lease_s=600)
+        _, items = self.port.load()
+        seq = self.port.seq
+        self.assertEqual(items[held]['state'], 'claimed')
+        kid = self.board.post('request', 'scripts', 'user', 'child', parent=par)['id']
+        self.board.ran(held, 'w1', 'opus', 'high')
+        self.now += 3600                     # the claim's lease ran out: no event says so
+        _, items = self.port.load()
+        self.assertGreater(self.port.seq, seq)
+        want = self.fresh()
+        self.assertEqual(items[par]['children'], [kid])
+        self.assertEqual(items[held]['state'], 'open')
+        self.assertEqual(items[held]['runs'], want[held]['runs'])
+        self.assertEqual({i: (it['state'], it.get('children')) for i, it in items.items()},
+                         {i: (it['state'], it.get('children')) for i, it in want.items()})
+
+    def test_global_calls_go_through_the_service(self):
+        rid = self.board.post('request', 'scripts', 'user', 'card')['id']
+        self.board.claim(rid, 'scripts', 'w1')
+        self.board.wait(rid, 'w1', ['merges:1'], 'faster\n复查: 耗时 | 现在 3s | 预期 1s | 何时 1 次合并\n'
+                        '怎么验证: 控制台 Tasks 里看', deadline_s=86400)    # a recheck: the card closes at once
+        self.assertEqual(self.port.resolve_gates(lambda t, inst=None: 1), 0)
+        fired = self.port.fire_rechecks(self.now, lambda t, inst=None: 1)     # judged here, written there
+        self.assertEqual([(c, w) for c, _, w in fired], [(rid, 'met')])
+        self.assertEqual(self.fresh()[fired[0][1]]['parent'], rid)
+        self.assertEqual(self.port.fire_rechecks(self.now, lambda t, inst=None: 1), [])
+        other = self.board.post('request', 'scripts', 'user', 'stale')['id']
+        self.board.claim(other, 'scripts', 'gone')
+        self.assertFalse(self.port.give_back(other, 'someone-else'))
+        self.assertTrue(self.port.give_back(other, 'gone'))
+        self.assertEqual(self.fresh()[other]['state'], 'open')
+
+
 def _server_base():
     from test_ui import ServerBase
     return ServerBase

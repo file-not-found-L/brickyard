@@ -48,11 +48,13 @@ Host status (R9179, R9045-3): `cards` also answers `host` {cooperate, merge: {st
 can tell its member why nothing moves: cooperate off, or the merge queue not landing branches (the owner
 terminated the family or its daemon stopped ticking: `stopped`; master fails its own tests: `blocked`).
 """
+import json
 import os
 import re
+import threading
 
 from . import members
-from .board import (CLAIMABLE, DEFAULT_LEASE_S, HUMAN, KINDS, Board, Conflict, _safe, basis_problem,
+from .board import (AUTO, CLAIMABLE,DEFAULT_LEASE_S, HUMAN, KINDS, Board, Conflict, _safe, basis_problem,
                     compose_fields, conclusion_problem, deps_done, FIELDS)
 
 API_VERSION = 3     # 2 (R9045-4): /api/member/show, `fields` on done; 3 (R14518): items, wait, hand_over, note,
@@ -84,8 +86,11 @@ class MemberApiError(members.MemberError):
     pass
 
 
+CLOCK = threading.local()   # R14985: .board = the in-process transport's Board clock (a test tick's now); None = time
+
+
 def _board(fdir):
-    return Board(os.path.join(fdir, '_board'))
+    return Board(os.path.join(fdir, '_board'), clock=getattr(CLOCK, 'board', None))
 
 
 def version():
@@ -607,8 +612,17 @@ def items_view(fdir, member, body):
     rows.sort(key=lambda it: it.get('updated') or it['seq'])
     events = [event_view(e) for e in evs if e.get('seq', 0) > since and e.get('id') in scope]
     if is_owner(member):     # R14782: nothing cut for the owner
-        return {'seq': b.last_seq(evs), 'items': rows,
-                'events': [e for e in evs if e.get('seq', 0) > since and e.get('id') in scope]}
+        new = [e for e in evs if e.get('seq', 0) > since and e.get('id') in scope]
+        # R14985: and every card the fold changes without an `updated` of its own: one an event after `since`
+        # touched (a `ran` record), a claim (its lease_until moves with its instance's activity) or one whose lease
+        # ran out (expired_from) -- so a caller that keeps the rows (boardport.RemoteBoard) has the fold as it is now
+        if since:
+            touched = {e.get('id') for e in new}
+            got = {it['id'] for it in rows}
+            rows += sorted((items[i] for i in scope if i not in got and (
+                i in touched or items[i]['state'] == 'claimed' or items[i].get('expired_from'))),
+                key=lambda it: it.get('updated') or it['seq'])
+        return {'seq': b.last_seq(evs), 'items': rows, 'events': new if body.get('events', True) else []}
     return {'seq': b.last_seq(evs), 'items': [item_view(it) for it in rows], 'events': events}
 
 
@@ -943,10 +957,13 @@ OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadli
                'cancel_recheck', 'drop_merge', 'cancel', 'read', 'touch', 'fold', 'last_seq', 'hand_over',
                # R14783: the owner's executor (boardport.RemoteBoard owner mode): alive/ marks, the model record
                'alive', 'ran',
-               # R14986: `ab compact` (board upkeep) goes through the service too
-               'compact',
                # R14994: the console's writes (ui/actions: an answer's Allow changes, the owner's Assign)
-               'grant', 'assign')
+               'assign',
+               # R14985: the daemon's global steps (core.Tick over boardport.RemoteBoard owner mode): authorizations,
+               # wakes and user waits, gate / deadline / restart waits (judged on the daemon's side, written here:
+               # resolve_met, apply_rechecks), merge records, board upkeep (R14986: `ab compact` too)
+               'grant', 'reopen', 'release_user_wait', 'settle', 'resolve_met', 'apply_rechecks',
+               'resolve_expired_waits', 'release_dropped_waits', 'mark_merge', 'compact', 'resolve_proc', 'retire_alive')
 
 
 def select_items(items, to=None, kind=None, type=None, state='live'):
@@ -1006,6 +1023,10 @@ OWNER_EXTRA = {
     'drop_alive': lambda b, instance: _drop_alive(b, instance),     # `handoff write`
     'archived_events': lambda b, item_id: b.archived_events(item_id),   # R14993: the console's mirror
     'scan': lambda b, **kw: _owner_scan(b, **kw),            # R14986: reconcile's whole-board read
+    # R14985: the daemon's global steps, where Board's own method takes a callable (judged on the daemon's side)
+    'resolve_restarts_keyed': lambda b, proc, started_t, pairs: resolve_restarts_keyed(b, proc, started_t, pairs),
+    'give_back': lambda b, item_id, holder: give_back(b, item_id, holder),
+    'board_records': lambda b, since_t=None: _board_records(b, since_t),
 }
 
 
@@ -1026,6 +1047,42 @@ def _owner_scan(b, n=0, seq=0, snap_seq=None, fold=True):
         out['snap_seq'] = snap.get('last_seq') or 0
         out['snap'] = None if snap_seq is not None and snap_seq == out['snap_seq'] else snap.get('items') or {}
     return out
+
+
+def restart_key(it):
+    """R14002 / R14985: a restart verdict is about one card's wait as it stood when judged: its id and what the
+    wait is checked by (loaded.restart_target). A wait re-pointed since has another key and keeps waiting."""
+    from .daemon import loaded
+    kind, shas = loaded.restart_target(it)
+    return [it['id'], kind, list(shas)]
+
+
+def resolve_restarts_keyed(b, proc, started_t, pairs):
+    """R14985: Board.resolve_restarts with `loaded` given as its answers: [[restart_key(card), verdict]] the caller
+    judged (True / False / None); a card it did not judge (or whose wait changed since) counts None (keeps
+    waiting when it has a commit or a merge record to judge by)."""
+    table = {json.dumps(k): v for k, v in pairs or ()}
+    return b.resolve_restarts(proc, started_t, loaded=lambda it: table.get(json.dumps(restart_key(it))))
+
+
+def give_back(b, item_id, holder):
+    """R14985: an approved stale claim goes back to the queue (core_starts) when `holder` still holds it.
+    -> True when given back, False when someone else holds it now."""
+    def check(items):
+        cur = items.get(item_id) or {}
+        if cur.get('state') != 'claimed' or cur.get('instance') != holder:
+            raise Conflict(f'{item_id} is no longer claimed by {holder}')
+    try:
+        b.append({'op': 'release', 'id': item_id, 'instance': AUTO, 'drop_wait': True}, check)
+    except Conflict:
+        return False
+    return True
+
+
+def _board_records(b, since_t=None):
+    """R14985: famcount.board_records of this board (count: gates count the own board with its archive)."""
+    from .famcount import board_records
+    return board_records(b.root, since_t)
 
 
 def _drop_alive(b, instance):

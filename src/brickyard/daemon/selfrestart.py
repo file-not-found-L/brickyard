@@ -30,8 +30,8 @@ import sys
 import time
 
 from .. import detach
-from ..board import CLAIMABLE, Board, picked_option
-from ..control.common import atomic_write, now as _now, paths, read_json
+from ..board import CLAIMABLE, picked_option
+from ..control.common import atomic_write, now as _now, read_json
 from ..procs import proc_ctime, proc_exe
 from .registry import runtime_dir
 
@@ -162,8 +162,9 @@ def pending(family_dir, rec, now=None, newer=code_newer, propose=True, humans=('
     """Look at the board between ticks. -> (approved request or None, [log entries]). Posts the proposal
     and the notices for rejected requests; marks each answered request as handled."""
     t = _now() if now is None else float(now)
-    board = Board(paths(family_dir)['board'], clock=lambda: t)
-    items = board.fold(board.events(), t)
+    from .boardport import owner_port      # R14985: through the board service, never the board files
+    board = owner_port(family_dir, clock=lambda: t)
+    items = board.fold()
     st = _load_state(family_dir)
     before = json.dumps(st, sort_keys=True)
     out, hit = [], None

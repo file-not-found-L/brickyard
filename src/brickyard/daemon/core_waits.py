@@ -210,7 +210,7 @@ class WaitSteps:
             # in all families. The own board with its archive (famcount.board_records), so a window back in time
             # is whole.
             fams = famcount.Families(getattr(self, 'family_dir', None),
-                                     own_board=lambda s: famcount.board_records(self.board.root, s),
+                                     own_board=lambda s: self.board.board_records(s),   # R14985
                                      own_actions=actions_since)
 
             def count_in(source, pattern, since, until=None, card=None):

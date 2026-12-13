@@ -1,7 +1,7 @@
 """R14519 (R14507-2): how a daemon tick reaches the board -- a port with two sides.
 
-  LocalBoard   the owner's machine (unchanged): the Board on the family's _board folder; load() is
-               Board.events + Board.fold, heartbeat() touches each instance's alive/ mark.
+  LocalBoard   the Board on a _board folder; load() is Board.events + Board.fold, heartbeat() touches each
+               instance's alive/ mark. R14985: no daemon makes one any more (tests may pass it as a port).
   RemoteBoard  a member's executor (`daemon executor`, Tick(executor=True)): the same Board methods the executor
                steps call, each one a POST to the host console's /api/member/* (memberwork, API v3, R14518).
                Nothing here reads or writes a board folder.
@@ -26,18 +26,33 @@ What the executor calls of v3 (memberwork; R14595 aligned both sides and tests t
   resolve_restart {id, head}    -> {id, met, state, why?} R14600: this executor runs `head`; the host meets the
                                    card's restart:daemon when head has the commit its branch landed as
 The Board methods the executor never calls (grant, reopen, release_user_wait, cancel, append, the settle family)
-raise NotImplementedError: they are the host daemon's global work."""
+raise NotImplementedError on a member's port: they are the host daemon's global work.
+
+R14985 (R14509-1): the owner's daemon reaches its own board the same way -- owner_port(fdir): a RemoteBoard with
+the owner token on the family's board service (core.Tick's default port, the head thread's view, mark_live,
+selfrestart.pending, the watchdog's notice, loaded.check_now). Its global calls are memberwork.OWNER_CALLS run on
+the service's Board (/api/member/call); the three whose Board method takes a callable are judged on the daemon's
+side (its action log and counts) and only their writes cross: resolve_gates -> board.gates_met + resolve_met,
+fire_rechecks -> board.plan_rechecks + apply_rechecks, resolve_restarts -> the verdicts by wait key
+(memberwork.resolve_restarts_keyed); an append with a check is a named call (give_back). The port is kept per family
+between ticks, so a load reads only what changed (items {since}: the owner's reply also carries every claim, every
+lease that ran out and every card an event touched; `children` is rebuilt here), and the whole board again every
+RESYNC_S or after a compaction. No service: boardclient.ServiceError, and the tick waits (core.Tick.service_down);
+never a fall back to the board files."""
 import json
 import os
 
-from ..board import Board, BoardError, Conflict
+from ..board import Board, BoardError, Conflict, gates_met, plan_rechecks
+from ..board_waits import WaitFacts
+from ..boardclient import inproc
 
+RESYNC_S = 3600.0          # R14985: the owner's port reads the whole board again this often (load)
 EVENTS_KEEP = 4000          # RemoteBoard keeps this many recent events (wakes reads those after a workload's seq)
 HEARTBEAT_S = 120.0         # executor: renew its instances' leases this often (memberwork.MEMBER_LEASE_S is 600)
 
 
 class LocalBoard(Board):
-    """Today's Board, plus the two calls the port adds."""
+    """The Board on a _board folder, plus the calls the port adds (R14985: the daemon no longer makes one; tests)."""
     member = None           # whose cards this daemon takes: None = the unassigned ones (the owner's)
 
     def load(self, now):
@@ -48,6 +63,14 @@ class LocalBoard(Board):
         for i in instances:
             self.touch(i)
         return {}
+
+    def give_back(self, item_id, holder):
+        from ..memberwork import give_back
+        return give_back(self, item_id, holder)
+
+    def board_records(self, since_t=None):
+        from ..famcount import board_records
+        return board_records(self.root, since_t)
 
 
 def wire(inst):
@@ -60,7 +83,7 @@ class RemoteBoard:
     """The executor's board: the host's /api/member/* (see the module doc). `call(path, body)` -> the reply dict,
     raising remote.RemoteError (tests pass a fake host); `local_ids()` -> the registry's instance ids."""
 
-    def __init__(self, cfg, clock, call=None, local_ids=None):
+    def __init__(self, cfg, clock, call=None, local_ids=None, with_events=True):
         from ..members import OWNER
         self.cfg = dict(cfg)
         # R14783: the owner's executor (owner token, ownerexec.owner_config): whole board, its instances keep their
@@ -78,29 +101,60 @@ class RemoteBoard:
         self._events = []
         self._items = {}        # id -> the host's row as last sent (not localized: ours may grow)
         self._mine = set()      # instances claimed through this port (before the registry records them)
+        self.with_events = with_events     # R14985: False = rows only (a head-thread plan reads no events)
+        self.synced_t = None    # R14985: when this port last read the whole board (since 0): resynced RESYNC_S on
 
     # ---------- transport
     def call(self, path, body=None):
         from ..remote import RemoteError, call
+        from ..boardclient import ServiceError
         try:
             if self._call is not None:
                 return self._call(path, dict(body or {}))
+            if self.owner and self.cfg.get('fdir') and inproc():
+                return self._inproc(path, body)
+            if self.owner and self.cfg.get('fdir') and not self.cfg.get('url'):
+                self._find_service()        # R14985: the daemon's port is made before the service may run
             try:
                 return call(self.cfg, path, body)
             except RemoteError as e:
                 # R14783: the owner's board service got a new port when it restarted: read its record once more
                 if not (self.owner and self.cfg.get('fdir') and getattr(e, 'code', 4) == 5):
                     raise
-                from .ownerexec import owner_config
-                try:
-                    self.cfg.update(owner_config(self.cfg['fdir']))
-                except ValueError:
-                    raise e from None
+                self._find_service(e)
                 return call(self.cfg, path, body)
         except RemoteError as e:
             if getattr(e, 'code', 4) == 3:
                 raise Conflict(str(e)) from None
+            if self.owner and getattr(e, 'code', 4) == 5:
+                raise ServiceError(str(e)) from None    # R14985: the caller waits for the service (core.Tick.run)
             raise BoardError(str(e)) from None
+
+    def _find_service(self, err=None):
+        """Read the owner's board service record (ownerexec.owner_config) into cfg; none: ServiceError."""
+        from ..boardclient import ServiceError
+        from .ownerexec import owner_config
+        try:
+            self.cfg.update(owner_config(self.cfg['fdir']))
+        except ValueError as e:
+            raise ServiceError(str(err or e)) from None
+
+    def _inproc(self, path, body):
+        """R14985: AB_BOARD_TRANSPORT=inproc (tests): the call answered in this process by memberwork.handle, its
+        body and reply put through JSON as over the wire, the Board on this port's clock (a test tick's `now`)."""
+        from .. import memberwork
+        from ..boardclient import _wire
+        from ..members import OWNER
+        body = _wire(dict(body or {}, api=memberwork.API_VERSION))
+        memberwork.CLOCK.board = self.clock
+        try:
+            return _wire(memberwork.handle(path, self.cfg['fdir'], OWNER, body))
+        except memberwork.MemberApiError as e:
+            if e.http == 409:
+                raise Conflict(str(e)) from None
+            raise BoardError(str(e)) from None
+        finally:
+            memberwork.CLOCK.board = None
 
     def owner_call(self, method, *args, **kwargs):
         """R14783: one Board method on the host's board (/api/member/call, memberwork.OWNER_CALLS): the owner only."""
@@ -150,17 +204,40 @@ class RemoteBoard:
 
     # ---------- reading
     def load(self, now=None):
-        got = self.call('/api/member/items', {'since': self.seq})
+        if self.owner and self.seq and (self.synced_t is None or self.clock() - self.synced_t >= RESYNC_S):
+            self.reset()      # R14985: now and then the whole board again (a card compacted away, a file rewritten)
+        since = self.seq
+        got = self.call('/api/member/items', {'since': since} if self.with_events else {'since': since,
+                                                                                         'events': False})
+        if self.owner and since and int(got.get('seq') or 0) < since:
+            self.reset()      # the board went back (restored, a test's new board): read all of it
+            return self.load(now)
+        if not since:
+            self._items, self._events = {}, []
+            self.synced_t = self.clock()
         ours = self._ours()
         rows = got.get('items') or []
         rows = rows.values() if isinstance(rows, dict) else rows
         # R14595: the host sends only the cards changed after `since`: the rest are as the last reply had them
         self._items.update({r['id']: r for r in rows})
+        if self.owner and since:
+            # R14985: a card's `children` grows when a child is posted, with no event on the card itself
+            kids = {}
+            for r in sorted(self._items.values(), key=lambda r: r.get('seq') or 0):
+                if r.get('parent') in self._items:
+                    kids.setdefault(r['parent'], []).append(r['id'])
+            for i, r in self._items.items():
+                if 'children' in r and r['children'] != kids.get(i, []):
+                    self._items[i] = dict(r, children=kids.get(i, []))
         items = {i: self.localize(r, ours) for i, r in self._items.items()}
         new = [self.localize(e, ours) for e in got.get('events') or () if (e.get('seq') or 0) > self.seq]
         self._events = (self._events + sorted(new, key=lambda e: e['seq']))[-EVENTS_KEEP:]
         self.seq = max(self.seq, int(got.get('seq') or 0))
         return list(self._events), items
+
+    def reset(self):
+        """Forget what was read: the next load reads the whole board (since 0)."""
+        self.seq, self._items, self._events, self.synced_t = 0, {}, [], None
 
     def events(self):
         return list(self._events)
@@ -202,6 +279,10 @@ class RemoteBoard:
 
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None,
              wait=False, options=(), recommend=None, parent=None, **_kw):
+        if self.owner:      # R14985: the owner's daemon posts as on its own board (Board.post, every argument)
+            return self.owner_call('post', kind, to, frm, title, body, list(after or ()), list(refs or ()), instance,
+                                   urgent=urgent, type=type, wait=wait, options=list(options or ()),
+                                   recommend=recommend, parent=parent, **_kw)
         got = self.call('/api/member/post', {
             'instance': self._inst(instance), 'from': frm, 'kind': kind, 'to': to, 'title': title, 'body': body,
             'after': list(after or ()), 'refs': list(refs or ()), 'options': list(options or ()),
@@ -209,9 +290,13 @@ class RemoteBoard:
         return dict(got, seq=got.get('seq'), ts=got.get('ts'))     # handoff.write_handoff reads both
 
     def note(self, item_id, text, by=None, instance=None, child=None, relay=None):
+        if self.owner:
+            return self.owner_call('note', item_id, text, by, instance, child=child, relay=relay)
         return self.call('/api/member/note', {'id': item_id, 'text': text, 'instance': self._inst(instance)})
 
     def read(self, item_id, by, instance=None):
+        if self.owner:
+            return self.owner_call('read', item_id, by, instance)
         return self.call('/api/member/read', {'id': item_id, 'by': by, 'instance': self._inst(instance)})
 
     def hand_over(self, qid, to, via):
@@ -263,20 +348,117 @@ class RemoteBoard:
     def _host_only(self, name):
         raise NotImplementedError(f'{name}: the host daemon\'s work, not part of the executor protocol')
 
+    # ---------- R14985: the owner's daemon's global steps (memberwork.OWNER_CALLS; a member's executor: none)
     def append(self, *a, **kw):
+        # an event with a check callable cannot cross the service: each caller has its own call (give_back, ...)
         self._host_only('append')
 
-    def grant(self, *a, **kw):
-        self._host_only('grant')
+    def _global(self, name, *a, **kw):
+        if not self.owner:
+            self._host_only(name)
+        return self.owner_call(name, *a, **kw)
 
-    def reopen(self, *a, **kw):
-        self._host_only('reopen')
+    def grant(self, item_id, instance, via=None):
+        return self._global('grant', item_id, instance, via=via)
 
-    def release_user_wait(self, *a, **kw):
-        self._host_only('release_user_wait')
+    def reopen(self, item_id, answers=None):
+        return self._global('reopen', item_id, answers=answers)
 
-    def cancel(self, *a, **kw):
-        self._host_only('cancel')
+    def release_user_wait(self, item_id, answers=None, retake=False):
+        return self._global('release_user_wait', item_id, answers=answers, retake=retake)
+
+    def cancel(self, item_id, instance, reason=''):
+        return self._global('cancel', item_id, instance, reason=reason)
+
+    def done(self, item_id, instance, result, force=False, extra=None):
+        return self._global('done', item_id, instance, result, force=force, extra=extra)
+
+    def settle(self):
+        return self._global('settle')
+
+    def resolve_expired_waits(self, now, default_deadline_s=None):
+        return self._global('resolve_expired_waits', now, default_deadline_s)
+
+    def release_dropped_waits(self):
+        return self._global('release_dropped_waits')
+
+    def mark_merge(self, item_id, state, fix=None, landed=None):
+        return self._global('mark_merge', item_id, state, fix=fix, landed=landed)
+
+    def drop_merge(self, item_id, reason, by, instance, superseded_by=None):
+        return self._global('drop_merge', item_id, reason, by, instance, superseded_by=superseded_by)
+
+    def compact(self, keep_s, now=None, keep_n=0):
+        got = self._global('compact', keep_s, now, keep_n=keep_n)
+        self.reset()        # the folded cards moved to the snapshot: read the board whole next time
+        return got
+
+    def retire_alive(self, older_than, keep=()):
+        return self._global('retire_alive', older_than, sorted(k for k in keep if k))
+
+    def give_back(self, item_id, holder):
+        """memberwork.give_back: an approved stale claim back to the queue while `holder` still holds it."""
+        return bool(self._global('give_back', item_id, holder))
+
+    def board_records(self, since_t=None):
+        """famcount.board_records of this board, read by the service (count: gates)."""
+        return self._global('board_records', since_t)
+
+    def resolve_gates(self, merges_since, count_since=None, own_start=None):
+        """Board.resolve_gates: judged here over the cards (the counts are this daemon's records), written there."""
+        if not self.owner:
+            self._host_only('resolve_gates')
+        met = gates_met(self.fold(), WaitFacts(merges_since, count_since, own_start=own_start))
+        return self.owner_call('resolve_met', [list(m) for m in met]) if met else 0
+
+    def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None, own_start=None,
+                      measure=None):
+        """Board.fire_rechecks: planned here (board.plan_rechecks), written there (apply_rechecks)."""
+        if not self.owner:
+            self._host_only('fire_rechecks')
+        facts = WaitFacts(merges_since, count_since, default_deadline_s=default_deadline_s, own_start=own_start)
+        plan = plan_rechecks(self.fold(), now, facts, count_since is not None, default_deadline_s, measure)
+        return [tuple(x) for x in self.owner_call('apply_rechecks', plan)] if plan else []
+
+    def resolve_restarts(self, proc, started_t, loaded=None):
+        """Board.resolve_restarts: `loaded` asked here for each card it would judge, the answers sent with each
+        card's wait key (memberwork.resolve_restarts_keyed: a wait re-pointed meanwhile keeps waiting)."""
+        if not self.owner:
+            self._host_only('resolve_restarts')
+        from ..memberwork import restart_key
+        key, pairs = f'restart:{proc}', []
+        for it in self.fold().values():
+            w = it.get('waiting')
+            if not (w and it['state'] == 'claimed' and key in w['on'] and key not in (w.get('resolved') or ())):
+                continue
+            if loaded and (w.get('commit') or it.get('merge')):
+                pairs.append([restart_key(it), loaded(it)])
+        return self.owner_call('resolve_restarts_keyed', proc, started_t, pairs)
+
+
+_PORTS = {}
+
+
+def owner_port(fdir, clock=None, head=False):
+    """R14985: the owner's daemon's board -- the family's board service with the owner token, as the owner
+    executor's (ownerexec.owner_config; the service's record read at the first call, again after it restarted).
+    One port per family and thread kind is kept, so each load reads only what changed (items {since}); `head`: the
+    head thread's own (rows only). AB_BOARD_TRANSPORT=inproc (tests): a new one each time, answered in-process."""
+    from ..control.common import paths
+    from ..members import OWNER
+    fdir = os.path.abspath(fdir)
+    from ..board_base import _clock
+    clock = clock or _clock
+    key = (os.path.normcase(fdir), bool(head))
+    port = None if inproc() else _PORTS.get(key)
+    if port is None:
+        port = RemoteBoard({'member': OWNER, 'fdir': fdir, 'family': paths(fdir)['name'],
+                            'root': paths(fdir)['board']}, clock, with_events=not head)
+        if not inproc():
+            _PORTS[key] = port
+    port.clock = clock
+    port.root = paths(fdir)['board']
+    return port
 
 
 def remote_config(path):

@@ -774,9 +774,7 @@ class GlobalModulesTest(unittest.TestCase):
             'modifyguard.py': 'board_unauthorized, run on the service\'s side',
             'cli.py': '`ab init` makes a board before a service can serve it',
             'planinit.py': '`ab plan init|adopt` makes a board',
-            # R14985 (R14509's first child): the daemon's tick, its notices, loaded and selfrestart
-            'daemon/boardport.py': 'R14985', 'daemon/cli.py': 'R14985', 'daemon/core.py': 'R14985',
-            'daemon/loaded.py': 'R14985', 'daemon/selfrestart.py': 'R14985', 'daemon/watchdog.py': 'R14985',
+            # R14985: the daemon's tick, its notices, loaded and selfrestart go through the service (owner_port)
         }
         pkg = os.path.join(SRC, 'brickyard')
         found = set()

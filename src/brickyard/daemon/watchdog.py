@@ -25,8 +25,8 @@ import sys
 import time
 
 from .. import detach, launcher, release
-from ..board import Board
-from ..control.common import iso, now as _now, paths
+from .boardport import owner_port
+from ..control.common import iso, now as _now
 from ..lock import FileLock, LockTimeout
 from ..procs import ProcTable, pid_alive, same_process
 from ..winproc import quiet_kw
@@ -369,7 +369,8 @@ def report(fdir, results, notify=True, board_post=True, toaster=toast, by='watch
     body += f'\n\n日志：{log_path(fdir)}；守护进程日志：_runtime/logs/daemon.out.txt'
     if board_post:
         try:
-            Board(paths(fdir)['board']).post('notice', 'user', 'daemon', title[:200], body)
+            # R14985: through the board service; none (it is among what stopped): the log line below
+            owner_port(fdir).post('notice', 'user', 'daemon', title[:200], body)
         except Exception as e:
             with open(log_path(fdir), 'a', encoding='utf-8') as fh:
                 fh.write(f'{iso(_now())} {by}: board notice failed: {e!r}\n')

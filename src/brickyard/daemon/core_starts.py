@@ -3,7 +3,7 @@ model and effort, worktree and authorization of a start, preclaim, brief, send. 
 its state; helpers and constants from core_lib, never from core."""
 import os
 
-from ..board import AUTO, Conflict, is_discuss, may_modify
+from ..board import AUTO, is_discuss, may_modify
 from ..control.common import iso
 from ..control.reconcile import decide
 from ..handoff import PRED_ENV, handoffs, successor_pending
@@ -558,14 +558,7 @@ class StartSteps:
         holder = it.get('instance')
         if it.get('state') != 'claimed' or holder in {i for s in self.live.values() for i in s}:
             return False
-
-        def check(items):
-            cur = items.get(iid) or {}
-            if cur.get('state') != 'claimed' or cur.get('instance') != holder:
-                raise Conflict(f'{iid} is no longer claimed by {holder}')
-        try:
-            self.board.append({'op': 'release', 'id': iid, 'instance': AUTO, 'drop_wait': True}, check)
-        except Conflict:
+        if not self.board.give_back(iid, holder):     # R14985: memberwork.give_back (the board service's)
             return False
         self.board.note(iid, f'持有它的实例 {holder} 失联，用户批准接管：'
                              f'守护进程把它放回队列（{iso(self.now)}），由新实例接着做。', instance=AUTO)

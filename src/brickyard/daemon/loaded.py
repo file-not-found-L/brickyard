@@ -337,10 +337,11 @@ def running(rec):
 def check_now(family_dir, board=None, run=None, alive=running, repo=None):
     """Meet `restart:<proc>` waits whose commit the running daemon / console already loaded (board R331, at
     `ab wait` time: no need to wait for the next tick or another restart). -> {proc: n met}."""
-    from ..board import Board
-    from ..control.common import paths
     from . import console, selfrestart
-    b = board or Board(paths(family_dir)['board'])
+    if board is None:       # R14985: through the board service (the service passes its own Board)
+        from .boardport import owner_port
+        board = owner_port(family_dir)
+    b = board
     out = {}
     for proc, mod in (('daemon', selfrestart), ('console', console)):
         rec = mod.read_record(family_dir)

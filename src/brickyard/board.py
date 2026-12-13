@@ -1055,15 +1055,25 @@ class Board:
         them cheaply from the action log, no agent). The board then settles the item to done. -> how many met.
         R2323: a `count:<source>:<n>` wait is met once `count_since(source, pattern, t)` >= n (the daemon counts
         records of `source` after `t` matching the wait's count_pattern); None skips count gates."""
-        n, facts = 0, WaitFacts(merges_since, count_since, own_start=own_start)    # R10675: own_start, see WaitFacts
-        items = self.fold()
-        for it in items.values():
-            if not (it.get('waiting') and it['state'] == 'claimed'):
+        facts = WaitFacts(merges_since, count_since, own_start=own_start)    # R10675: own_start, see WaitFacts
+        return self.resolve_met(gates_met(self.fold(), facts))
+
+    def resolve_met(self, met):
+        """R14985: write the gates `gates_met` found met ([(card id, its `on`)]): each one still waited on is
+        resolved, then the board settles. Split from resolve_gates so a daemon reaching the board through the board
+        service judges the gates on its side (the counts are its records) and only this write crosses. -> how many."""
+        n = 0
+        for iid, on in met:
+            def check(items, iid=iid, on=on):
+                it = items.get(iid) or {}
+                w = it.get('waiting') or {}
+                if it.get('state') != 'claimed' or on not in (w.get('on') or ()) or on in (w.get('resolved') or ()):
+                    raise Conflict(f'{iid} no longer waits on {on}')
+            try:
+                self.append({'op': 'resolve', 'id': iid, 'on': on, 'instance': AUTO}, check)
+            except Conflict:
                 continue
-            for g in card_waits(items, it, facts):      # R2667: the shared rule
-                if g['kind'] in ('merges', 'count') and g['met'] and not g['resolved']:
-                    self.append({'op': 'resolve', 'id': it['id'], 'on': g['on'], 'instance': AUTO})
-                    n += 1
+            n += 1
         if n:
             self.settle()
         return n
@@ -1294,73 +1304,37 @@ class Board:
         R12171 (R12144-2): `measure(recheck, card id)` -> {'text', 'figures'} or None: the before/after figures
         the daemon counted over every family (famcount.before_after); the card carries them and its worker only
         judges. None (a merges:-only recheck has no regex to count by): the worker counts both by hand.
-        -> [(card id, new item id | None, 'met'|'expired'|'no_event')]."""
-        out, facts = [], WaitFacts(merges_since, count_since, default_deadline_s=default_deadline_s,
-                                   own_start=own_start)
-        items = self.fold()
-        recheck_cards = {((x.get('recheck') or {}).get('fired') or {}).get('card') for x in items.values()} - {None}
-        for it in items.values():
-            r = it.get('recheck')
-            if not r or r.get('fired') or it['state'] != 'done':
+        -> [(card id, new item id | None, 'met'|'expired'|'no_event')].
+        R14985: judged by plan_rechecks (pure, over the folded cards), written by apply_rechecks: a daemon reaching
+        the board through the board service plans on its side and sends only the plan."""
+        facts = WaitFacts(merges_since, count_since, default_deadline_s=default_deadline_s, own_start=own_start)
+        return self.apply_rechecks(plan_rechecks(self.fold(), now, facts, count_since is not None,
+                                                 default_deadline_s, measure))
+
+    def apply_rechecks(self, plan):
+        """R14985: write plan_rechecks' steps -> [(card id, new item id | None, why)] (no_line steps not listed).
+        A card whose recheck fired meanwhile (another plan written first) is skipped."""
+        out = []
+        fired_now = {i for i, it in self.fold().items() if (it.get('recheck') or {}).get('fired')}
+        for s in plan:
+            iid, why = s['id'], s['why']
+            if iid in fired_now:
                 continue
-            gates = card_waits(items, it, facts)                     # R2667: the shared rule
-            unmet = [g['on'] for g in gates if not g['met']]
-            dl = wait_deadline_s(r, default_deadline_s)
-            if unmet and (dl is None or now < r['t'] + dl):
+            if why in ('no_line', 'no_event'):
+                self.append({'op': 'recheck_fired', 'id': iid, 'instance': AUTO, 'why': why, 'card': None})
+                if s.get('note'):
+                    self.note(iid, s['note'], 'daemon', AUTO)
+                if why == 'no_event':
+                    out.append((iid, None, why))
                 continue
-            why = 'expired' if unmet else 'met'
-            if not any(recheck_set(f) for f in item_rounds(it)):   # R2735: no recheck field (R9109-3): no card
-                self.append({'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': 'no_line', 'card': None})
-                continue
-            counts = [g for g in gates if g['kind'] == 'count']
-            if unmet and count_since is not None and counts and all(
-                    not g['met'] and g['done'] == 0 and not g['error'] and not g['branch'] for g in counts):
-                # R12172 (R12085): the counted event never happened once, change live: nothing to judge, so the
-                # daemon closes the recheck with a note instead of waking a worker to write "量不出来"
-                self.append({'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': 'no_event', 'card': None})
-                self.note(it['id'], f'复查到期（{_dur_text(dl)}）：{", ".join(g["on"] for g in counts)} 等的事件'
-                                    f'一次也没出现，没有可判断的数据，daemon 已直接结项，没有派人。', 'daemon', AUTO)
-                out.append((it['id'], None, 'no_event'))
-                continue
-            earlier, cur, seen = [], it, set()     # R12172 (R12126): recheck cards up this card's parent chain
-            while cur and cur['id'] not in seen:
-                seen.add(cur['id'])
-                if cur['id'] in recheck_cards:
-                    earlier.append(cur['id'])
-                cur = items.get(cur.get('parent'))
-            state =(f'到期（{_dur_text(dl)}）仍未够数：{", ".join(unmet)}，按已有的数下结论' if unmet
-                     else f'{", ".join(r["on"])} 已够数')
-            again = (f'\n这是第 {len(earlier) + 1} 次复查（前面的复查卡：{"、".join(reversed(earlier))}）。'
-                     f'若仍没达到，先在结果里写明：这次没达到是新找到的原因，还是同一个做法又漏了新的例子'
-                     f'（补写法、补名单那类）。是新原因才发修复卡；是后者就不再补，改用 ab post --to user '
-                     f'--kind request 发问题卡，请用户在三条里选：退回更简单的做法、接受现状、换思路。'
-                     if earlier else '')
-            m = measure(r, it['id']) if measure else None
-            if m and not m.get('figures'):      # e.g. its branch never landed: nothing after the change to count
-                how = m['text'] + '量不出来就照实写。\n'
-            elif m:
-                how = ('改前改后的数 daemon 已按原结果的计数正则、同样长的时间窗，从所有族的看板和运行记录里数好'
-                       '（见下），直接拿它对照原结果“复查:”/“recheck:”那一行的预期下结论，不要再手数；只有你认为这个正则'
-                       '数错了东西时，才写明错在哪、再另数。\n' + m['text'] + '\n')
-            else:
-                how = ('daemon 没数出改前改后的数（这条复查是 merges: 门、没有计数正则，或记录读不到）：按下面原结果里“复查:”/“recheck:”那一行，'
-                       '从一手记录（所有族的 _board 看板日志和 _runtime/actions.jsonl、git log）数改前和改后各一次，'
-                       '两段时间一样长。\n')
-            body = (f'{it["id"]} 的改动早已交付，那张卡已关闭；这张卡是它留下的复查：{state}。\n' + how +
-                    f'在本卡结果里写明三者之一：达到；没达到（发修复卡，或建议回退那次提交）；'
-                    f'量不出来（说明原因）。同期有别的改动落地，前后对比只算初步。'
-                    f'本卡是 {it["id"]} 的子卡，结论会自动贴回 {it["id"]}、让它对用户变回未读。{again}\n\n'
-                    f'{it["id"]}（{it.get("title") or ""}）的原结果：\n{it.get("result") or ""}')
-            # R3464 (user, R3466): the recheck card is a child of the card it checks, so its conclusion is
-            # noted back on that card (done -> parent note) and, by R3386, makes it unread for the user again
-            ev = self.post('request', it.get('by') or it['to'], 'daemon',
-                           f'复查 {it["id"]}: {it.get("title") or ""}'[:200], body, refs=[it['id']],
-                           parent=it['id'], modify=it.get('modify') is not False)   # R8894: as the card it checks
-            fired = {'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': why, 'card': ev['id']}
-            if m and m.get('figures'):
-                fired['figures'] = m['figures']      # R12171: kept for later stats (R12144-5)
+            p = s['post']
+            ev = self.post('request', p['to'], 'daemon', p['title'], p['body'], refs=[iid], parent=iid,
+                           modify=p['modify'])
+            fired = {'op': 'recheck_fired', 'id': iid, 'instance': AUTO, 'why': why, 'card': ev['id']}
+            if s.get('figures'):
+                fired['figures'] = s['figures']      # R12171: kept for later stats (R12144-5)
             self.append(fired)
-            out.append((it['id'], ev['id'], why))
+            out.append((iid, ev['id'], why))
         return out
 
     def cancel_recheck(self, item_id, reason, by, instance):
@@ -1566,3 +1540,89 @@ class Board:
             kept = [e for e in evs if e.get('id') not in ids or e is evs[-1]]
             atomic_write(self.log, ''.join(json.dumps(e, ensure_ascii=False) + '\n' for e in kept), tries=200)
             return {'items': len(ids), 'events': len(moved), 'kept': len(kept)}
+
+
+# ---------------------------------------------------------------- R14985: the judging halves of two gate writes
+# Board.resolve_gates and Board.fire_rechecks are judged by the daemon's records (its action log, every family's
+# counts: callables) and written to the board. Split so the daemon, reaching the board through the board service
+# (boardport.RemoteBoard), judges on its side over the cards it folded and sends only the result (resolve_met,
+# apply_rechecks); the Board itself runs both halves in one process, as before.
+
+def gates_met(items, facts):
+    """-> [(card id, its `on`)]: the merges: / count: waits of claimed waiting cards now met and not resolved."""
+    out = []
+    for it in items.values():
+        if not (it.get('waiting') and it['state'] == 'claimed'):
+            continue
+        for g in card_waits(items, it, facts):      # R2667: the shared rule
+            if g['kind'] in ('merges', 'count') and g['met'] and not g['resolved']:
+                out.append((it['id'], g['on']))
+    return out
+
+
+def plan_rechecks(items, now, facts, counted=True, default_deadline_s=None, measure=None):
+    """-> the steps Board.fire_rechecks writes (its doc), oldest card first: {id, why} with why 'no_line' (no
+    recheck field), 'no_event' (+ note), or 'met' / 'expired' (+ post {to, title, body, modify}, figures?).
+    `counted`: count gates were counted (fire_rechecks' count_since given)."""
+    plan = []
+    recheck_cards = {((x.get('recheck') or {}).get('fired') or {}).get('card') for x in items.values()} - {None}
+    for it in items.values():
+        r = it.get('recheck')
+        if not r or r.get('fired') or it['state'] != 'done':
+            continue
+        gates = card_waits(items, it, facts)                     # R2667: the shared rule
+        unmet = [g['on'] for g in gates if not g['met']]
+        dl = wait_deadline_s(r, default_deadline_s)
+        if unmet and (dl is None or now < r['t'] + dl):
+            continue
+        why = 'expired' if unmet else 'met'
+        if not any(recheck_set(f) for f in item_rounds(it)):   # R2735: no recheck field (R9109-3): no card
+            plan.append({'id': it['id'], 'why': 'no_line'})
+            continue
+        counts = [g for g in gates if g['kind'] == 'count']
+        if unmet and counted and counts and all(
+                not g['met'] and g['done'] == 0 and not g['error'] and not g['branch'] for g in counts):
+            # R12172 (R12085): the counted event never happened once, change live: nothing to judge, so the
+            # daemon closes the recheck with a note instead of waking a worker to write "量不出来"
+            plan.append({'id': it['id'], 'why': 'no_event',
+                         'note': f'复查到期（{_dur_text(dl)}）：{", ".join(g["on"] for g in counts)} 等的事件'
+                                 f'一次也没出现，没有可判断的数据，daemon 已直接结项，没有派人。'})
+            continue
+        earlier, cur, seen = [], it, set()     # R12172 (R12126): recheck cards up this card's parent chain
+        while cur and cur['id'] not in seen:
+            seen.add(cur['id'])
+            if cur['id'] in recheck_cards:
+                earlier.append(cur['id'])
+            cur = items.get(cur.get('parent'))
+        state = (f'到期（{_dur_text(dl)}）仍未够数：{", ".join(unmet)}，按已有的数下结论' if unmet
+                 else f'{", ".join(r["on"])} 已够数')
+        again = (f'\n这是第 {len(earlier) + 1} 次复查（前面的复查卡：{"、".join(reversed(earlier))}）。'
+                 f'若仍没达到，先在结果里写明：这次没达到是新找到的原因，还是同一个做法又漏了新的例子'
+                 f'（补写法、补名单那类）。是新原因才发修复卡；是后者就不再补，改用 ab post --to user '
+                 f'--kind request 发问题卡，请用户在三条里选：退回更简单的做法、接受现状、换思路。'
+                 if earlier else '')
+        m = measure(r, it['id']) if measure else None
+        if m and not m.get('figures'):      # e.g. its branch never landed: nothing after the change to count
+            how = m['text'] + '量不出来就照实写。\n'
+        elif m:
+            how = ('改前改后的数 daemon 已按原结果的计数正则、同样长的时间窗，从所有族的看板和运行记录里数好'
+                   '（见下），直接拿它对照原结果“复查:”/“recheck:”那一行的预期下结论，不要再手数；只有你认为这个正则'
+                   '数错了东西时，才写明错在哪、再另数。\n' + m['text'] + '\n')
+        else:
+            how = ('daemon 没数出改前改后的数（这条复查是 merges: 门、没有计数正则，或记录读不到）：按下面原结果里“复查:”/“recheck:”那一行，'
+                   '从一手记录（所有族的 _board 看板日志和 _runtime/actions.jsonl、git log）数改前和改后各一次，'
+                   '两段时间一样长。\n')
+        body = (f'{it["id"]} 的改动早已交付，那张卡已关闭；这张卡是它留下的复查：{state}。\n' + how +
+                f'在本卡结果里写明三者之一：达到；没达到（发修复卡，或建议回退那次提交）；'
+                f'量不出来（说明原因）。同期有别的改动落地，前后对比只算初步。'
+                f'本卡是 {it["id"]} 的子卡，结论会自动贴回 {it["id"]}、让它对用户变回未读。{again}\n\n'
+                f'{it["id"]}（{it.get("title") or ""}）的原结果：\n{it.get("result") or ""}')
+        # R3464 (user, R3466): the recheck card is a child of the card it checks, so its conclusion is
+        # noted back on that card (done -> parent note) and, by R3386, makes it unread for the user again
+        step = {'id': it['id'], 'why': why,
+                'post': {'to': it.get('by') or it['to'], 'title': f'复查 {it["id"]}: {it.get("title") or ""}'[:200],
+                         'body': body, 'modify': it.get('modify') is not False}}   # R8894: as the card it checks
+        if m and m.get('figures'):
+            step['figures'] = m['figures']
+        plan.append(step)
+    return plan

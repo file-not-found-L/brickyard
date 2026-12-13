@@ -49,9 +49,8 @@ shared by them are in core_lib.py (re-exported here).
 import os
 import time
 
-from ..board import Board
-from .boardport import LocalBoard
 from ..boardclient import ServiceError
+from .boardport import owner_port
 from ..control.common import iso, now as _now, paths, read_json
 from ..control.reconcile import load_policy as load_control_policy, read_decisions, reconcile
 from ..lock import FileLock, LockTimeout
@@ -95,14 +94,15 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.dry = dry_run
         self.pol = policy or load_policy(self.family_dir)
         self.reg = Registry(self.family_dir, dry_run)
-        # R14519: the board port: the owner's _board folder (LocalBoard), or a member executor's host API
-        # (boardport.RemoteBoard, given with executor=True); `assignee` = whose cards this daemon starts
-        self.board = port if port is not None else LocalBoard(self.p['board'], clock=lambda: self.now)
-        if port is not None:
-            # R14532: the instances' AB_BOARD (env_for) and the briefs' `--board` name this family's board path, as
-            # on the owner's machine: `ab proc` registers in its parent folder, where kept_procs reads (a root of the
-            # family folder itself put a member's registrations one folder up, never seen)
-            port.root = self.p['board']
+        # R14519: the board port: a member executor's host API (boardport.RemoteBoard, given with executor=True);
+        # R14985: the owner's daemon's is the family's board service with the owner token (boardport.owner_port,
+        # kept between ticks: each tick reads only what changed), never the _board files themselves.
+        # `assignee` = whose cards this daemon starts
+        self.board = port if port is not None else owner_port(self.family_dir, clock=lambda: self.now)
+        # R14532: the instances' AB_BOARD (env_for) and the briefs' `--board` name this family's board path, as
+        # on the owner's machine: `ab proc` registers in its parent folder, where kept_procs reads (a root of the
+        # family folder itself put a member's registrations one folder up, never seen)
+        self.board.root = self.p['board']
         self.executor = bool(executor)
         self.assignee = getattr(self.board, 'member', None)
         # R14783: a member's executor (assignee set) vs the owner's (assignee None, ownerexec): what differs between
@@ -399,12 +399,24 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         # R12206: plan_merge_landings reads reg.data['deliveries'] (R12135); a view without `data` failed every plan
         data = {'deliveries': copy.deepcopy(self.reg.data.get('deliveries') or {})}
         keep = {k: getattr(self, k) for k in ('code_repo', 'card_loaded') if hasattr(self, k)}   # tests swap
-        fdir, bpath, git, newer = self.family_dir, self.p['board'], self.git, dict(self.restart_code_newer)
+        fdir, git, newer = self.family_dir, self.git, dict(self.restart_code_newer)
 
         def make():
-            return SimpleNamespace(family_dir=fdir, now=_now(), git=git, board=Board(bpath, clock=_now),
+            # R14985: the head thread's own port on the board service (rows only, kept between its plans)
+            return SimpleNamespace(family_dir=fdir, now=_now(), git=git, board=owner_port(fdir, head=True),
                                    reg=SimpleNamespace(instances=inst, data=data),restart_code_newer=newer, **keep)
         return make
+
+    def service_down(self, err):
+        """R14985: the board service does not answer: this tick runs no global step (none reads the board files
+        itself) and waits for it, as the owner executor does; one log line when the wait starts. Only the step that
+        starts the service beside a live console runs (board_service; `daemon start` and the watchdog start it too)."""
+        if self.family_dir not in SERVICE_DOWN:
+            SERVICE_DOWN[self.family_dir] = self.now
+            self.log('board_service_wait', reason=str(err)[:300])
+        if not self.dry:
+            self.timed('board_service', self.board_service)
+        return self.actions
 
     def run(self):
         if self.executor:
@@ -412,7 +424,11 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.decisions = read_decisions(self.family_dir)
         if self.gated and not self.dry:
             self.timed('head_apply', self.head_apply)
-        self.timed('board', self.refresh_board)
+        try:
+            self.timed('board', self.refresh_board)
+        except ServiceError as e:
+            return self.service_down(e)
+        SERVICE_DOWN.pop(self.family_dir, None)
         if self.gated:
             seq0 = self.board_seq()
             turn0 = read_turn_poke(os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE))
@@ -493,6 +509,9 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
                 self.timed('procwatch', lambda: procwatch.watch(procwatch.instance_pids(self.reg.active()),
                                                                 lambda: write_turn_poke(tp)))
         return self.actions
+
+
+SERVICE_DOWN = {}   # R14985: family dir -> since when its ticks wait for the board service (one log line per wait)
 
 
 def _retire_manual_note(family_dir):

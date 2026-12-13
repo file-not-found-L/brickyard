@@ -9,7 +9,8 @@ import os
 import sys
 import time
 
-from ..board import Board, BoardError, read_poke
+from ..board import BoardError, read_poke
+from ..boardclient import ServiceError
 from ..control.common import (ControlError, family_from_plan, fmt_age, iso, now as _now, one_line, paths, read_json,
                               read_jsonl)
 from ..control.reconcile import decide
@@ -18,6 +19,7 @@ from ..resident import TURN_POKE_FILE, read_turn_poke
 from ..runtime import RuntimeError_, load_runtime
 from .. import wakeup
 from . import clocks, progress, selfrestart
+from .boardport import owner_port
 from .core import LAST_PHASES, Busy, slowest, summary, tick
 from .policy import load_policy, read_policy_raw, write_template
 from .registry import Registry, plan_usage_current, plan_windows_text, runtime_dir
@@ -120,7 +122,8 @@ def mark_live(fdir, proc, started_t=None):
     """This process (daemon / console) now runs every commit merged so far: items waiting on its restart
     (`ab wait --on restart:<proc>`) are met and settle to done (board R300). Never fails the start."""
     try:
-        b = Board(paths(fdir)['board'])
+        from .boardport import owner_port      # R14985: through the board service
+        b = owner_port(fdir)
         if b.exists():
             from .loaded import card_loaded, current_head
             rec = {'head': current_head()}         # the code this process just loaded (R331: by commit)
@@ -427,6 +430,8 @@ def self_restart(fdir, rec, log, auto_due=None, rt=None):
             due = auto_due(fdir, rec, pol, _now(), busy, merging=RUNNER.train_started(fdir))
         elif not auto:
             selfrestart.save_hold(fdir, None)    # R610: no stale reason left for the console
+    except ServiceError:
+        return False        # R14985: the tick logged that it waits for the board service
     except Exception as e:
         log({'action': 'tick_error', 'error': f'restart-daemon check: {e!r}'})
         return False
@@ -443,7 +448,7 @@ def self_restart(fdir, rec, log, auto_due=None, rt=None):
     asker = hit.get('from')
     if asker and asker not in ('user', 'daemon'):   # an agent that asked hears back
         try:
-            Board(paths(fdir)['board']).post('notice', asker, 'daemon', f'{hit["id"]}: {msg}'[:200], msg, refs=[hit['id']])
+            owner_port(fdir).post('notice', asker, 'daemon', f'{hit["id"]}: {msg}'[:200], msg, refs=[hit['id']])
         except Exception as e:
             log({'action': 'tick_error', 'error': f'restart-daemon notice: {e!r}'})
     return True
@@ -457,7 +462,7 @@ def _auto_self_restart(fdir, rec, changed, log):
     log({'action': 'daemon_restart', 'id': 'auto', 'ok': True, 'reason': msg})
     print(f'{iso(_now())} daemon_restart auto: {msg}', flush=True)
     try:
-        Board(paths(fdir)['board']).post('notice', 'user', 'daemon', title, f'{body}\n\n{msg}')
+        owner_port(fdir).post('notice', 'user', 'daemon', title, f'{body}\n\n{msg}')
     except Exception as e:
         log({'action': 'tick_error', 'error': f'restart-daemon notice: {e!r}'})
     return True
