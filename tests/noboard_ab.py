@@ -8,12 +8,12 @@ import os
 import sys
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src')
-BOARD = os.path.normcase(os.path.abspath(sys.argv[1]))
+BOARD = ''           # set in __main__ (the module is also imported when pytest is handed this file)
 EVENTS = ('open', 'os.listdir', 'os.scandir')
 
 
 def _under(p):
-    if isinstance(p, int) or p is None:
+    if not BOARD or isinstance(p, int) or p is None:
         return False
     try:
         p = os.path.normcase(os.path.abspath(os.fsdecode(p)))
@@ -29,6 +29,7 @@ def _hook(event, args):
 
 
 if __name__ == '__main__':
+    BOARD = os.path.normcase(os.path.abspath(sys.argv[1]))
     sys.path.insert(0, SRC)
     from brickyard import cli
     sys.addaudithook(_hook)
