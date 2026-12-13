@@ -258,18 +258,67 @@ class ChangeStreamTest(ServerBase):
             if line.startswith(b'data:'):
                 return json.loads(line[5:])
 
-    def test_a_board_write_rings_and_the_page_is_told(self):
-        from brickyard import wakeup
+    def test_a_board_write_reaches_the_page_through_the_board_service(self):
+        # R14997 (R14510-3): the board's changes come from the board service's subscription (/api/member/watch),
+        # not from a ring: no wake socket is open here, and the board folder is not listened in any more
         from brickyard.ui import server
-        port = self.srv.push.start()
-        self.addCleanup(self.srv.push.listener.close)
-        self.assertEqual(wakeup.read_port(os.path.join(self.fdir, '_board'), wakeup.CONSOLE_PORT_FILE), port)
+        self.assertNotIn(os.path.join(self.fdir, '_board'), self.srv.push.dirs())
         r = self.open_stream()
         self.assertEqual(self.next_msg(r), {'hello': server.BOOT})
         # R14225: this reader's {needs_you, power} right after hello (it replaced GET /api/summary)
         self.assertEqual(self.next_msg(r), {'summary': self.srv.families.board_summary(self.srv.families.home, None)})
-        self.board.post('request', 'scripts', 'user', 'a new task')    # board.py rings both port files
+        self.assertIsNone(self.srv.push.listener)
+        self.board.post('request', 'scripts', 'user', 'a new task')
         self.assertEqual(self.next_msg(r), {'changed': True})
+
+    def test_the_console_rings_in_runtime_folders_only(self):
+        from brickyard import wakeup
+        from brickyard.daemon.registry import runtime_dir
+        port = self.srv.push.start()
+        self.addCleanup(self.srv.push.listener.close)
+        self.assertEqual(wakeup.read_port(runtime_dir(self.fdir), wakeup.CONSOLE_PORT_FILE), port)
+        self.assertIsNone(wakeup.read_port(os.path.join(self.fdir, '_board'), wakeup.CONSOLE_PORT_FILE))
+
+    def test_no_board_service_the_page_is_told_why_and_gets_no_hello(self):
+        # R14997 (R14496): hello only once the service answered; else one `down` line with the reason, and the end
+        from brickyard.ui import boardconn
+        with mock.patch.dict(os.environ, {'AB_BOARD_TRANSPORT': 'http'}):
+            r = self.open_stream()
+            msg = self.next_msg(r)
+            self.assertEqual(set(msg), {'down'}, msg)
+            self.assertEqual(msg['down']['reason'], 'service_off')
+            self.assertIn(boardconn.MESSAGES['service_off'], msg['down']['error'])
+            self.assertIsNone(self.next_msg(r))                          # the stream ends: the page waits and retries
+
+    def test_a_running_turns_output_tells_the_page(self):
+        # R14997 (R14493 point 1): the executor's output watcher writes its stamp and rings; the open page is told
+        # `output` (its attach drawer reads again) while the turn writes nothing to the board
+        from brickyard.daemon import outwatch
+        out = os.path.join(self.tmp.name, 'turn-1.jsonl')
+        with open(out, 'w', encoding='utf-8') as fh:
+            fh.write('{"type": "system"}\n')
+        reg = Registry(self.fdir)
+        reg.instances['scripts-1'] = {'id': 'scripts-1', 'workload': 'scripts', 'state': 'active',
+                                      'turn': {'n': 1, 'running': True}, 'handle': {'instance': 'scripts-1', 'out': out}}
+        reg.save()
+        rung = []
+        w = outwatch.Watcher(self.fdir, ring=lambda: rung.append(1))
+        self.assertFalse(w.look())                                     # the first look learns where the turn stands
+        with open(out, 'a', encoding='utf-8') as fh:                  # an earlier write made the stamp's folder
+            fh.write('{"type": "user"}\n')
+        self.assertTrue(w.look())
+        r = self.open_stream()
+        self.next_msg(r)
+        self.next_msg(r)
+        push = self.srv.push
+        push.look()                                                    # the console's first look at the stamps
+        self.assertFalse(w.look())                                     # nothing written: no stamp, no ring
+        with open(out, 'a', encoding='utf-8') as fh:
+            fh.write('{"type": "assistant"}\n')
+        self.assertTrue(w.look())
+        self.assertEqual(rung, [1, 1])
+        self.assertTrue(push.look())
+        self.assertEqual(self.next_msg(r), {'output': True})           # not `changed`: the state is as it was
 
     def test_summary_first_then_only_when_it_moves(self):
         # R14225 (R14170): the pair goes out on connect and after a change only when it differs from the last one
@@ -331,24 +380,55 @@ class ChangeStreamTest(ServerBase):
         self.assertNotIn('btn-auto-refresh', html)
         self.assertIn("famPath('/api/events')", js)
 
-    def test_shared_relay_reads_data_lines(self):
-        from brickyard.ui import sharedproxy
+    def test_page_backs_off_and_shows_why(self):
+        # R14997 (R14496): run the page's real stream code under node against a console whose stream says `down`
+        # every time: the pauses between tries double from 1 s and stop growing at 60 s, a `hello` does not reset
+        # them, and the header shows the console's sentence
+        if not shutil.which('node'):
+            self.skipTest('node not installed')
+        from brickyard.ui import server
+        app = os.path.join(server.STATIC, 'app.js')
+        r = subprocess.run(['node', '-e', PUSH_JS, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                           encoding='utf-8', timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        self.assertEqual(got['waits'], [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000])
+        self.assertIn('the host is off', got['hstat'])
+        self.assertIn('Trying again in 60 s', got['hstat'])
+        self.assertEqual(got['refreshes'], 0)                           # no page read while it cannot connect
+        self.assertEqual(got['hello_waits'], [4000])                    # down, down, hello+end, down: still growing
 
-        class Reply:
-            lines = [b'data: {"hello": "x"}\n', b'\n', b': note\n', b'data: {"changed": true}\n', b'\n']
 
-            def readline(self):
-                return self.lines.pop(0) if self.lines else b''
-
-            def close(self):
-                pass
-        seen = []
-        with mock.patch.object(sharedproxy, 'target', return_value=('http://host', 'tok', 'fam')):
-            msgs = list(sharedproxy.open_stream(self.fdir, '/api/events', 'family=shared:x',
-                                                connect=lambda url, h: (seen.append((url, h)), Reply())[1]))
-        self.assertEqual(msgs, [{'hello': 'x'}, {'changed': True}])
-        self.assertEqual(seen[0][0], 'http://host/api/events?family=fam')
-        self.assertEqual(seen[0][1]['Authorization'], 'Bearer tok')
+PUSH_JS = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const a = src.indexOf('// ------------------------------------------------------------------ change stream');
+const b = src.indexOf('// ------------------------------------------------------------------ boot');
+const els = {};
+const $ = sel => (els[sel] = els[sel] || { innerHTML: '', hidden: true, querySelectorAll: () => [] });
+const document = { addEventListener() {}, hidden: false }, window = { addEventListener() {} };
+const S = { lost: false }, esc = s => String(s), badge = (t) => '[' + t + ']';
+let refreshes = 0;
+const refresh = async () => { refreshes++; }, runnerPoll = () => {}, loadAttach = () => {}, loadSteps = () => {};
+const joinPoll = () => {}, famPath = p => p, authed = () => ({});
+let script = [], waits = [];
+function body(lines) {
+  const enc = new TextEncoder(), chunks = lines.map(l => enc.encode('data: ' + JSON.stringify(l) + '\n\n'));
+  return { getReader: () => ({ read: async () => chunks.length ? { value: chunks.shift(), done: false } : { done: true } }) };
+}
+const fetch = async () => ({ ok: true, body: body(script.shift() || [{ down: { reason: 'refused', error: 'the host is off' } }]) });
+const setTimeout = (fn, ms) => { waits.push(ms); return 0; }, clearTimeout = () => {};
+eval(src.slice(a, b) + ';globalThis.P = PUSH;');
+(async () => {
+  for (let i = 0; i < 8; i++) await pushConnect();
+  const out = { waits: waits.slice(), hstat: $('#hstat').innerHTML, refreshes };
+  P.tries = 0; waits = [];
+  script = [[{ down: { reason: 'refused', error: 'x' } }], [{ down: { reason: 'refused', error: 'x' } }], [{ hello: 'b' }]];
+  for (let i = 0; i < 4; i++) await pushConnect();
+  out.hello_waits = waits.slice(2, 3);
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
 
 
 class FamiliesTest(ServerBase):

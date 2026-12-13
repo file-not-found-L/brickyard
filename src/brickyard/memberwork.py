@@ -654,6 +654,42 @@ def held_items(fdir, member, body, lock, clock=None, nap=None):
             nap(HOLD_POLL_S)
 
 
+def watch_stamp(fdir):
+    """R14997 (R14510-3): one string that moves on every write to the board's files (board.jsonl, snapshot.json:
+    a post, a claim, a note, a done, a compaction) -- what an open console page may have to read again."""
+    root = os.path.join(fdir, '_board')
+    out = []
+    for name in ('board.jsonl', 'snapshot.json'):
+        try:
+            st = os.stat(os.path.join(root, name))
+            out.append(f'{st.st_mtime_ns}.{st.st_size}')
+        except OSError:
+            out.append('-')
+    return '/'.join(out)
+
+
+def watch_view(fdir, member, body):
+    """R14997: /api/member/watch {since?, hold_s?} -> {stamp}: the console's change subscription (ui/push.py). No
+    card is in the reply, so a member's watch tells them only that the board moved; they read what they may see with
+    /api/member/view. Unheld (no hold_s) it answers at once: the console's first call proves the service is there."""
+    return {'stamp': watch_stamp(fdir)}
+
+
+def held_watch(fdir, member, body, clock=None, nap=None):
+    """R14997: /api/member/watch held while the stamp is still `since`, at most hold_s (HOLD_MAX_S). Reads no
+    board and takes no lock: two stats per look. The reply echoes `hold_s` when held."""
+    import time
+    clock, nap = clock or time.monotonic, nap or time.sleep
+    wait = hold_s(body)
+    since = body.get('since')
+    end = clock() + wait
+    while True:
+        stamp = watch_stamp(fdir)
+        if not wait or stamp != since or clock() >= end:
+            return dict(stamp=stamp, hold_s=wait) if wait else {'stamp': stamp}
+        nap(HOLD_POLL_S)
+
+
 def _scoped(items, member, item_id):
     it = _item(items, item_id)
     if it['id'] not in in_scope(items, member):
@@ -1148,6 +1184,7 @@ ROUTES = {
     '/api/member/resolve_restart': resolve_restart,    # R14600: the executor runs a card's change
     '/api/member/list': list_view,         # R14782: `ab list` (member: in scope, cut; owner: all)
     '/api/member/call': owner_call,        # R14782: owner only, the Board methods cli.py calls
+    '/api/member/watch': watch_view,       # R14997: the console's change subscription (held: held_watch)
 }
 VERSION_PATH = '/api/member/version'
 

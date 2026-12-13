@@ -202,8 +202,11 @@ def cmd_run(a, fdir):
           + (f' (woken on 127.0.0.1:{listener.port})' if listener is not None else '')
           + (' (dry run)' if a.dry_run else '') + (f' (took over from pid {took_over})' if took_over else '')
           + (f' (launcher pid {under})' if under else ''), flush=True)
+    outw = None
     if not a.dry_run:
         mark_live(fdir, 'daemon')
+        from . import outwatch       # R14997: a running turn's output growing rings the console
+        outw = outwatch.Watcher(fdir).start()
 
     def release():
         held.pop('lock').__exit__(None, None, None)
@@ -269,6 +272,8 @@ def cmd_run(a, fdir):
     except KeyboardInterrupt:
         return 0
     finally:
+        if outw is not None:
+            outw.stop()
         if listener is not None:
             listener.close()
         progress.disable(fdir)
@@ -527,6 +532,10 @@ def cmd_executor(a, fdir):
     else:
         port = RemoteBoard(remote_config(a.remote), clock=_now)
     port.code_head = head
+    outw = None
+    if not (a.once or a.dry_run):
+        from . import outwatch       # R14997: a running turn's output growing rings this machine's console
+        outw = outwatch.Watcher(fdir).start()
     try:
         while True:
             err = None
@@ -560,6 +569,8 @@ def cmd_executor(a, fdir):
     except KeyboardInterrupt:
         return 0
     finally:
+        if outw is not None:
+            outw.stop()
         if home is not None and not home.restarting:   # R10582: the console says "stopped" at once
             home.stopped = True
             home.save_status()

@@ -699,44 +699,94 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertEqual(members.coordinator(self.jdir)['mode'], 'local')
         self.assertFalse([f for f in self.j.get('/api/state')[1]['families'] if f.get('shared')])   # R10564-1
 
-    def test_shared_summary_comes_from_the_hosts_stream(self):
-        # R14225: no GET /api/summary; the shared item's pair is the `summary` line the host's /api/events carried
+    def stream_into(self, push, key, fdir):
+        """Run one page stream of `push` on a thread; -> (messages list, wait(n) -> the first n of them)."""
+        import threading
+        out, cond = [], threading.Condition()
+
+        def write(m):
+            with cond:
+                out.append(m)
+                cond.notify_all()
+        threading.Thread(target=push.stream, args=(key, write, fdir, ''), daemon=True).start()
+
+        def upto(n):
+            with cond:      # no deadline (R11189): a hang fails the run by its own limit
+                cond.wait_for(lambda: len(out) >= n)
+                return out[:n]
+        self.addCleanup(push.close)
+        return out, upto
+
+    def test_shared_board_subscribes_to_the_host(self):
+        # R14997 (R14510-3): the member's console holds the host's /api/member/watch with the member token (the
+        # same subscription as its own family's); a host write reaches the page, the pair comes from the host's
+        # summary view, and local picker reads still never ask the host
         from brickyard.ui import sharedproxy
-        q = '?family=shared:fam'
+        from brickyard.ui.server import BOOT
         members.join(self.jdir, self.host, members.add(self.fdir, 'bob'))
         members._save_joining(self.jdir, {'state': 'joined', 'family': 'fam', 'name': 'bob', 'url': self.host})
         self.jsrv.families.sync = True
-        self.assertEqual(self.j.get('/api/summary' + q)[0], 403)
+        self.assertEqual(self.j.get('/api/summary?family=shared:fam')[0], 403)
 
         def picker(path):
             c, body, _ = self.j.get(path)
             self.assertEqual(c, 200)
             row = next(f for f in body['families'] if f.get('shared'))
             return row['needs_you'], row['power']
-
         key, push = 'shared:fam', self.jsrv.push
         with mock.patch.object(sharedproxy, 'forward', wraps=sharedproxy.forward) as forward:
             for path in ('/api/state', '/api/families', '/api/state?family=fam'):
                 self.assertEqual(picker(path), (None, None))
             forward.assert_not_called()                                  # local reads never ask the host
-        host = [{'hello': 'x'}, {'summary': {'needs_you': 3, 'power': 'running'}}]
-        push.subs[key] = 1
-        with mock.patch.object(sharedproxy, 'open_stream', return_value=iter(host)):
-            push._relay(key, self.jdir, '')
-        push.subs[key] = 0
-        self.assertEqual(push.sums[key], {'needs_you': 3, 'power': 'running'})
-        self.assertEqual(picker('/api/families'), (3, 'running'))
-        # a page's stream on that board gets the host's pair right after hello
-        out = []
+        out, upto = self.stream_into(push, key, self.jdir)
+        hello, summ = upto(2)
+        self.assertEqual(hello, {'hello': BOOT})
+        self.assertEqual(set(summ['summary']), {'needs_you', 'power'})
+        self.assertEqual(picker('/api/families'), (summ['summary']['needs_you'], summ['summary']['power']))
+        self.board.post('request', 'scripts', 'user', 'a task on the host')
+        self.assertEqual(upto(3)[2], {'changed': True})
 
-        def write(m):
-            out.append(m)
-            if len(out) == 2:
-                raise OSError('page gone')
-        push.relays.add(key)                                             # no second relay for this test
-        push.stream(key, write, self.jdir, '')
-        push.relays.discard(key)
-        self.assertEqual(out[1], {'summary': {'needs_you': 3, 'power': 'running'}})
+    def test_shared_host_unreachable_the_page_is_told_why(self):
+        # R14997 (R14496): nothing listens at the host's address: no hello, one `down` line with the sharedproxy
+        # reason and its sentence, then the stream ends (the page waits before it connects again)
+        import socket
+        from brickyard.ui import sharedproxy
+        s = socket.socket()
+        s.bind(('127.0.0.1', 0))
+        dead = 'http://127.0.0.1:%d' % s.getsockname()[1]
+        s.close()
+        members.join(self.jdir, dead, members.add(self.fdir, 'bob'))
+        members._save_joining(self.jdir, {'state': 'joined', 'family': 'fam', 'name': 'bob', 'url': dead})
+        out = []
+        self.jsrv.push.stream('shared:fam', out.append, self.jdir, '')
+        self.assertEqual(len(out), 1, out)
+        self.assertEqual(out[0]['down']['reason'], 'refused')
+        self.assertIn(sharedproxy.MESSAGES['refused'], out[0]['down']['error'])
+
+    def test_join_approval_shows_on_both_pages_at_once(self):
+        # R14997 (R14493 point 2): the owner's approve and the applicant's stored token each ring their console,
+        # so the host's page and the applicant's page are told `changed` with nothing else moving
+        hpush, jpush = self.srv.push, self.jsrv.push
+        for p in (hpush, jpush):
+            p.start()
+            self.addCleanup(p.listener.close)
+        code = self.code()
+        self.assertEqual(self.joining(op='apply', code=code, name='bob', url=self.host)[1]['joining']['state'],
+                         'pending')
+        hout, hupto = self.stream_into(hpush, None, None)
+        jout, jupto = self.stream_into(jpush, None, None)
+        hupto(1)
+        jupto(1)                                                         # hello on each
+        hpush.look()
+        jpush.look()                                                     # what moved before is told now
+        hn, jn = len(hout), len(jout)
+        pend = self.c.get('/api/cooperate')[1]['pending']
+        self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id']})[0], 200)
+        self.assertEqual(hupto(hn + 1)[hn], {'changed': True})
+        self.assertEqual(jupto(jn + 1)[jn], {'changed': True})
+        with members._WATCH:
+            members._WATCH.wait_for(lambda: members.joining_status(self.jdir)['state'] != 'pending')
+        self.assertEqual(self.j.get('/api/state')[1]['joining']['state'], 'joined')
 
     def test_shared_board_through_own_console(self):
         # R10564-2: after joining, the member's own console forwards the board routes to the host with the token

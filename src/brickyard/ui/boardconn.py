@@ -19,8 +19,12 @@ opens a family's `_board` to read it.
   for_family(fdir) -> the connection the console App of `fdir` registered (App.conn), else one made for the
       family alone (ui.actions called with no console, tests): ui/actions takes its cards from its mirror.
 
-The shared board a member's console joined goes through the same view() (R14993-B, the next card): the host's
-address and the member token instead of this machine's service.
+  Conn.watch(since, hold_s) -> the board's change stamp (R14997, /api/member/watch, held while unchanged): the
+      console's change subscription (ui/push.py).
+
+The shared board a member's console joined: HostConn(fdir), the same watch() / view() sent to the host's address
+with the member token (R14997 uses it for the subscription and the shared summary; R15007 moves the shared board's
+reads onto it). Its network trouble is a ConnError whose reason is a sharedproxy.MESSAGES key.
 
 No service recorded, or it does not answer: ConnError (http 503, reason 'service_off') with a plain sentence; never a
 fall back to reading the board files (the page shows the board cannot be reached).
@@ -137,6 +141,16 @@ class Conn:
                                            _wire(dict(body, api=memberwork.API_VERSION))))
         return self._post(path, body)[1]
 
+    def watch(self, since=None, hold_s=0):
+        """R14997 (R14510-3): /api/member/watch -> the board's change stamp; held up to hold_s while it is still
+        `since` (ui/push.py's subscription). Raises ConnError when the service is not there."""
+        body = {'since': since, 'hold_s': hold_s} if hold_s else {}
+        if boardclient.inproc():
+            from ..boardsvc import answer
+            return _wire(answer('/api/member/watch', self.fdir, members.OWNER,
+                                _wire(dict(body, api=memberwork.API_VERSION)), self.lock)).get('stamp')
+        return self._post('/api/member/watch', body)[1].get('stamp')
+
     def owner_call(self, method, *args):
         return self.call('/api/member/call', {'method': method, 'args': list(args), 'kwargs': {}}).get('value')
 
@@ -150,6 +164,68 @@ class Conn:
         """R14994: the write handle (module doc): the Board methods the console writes with, each one owner call."""
         from ..control.common import paths
         return boardclient.SvcBoard(paths(self.fdir)['board'])
+
+
+class HostConn:
+    """R14997: the connection of a shared board this console's family `fdir` joined (sharedproxy.target: the host's
+    address, the member token, the host's family): the same calls as Conn (watch, view) sent to the host console,
+    which forwards /api/member/* to its board service. Network trouble -> ConnError 502 with reason = a
+    sharedproxy.MESSAGES key; the host's own refusal (its service down: 503) keeps the host's status. R15007 moves
+    the shared board's reads (sharedproxy.forward) onto it too."""
+
+    def __init__(self, fdir, opener=None):
+        self.fdir = os.path.abspath(fdir)
+        self.opener = opener          # tests: urllib.request.urlopen's stand-in
+
+    def _post(self, path, body, timeout=None):
+        import urllib.error
+        import urllib.request
+        from . import sharedproxy
+        url, token, host_family = sharedproxy.target(self.fdir)
+        body = dict(body, api=memberwork.API_VERSION)
+        if host_family:
+            body['family'] = host_family
+        req = urllib.request.Request(url + path, data=json.dumps(body, ensure_ascii=False).encode('utf-8'),
+                                     method='POST', headers={'Authorization': 'Bearer ' + token, 'X-AB-Member': '1',
+                                                             'X-AB-UI': '1', 'Content-Type': 'application/json'})
+        try:
+            with (self.opener or urllib.request.urlopen)(req, timeout=timeout or sharedproxy.TIMEOUT) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                status, raw = e.code, e.read()
+        except (OSError, ValueError) as e:      # URLError, timeout, refused, DNS (Funnel off)
+            why = getattr(e, 'reason', None) or e
+            key = sharedproxy.cause(why)
+            raise ConnError(f'{sharedproxy.MESSAGES[key]} ({why})', 502, key) from None
+        if status == 304:
+            return 304, {}
+        try:
+            reply = json.loads(raw or b'{}')
+        except ValueError:
+            reply = None
+        if status != 200:
+            if not isinstance(reply, dict):     # not the host console's answer: Funnel found nothing behind it
+                raise ConnError(sharedproxy.MESSAGES['console_off'] + f' (HTTP {status})', 502, 'console_off')
+            reason = 'service_off' if status == 503 else ('old_host' if status == 404 else None)
+            msg = sharedproxy.MESSAGES[reason] if reason else (reply.get('error') or f'HTTP {status} from the host')
+            raise ConnError(msg + (f' ({reply.get("error")})' if reason and reply.get('error') else ''), status,
+                            reason)
+        return 200, reply if isinstance(reply, dict) else {}
+
+    def watch(self, since=None, hold_s=0):
+        body = {'since': since, 'hold_s': hold_s} if hold_s else {}
+        from . import sharedproxy
+        return self._post('/api/member/watch', body, timeout=hold_s + sharedproxy.TIMEOUT)[1].get('stamp')
+
+    def view(self, what, etag=None, **args):
+        body = dict(args, what=what)
+        if etag:
+            body['etag'] = etag
+        status, reply = self._post(boardview.VIEW_PATH, body)
+        if status == 304:
+            return etag, None, None
+        return reply.get('etag'), reply.get('value'), reply.get('now')
 
 
 class _Alone:

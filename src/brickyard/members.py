@@ -299,7 +299,17 @@ def _coop_update(fdir, fn):
     with _COOP_CHANGED:      # R14214: a held /api/join/claim in this process looks again now
         _COOP_WRITES += 1
         _COOP_CHANGED.notify_all()
+    _ring(fdir)              # R14997 (R14493): the owner's open pages show a decision / a claimed token now
     return res
+
+
+def _ring(fdir, console_only=False):
+    """R14997: wake the console (and the daemon) listening in this family's _runtime: a join file changed."""
+    from . import wakeup
+    try:
+        (wakeup.ring_console if console_only else wakeup.ring)(_runtime(fdir))
+    except OSError:
+        pass
 
 
 _COOP_CHANGED = threading.Condition()   # R14214: notified on every cooperate.json write in this process
@@ -732,6 +742,7 @@ def _save_joining(fdir, j):
     else:
         c['joining'] = j
     _write(coordinator_path(fdir), c)
+    _ring(fdir, console_only=True)   # R14997 (R14493): the applicant's open pages show `joined` now
 
 
 def joining_status(fdir):

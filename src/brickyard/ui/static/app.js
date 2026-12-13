@@ -2796,32 +2796,49 @@ $('#btn-theme').addEventListener('click', () => { const t = THEMES[(THEMES.index
 
 // ------------------------------------------------------------------ change stream (R14211, R14137-1)
 // No timer asks the console anything. The page holds one GET /api/events open (ui/push.py); the console writes a
-// line when what this page shows changed (a board write, a daemon tick, an action, this machine's runner), and
-// the page then reads /api/state (conditional) and what it has open. A stream that ends is opened again a few
-// times only when the console said it restarts (or one quick retry: a proxy may close a quiet stream); otherwise
-// the page says so and connects again when the user comes back to it (visible, focus, online) or clicks Reconnect.
-const PUSH = { up: false, conn: null, tries: 0, timer: null, restarting: false };
+// line when what this page shows changed (a board write the board service tells it of, a daemon tick, an action,
+// this machine's runner, a running turn's output), and the page then reads /api/state (conditional) and what it
+// has open. R14997 (R14496): `hello` comes only once the console reached the board's service (or the shared
+// board's host); when it cannot, the line is `down` {reason, error} and the page shows that sentence. A stream
+// that ends is opened again after a pause that doubles from PUSH_BACKOFF_MS[0] up to PUSH_BACKOFF_MS[1] (a
+// `hello` does not reset it; only a stream that stayed up PUSH_STABLE_MS does), so a console that cannot reach
+// its service is asked once per pause, not every half second, and the page is not read again in between.
+const PUSH = { up: false, conn: null, tries: 0, timer: null, restarting: false, upAt: 0, down: null };
 const PUSH_RETRY_MS = [500, 1000, 2000, 4000, 8000, 15000];   // only after a `restart` line (the new console starts)
-function lostLine() {
+const PUSH_BACKOFF_MS = [1000, 60000], PUSH_STABLE_MS = 30000;
+function pushDelay(tries) { return Math.min(PUSH_BACKOFF_MS[0] * Math.pow(2, tries), PUSH_BACKOFF_MS[1]); }
+function lostLine(waitMs) {
   const btn = ' <button id="btn-reconnect" class="small">Reconnect</button>';
-  return (S.stale || PUSH.restarting ? `${badge('restarting', 'running')} the console is restarting on new code.`
-    : `${badge('offline', 'error')} cannot reach the console; it connects again when you come back to this page.`) + btn;
+  const again = waitMs ? ` Trying again in ${Math.round(waitMs / 1000)} s.` : '';
+  if (S.stale || PUSH.restarting) return `${badge('restarting', 'running')} the console is restarting on new code.` + btn;
+  if (PUSH.down) return `${badge('unreachable', 'error')} ${esc(PUSH.down.error || PUSH.down.reason || 'the board cannot be reached')}${again}` + btn;
+  return `${badge('offline', 'error')} cannot reach the console.${again}` + btn;
 }
 async function refreshOpen() {   // what is open besides the columns (R14364: not `followUp`, the Quote-box builder)
   if (!S.state || S.lost) return;
   if (!$('#attach').hidden && S.attachInst) loadAttach();
   if (S.state.joining && S.state.joining.state === 'pending') joinPoll(S.state);
 }
+function onOutput() {   // R14997 (R14493): a running turn wrote more: the open attach drawer and its live steps
+  if ($('#attach').hidden || !S.attachInst) return;
+  loadAttach();
+  $('#attach-log').querySelectorAll('details[data-steps][open]').forEach(d => {
+    if (d.querySelector('summary').textContent.includes('so far')) loadSteps(d, true);
+  });
+}
 async function onPush(msg) {
   if (msg.hello) {
     const fresh = PUSH.restarting || (S.boot && msg.hello !== S.boot);
-    PUSH.up = true; PUSH.tries = 0; PUSH.restarting = false;
+    if (PUSH.restarting) PUSH.tries = 0;   // the new console is up: its restart's tries are spent
+    PUSH.up = true; PUSH.restarting = false; PUSH.down = null; PUSH.upAt = Date.now();
     await refresh(fresh);            // catch up on what changed while not connected
     if (S.state && S.state.member) runnerPoll();
     return refreshOpen();
   }
+  if (msg.down) { PUSH.down = msg.down; return; }
   if (msg.restart) { PUSH.restarting = true; S.stale = true; return; }
   if (msg.runner) runnerPoll();
+  if (msg.output) onOutput();
   if (msg.changed) pullState();
 }
 // a change told while a read is on its way is read once more after it (that read may predate the change)
@@ -2834,7 +2851,7 @@ async function pushConnect() {
   clearTimeout(PUSH.timer); PUSH.timer = null;
   if (PUSH.up || PUSH.conn) return;
   const ctl = PUSH.conn = new AbortController();
-  let gotAny = false;
+  PUSH.upAt = 0;
   try {
     const r = await fetch(famPath('/api/events'), { headers: authed(), signal: ctl.signal, cache: 'no-store' });
     if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
@@ -2850,25 +2867,29 @@ async function pushConnect() {
         const line = block.split('\n').find(l => l.startsWith('data:'));
         if (!line) continue;
         let msg = null; try { msg = JSON.parse(line.slice(5)); } catch (e) { }
-        if (msg) { gotAny = true; S.lost = false; onPush(msg); }
+        if (msg) { if (!msg.down) S.lost = false; onPush(msg); }
       }
     }
   } catch (e) { /* refused, offline, aborted: below */ }
   PUSH.up = false; PUSH.conn = null;
   if (ctl.signal.aborted) return;
-  const quick = gotAny && !PUSH.restarting && PUSH.tries === 0;   // one retry for a stream a proxy closed
-  if (PUSH.restarting ? PUSH.tries < PUSH_RETRY_MS.length : quick) {
-    PUSH.timer = setTimeout(pushConnect, PUSH_RETRY_MS[PUSH.tries++] || 500);
+  if (PUSH.restarting && PUSH.tries < PUSH_RETRY_MS.length) {
+    PUSH.timer = setTimeout(pushConnect, PUSH_RETRY_MS[PUSH.tries++]);
     return;
   }
-  S.lost = true; PUSH.restarting = false;
-  $('#hstat').innerHTML = lostLine();
+  if (PUSH.upAt && Date.now() - PUSH.upAt >= PUSH_STABLE_MS) PUSH.tries = 0;   // it was up a while: a fresh start
+  const wait = pushDelay(PUSH.restarting ? PUSH_RETRY_MS.length : PUSH.tries);
+  PUSH.tries++; PUSH.restarting = false;
+  S.lost = true;
+  $('#hstat').innerHTML = lostLine(wait);
+  PUSH.timer = setTimeout(pushConnect, wait);
 }
-function pushComeBack() { if (!PUSH.up && !PUSH.conn && !document.hidden) { PUSH.tries = 0; pushConnect(); } }
+// coming back to the page (visible, focus, online) or Reconnect connects now; the pause keeps growing
+function pushComeBack() { if (!PUSH.up && !PUSH.conn && !document.hidden) pushConnect(); }
 document.addEventListener('visibilitychange', pushComeBack);
 window.addEventListener('focus', pushComeBack);
 window.addEventListener('online', pushComeBack);
-document.addEventListener('click', e => { if (e.target && e.target.id === 'btn-reconnect') { PUSH.tries = 0; pushConnect(); } });
+document.addEventListener('click', e => { if (e.target && e.target.id === 'btn-reconnect') pushConnect(); });
 
 // ------------------------------------------------------------------ boot
 applyTheme(store('theme') || 'system');

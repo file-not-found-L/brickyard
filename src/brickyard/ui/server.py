@@ -871,7 +871,7 @@ def make_handler(fams):
                 return self._static(STATIC_FILES[u.path])
             if u.path in RUNNER_VIEWS:   # R14736: this machine's executor folder, never a family's or the host's
                 return self._guard(lambda: self._send(200, self._runner_view(u.path, q)))
-            if u.path == '/api/events':   # R14211: before the shared forward: a shared board's stream is relayed
+            if u.path == '/api/events':   # R14211: before the shared forward (R14997: push subscribes to the host)
                 return self._events(q.get('family'), u.query, member)
             if not member and sharedproxy.local_of(q.get('family')):   # R10564-2: the joined host's board
                 return self._shared('GET', u, q.get('family'), MEMBER_GET)
@@ -920,8 +920,9 @@ def make_handler(fams):
 
         def _events(self, key, query, member=None):
             """R14211: GET /api/events, the page's change stream (ui/push.py), chunked until either side ends it.
-            A shared key is relayed from the host (Push.stream starts the relay). R14225: the stream also carries
-            this reader's {needs_you, power} (board_summary; a shared board's comes from the host's stream)."""
+            R14997: Push.stream subscribes to the family's board service (a shared key: the host's) and writes
+            `hello` only once it answered. R14225: the stream also carries this reader's {needs_you, power}
+            (board_summary; a shared board's is the host's summary view)."""
             push = getattr(self.server, 'push', None)
             try:
                 app = fams.get(sharedproxy.local_of(key) or key)
@@ -1174,7 +1175,7 @@ def make_handler(fams):
             got = boardsvc.forward(fams.home.fdir, u.path, u.query, self.headers, raw, remote)
             if got is not None:
                 return self._send(got[0], got[1])
-            if u.path == boardview.VIEW_PATH:     # R14993: a board view is the service's alone, never read here
+            if u.path == boardview.VIEW_PATH and not boardclient.inproc():   # R14993: the service's alone
                 return self._err(503, 'the board service of this machine is not running: the board cannot be read '
                                       'now (the daemon starts it again on its next tick)')
             if not boardclient.inproc():          # R14994: nor written here; inproc (tests) = the service's code
@@ -1194,6 +1195,11 @@ def make_handler(fams):
                 except BoardError:
                     raise members.MemberError('not a member of that board', 401)
                 member = boardsvc.who(app.fdir, token, remote)
+                if u.path == boardview.VIEW_PATH:     # R14997: inproc (tests) only, the service's views code
+                    tag, value, now = app.conn()._local_views().view(member, body)
+                    if value is None:
+                        return self._send(304, b'', etag=tag)
+                    return self._send(200, boardsvc.jsonable({'etag': tag, 'now': now, 'value': value, 'ok': True}))
                 res = boardsvc.answer(u.path, app.fdir, member, body, app.lock, family=family)
                 self._send(200, dict(boardsvc.jsonable(res), ok=True))
             return self._guard(here)
