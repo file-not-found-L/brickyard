@@ -116,18 +116,53 @@ def test_cmd(info):
 
 
 TEST_TIMEOUT = 7200     # R11189: only against a hung suite (650-1700 s under full load), never to judge speed
+TEST_LIMIT = 600        # R15025: one test's backstop (brickyard.testlimit): far above any normal test, names a hung one
+LIMIT_PLUGIN = 'brickyard.testlimit'
 
 
-def run_tests(cmd, cwd, timeout=TEST_TIMEOUT, env=None):
+def with_limit(cmd, cwd):
+    """R15025: a pytest command plus `-p brickyard.testlimit` (one test over the limit is stopped and named), else
+    `cmd` unchanged. Left out when `cwd`'s own src/brickyard lacks the plugin: that checkout comes first on
+    PYTHONPATH and shadows the daemon's brickyard, so pytest could not load it. A checkout without its own
+    brickyard (another repo) loads the daemon's (run_tests puts it on PYTHONPATH)."""
+    s = str(cmd)
+    if 'pytest' not in s or LIMIT_PLUGIN in s:
+        return cmd
+    own = os.path.join(cwd, 'src', 'brickyard')
+    if os.path.isdir(own) and not os.path.isfile(os.path.join(own, 'testlimit.py')):
+        return cmd
+    return list(cmd) + ['-p', LIMIT_PLUGIN] if isinstance(cmd, list) else s + ' -p ' + LIMIT_PLUGIN
+
+
+def _own_src():
+    """The folder holding the brickyard package this daemon runs (src/ of its checkout)."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+_LIMIT_RE = re.compile(r'^\[test limit\] (\S+) ran over ', re.M)
+
+
+def limit_names(out):
+    """R15025: the node ids brickyard.testlimit stopped (its `[test limit] <id> ran over` lines), in order."""
+    return list(dict.fromkeys(x.replace('\\', '/') for x in _LIMIT_RE.findall(out or '')))
+
+
+def run_tests(cmd, cwd, timeout=TEST_TIMEOUT, env=None, limit=TEST_LIMIT):
     """-> (returncode, output). The suite runs with the daemon's environment minus AB_* (it must not act on
     the board or repos the daemon runs with) and with the worktree's own src first on PYTHONPATH. `env`: added
-    on top (R12974: guard_env, the privacy scan's plan folder and base for tests/test_push_guard_commits.py)."""
+    on top (R12974: guard_env, the privacy scan's plan folder and base for tests/test_push_guard_commits.py).
+    R15025: a pytest command runs each test under `limit` seconds (with_limit); `timeout` stays the whole run's."""
     import subprocess
     from ..winproc import quiet_kw
     env = dict({k: v for k, v in os.environ.items() if not k.startswith('AB_')}, **(env or {}))
     src = os.path.join(cwd, 'src')
     env['PYTHONPATH'] = src if os.path.isdir(src) else ''
     env.setdefault('PYTHONIOENCODING', 'utf-8')
+    if limit and with_limit(cmd, cwd) is not cmd:
+        cmd = with_limit(cmd, cwd)
+        env['BRICKYARD_TEST_LIMIT'] = str(limit)
+        if not os.path.isdir(os.path.join(src, 'brickyard')):    # another repo: the plugin from the daemon's own
+            env['PYTHONPATH'] = os.pathsep.join(p for p in (env['PYTHONPATH'], _own_src()) if p)
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace',
                            timeout=timeout, stdin=subprocess.DEVNULL, env=env, shell=isinstance(cmd, str),
@@ -305,7 +340,8 @@ def _counts(pr):
 
 def _failed(out, trc, tout, pr, info, part):
     """A failing run's dict: the failure section for the card, the whole output kept in a file (R13183-1)."""
-    return dict(out, ok=False, returncode=trc, failed_names=pr.get('failed_names') or [], output=failure_text(tout),
+    names = list(dict.fromkeys((pr.get('failed_names') or []) + limit_names(tout)))     # R15025: a stopped test
+    return dict(out, ok=False, returncode=trc, failed_names=names, output=failure_text(tout),
                 output_file=save_output(tout, (info or {}).get('branch') or 'branch', part), part=part)
 
 
@@ -447,7 +483,8 @@ def probe(info, path, tests, names, timeout):
         if not gone:
             break
         missing += gone
-    left = [] if ok else ([n for n in (pr.get('failed_names') or []) if n in ask] or ask)
+    left = [] if ok else (list(dict.fromkeys(n for n in (pr.get('failed_names') or []) + limit_names(out)
+                                             if n in ask)) or ask)
     return {'ok': ok, 'tests': _counts(pr), 'returncode': rc, 'failed_names': left, 'missing': missing,
             'output': '' if ok else failure_text(out)}
 

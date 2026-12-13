@@ -401,7 +401,10 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   failed tests named = the stack failed, and the train goes on to the base check and
   bisection below without a full run (the item says `预检测试没过`); otherwise the full suite runs ONCE,
   there (worktree config `test`, default `python -m pytest -q -p no:cacheprovider`, with `AB_*` removed and the
-  worktree's `src` on `PYTHONPATH`; `test_timeout`, default 7200 s, only against a hung suite (R11189); at
+  worktree's `src` on `PYTHONPATH`; `test_timeout`, default 7200 s, only against a hung suite (R11189); a
+  pytest command also gets `-p brickyard.testlimit`, which stops one test running over 600 s (setup, call and
+  teardown together, `mergequeue.TEST_LIMIT`) and names it: under xdist as that worker's crash, the rest of the
+  suite going on; serially by its `[test limit] <id>` line, R15025; at
   below-normal CPU priority, `winproc.quiet_kw(low_priority=True)`, nice 10 on POSIX). No failed test is rerun
   (R11189: the tests hold no time limits, so a failure is not load; a test that still races time gets a fix
   item and is fixed itself). Failing -> first those tests on base alone (R8890, `base_probe`: a detached checkout

@@ -1,0 +1,65 @@
+"""R15025: a pytest plugin the merge train loads (`-p brickyard.testlimit`, mergequeue.with_limit): one test
+(setup, call and teardown together) that runs longer than BRICKYARD_TEST_LIMIT seconds is stopped and named.
+
+Without it a test that never returns held the whole run until the train's 7200 s cap killed it, and the card
+said only "timed out" with no test name (R14903). On expiry it writes `[test limit] <node id> ran over <n>s`
+and every thread's stack to the real stderr (dup'd before pytest's capture takes fd 2), then ends the process
+with os._exit: a blocked thread cannot be interrupted from Python, so the process is the unit that can be
+stopped (the "thread" method of pytest-timeout works the same way; this repo's core takes no dependencies).
+Under pytest-xdist the stopped process is a worker: xdist reports "worker crashed while running <node id>" as a
+failure of that test, starts a new worker and the rest of the suite runs. Without xdist the run ends there;
+mergequeue.limit_names reads the name from the line. Test code itself sets no limits (knowledge
+timing-tests-under-full-suite): this is the train's backstop, far above any normal test's run time.
+"""
+import faulthandler
+import os
+import threading
+
+import pytest
+
+ENV = 'BRICKYARD_TEST_LIMIT'
+MARK = '[test limit]'
+EXIT_CODE = 3           # pytest's "internal error": the run did not finish
+_err = {'fd': None}
+
+
+def limit():
+    """The limit in seconds from BRICKYARD_TEST_LIMIT, 0 = none."""
+    try:
+        return max(float(os.environ.get(ENV) or 0), 0.0)
+    except ValueError:
+        return 0.0
+
+
+def pytest_configure(config):
+    if limit() and _err['fd'] is None:
+        try:
+            _err['fd'] = os.dup(2)      # before pytest's fd capture redirects 2 into a temp file
+        except OSError:
+            pass
+
+
+def _expire(nodeid, secs):
+    fd = _err['fd'] if _err['fd'] is not None else 2
+    try:
+        os.write(fd, f'\n{MARK} {nodeid} ran over {secs:g}s (setup, call and teardown together); '
+                     f'its process is stopped. Stacks:\n'.encode('utf-8', 'replace'))
+        faulthandler.dump_traceback(file=fd, all_threads=True)
+        os.write(fd, f'{MARK} {nodeid} ran over {secs:g}s\n'.encode('utf-8', 'replace'))
+    finally:
+        os._exit(EXIT_CODE)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item, nextitem):
+    secs = limit()
+    if not secs:
+        yield
+        return
+    t = threading.Timer(secs, _expire, (item.nodeid, secs))
+    t.daemon = True
+    t.start()
+    try:
+        yield
+    finally:
+        t.cancel()
