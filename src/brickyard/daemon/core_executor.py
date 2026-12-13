@@ -14,6 +14,10 @@ member, deps done) are claimed for fresh instances while this machine's policy a
 turn slots, every family on this machine), usd_per_day, max_total, and no plan-limit hold (撞额度挂起: slots() is 0
 until the window resets, so the card is not claimed again and again). One card per instance, as on the owner's
 machine; a card is never claimed at post time.
+R14808: the owner's executor starts by the daemon's rules instead (owner_starts: the start / scale proposals the
+daemon's reconcile wrote, acted on by core_starts.proposals / do_start: paused and human workloads, the plan's Max,
+require_approval, holds for the user with approval_ttl carry-over, cards reserved for a hand-off's successor);
+while it runs the daemon does nothing with those proposals but keep their holds (Tick.split).
 
 Heartbeats: one call renews the leases of every live instance (HEARTBEAT_S apart, or at once after a start); when
 the executor stops, the host's fold turns its claims back to open in the member's queue.
@@ -54,6 +58,8 @@ from .registry import runtime_dir
 
 SETTLED = ('done', 'cancelled')
 REMOTE_DIR = 'remote'       # _runtime/remote/<inst>.json: the AB_REMOTE file of each live member instance
+START_KINDS = ('start', 'scale')
+START_HOLDS = tuple(k + ':' for k in START_KINDS)   # held-action keys of the start / scale proposals (their ids)
 
 
 def _norm(p):
@@ -70,11 +76,15 @@ class ExecutorSteps:
         self.view = {'workloads': [], 'human': list(HUMAN)}
         self.doc = {'proposals': []}
         self.wls = {}
-        for wl in sorted({i['to'] for i in self.items.values() if i.get('to') and i['to'] not in HUMAN}
-                         | {r['workload'] for r in self.reg.instances.values()}):
-            self.wls[wl] = {'name': wl, 'kind': 'long', 'executor': 'ai', 'desired': 1, 'live': [],
-                            'max': self.pol['max_total'] or 10 ** 6}
         self.live = {}
+        names = sorted({i['to'] for i in self.items.values() if i.get('to') and i['to'] not in HUMAN}
+                       | {r['workload'] for r in self.reg.instances.values()})
+        if self.member_exec:
+            for wl in names:
+                self.wls[wl] = {'name': wl, 'kind': 'long', 'executor': 'ai', 'desired': 1, 'live': [],
+                                'max': self.pol['max_total'] or 10 ** 6}
+        else:
+            self.owner_view(names)
         for r in self.reg.active():
             if r['state'] != 'stopping':
                 self.live.setdefault(r['workload'], set()).add(r['id'])
@@ -84,8 +94,9 @@ class ExecutorSteps:
             self.timed(name, getattr(self, name))
         if not self.member_exec:
             # R14783: the owner's registry is the daemon's too: its held actions (proposals, merges ...) are not
-            # this tick's to drop, and `last_tick` stays the daemon's (memberwork.merge_state reads it)
-            pre = tuple(clocks.HOLD_PREFIX.values())
+            # this tick's to drop, and `last_tick` stays the daemon's (memberwork.merge_state reads it). R14808:
+            # the start / scale proposals' holds are this tick's (owner_starts), as rotate: / wake: are
+            pre = tuple(clocks.HOLD_PREFIX.values()) + START_HOLDS
             self.held_seen.update(k for k in self.reg.data['held'] if not k.startswith(pre))
         self.reg.prune_held(self.held_seen)
         self.reg.data['not_started'] = self.unstarted
@@ -161,6 +172,9 @@ class ExecutorSteps:
         """Claim this member's ready cards for fresh instances while this machine's policy allows (module doc)."""
         if not self.executor:
             return
+        if not self.member_exec:
+            self.owner_starts()
+            return
         # R14783: a card to the user is unassigned too (the owner's executor's assignee is None): never claimed
         wls = sorted({i['to'] for i in self.items.values() if i['kind'] in CLAIMABLE and i['state'] == 'open'
                       and i['to'] in self.wls and (i.get('assignee') or None) == self.assignee
@@ -183,6 +197,44 @@ class ExecutorSteps:
                     break
         if self.executor and not self.dry:
             self.heartbeats()   # a new instance's lease from its first minute (no-op when nothing new)
+
+    # ---------- R14808: the owner's executor starts by the daemon's rules
+    def owner_view(self, names):
+        """The owner's executor starts what the daemon would (owner_starts), so it sees the workloads as the
+        daemon's reconcile does: the plan's rows (kind, executor, Desired -- 0 when paused --, Max) for the
+        workloads in it, executor None for one that is not (do_start holds it), and as live every instance whose
+        status file reports it live (reconcile.analyze: statuses within stale_after) besides the registry's. The
+        proposals are the ones the daemon's last reconcile wrote (proposals.json, with the user's decisions and
+        the cleared ones carry_approval reads)."""
+        from ..control.common import paths, read_json
+        from ..control.reconcile import load_policy as control_policy
+        from ..control.spec import load_spec
+        from ..control.status import classify, read_statuses
+        doc = read_json(paths(self.family_dir)['proposals'], None)
+        if isinstance(doc, dict) and isinstance(doc.get('proposals'), list):
+            self.doc = doc
+        spec = {w['name']: w for w in load_spec(self.family_dir)['workloads']}
+        for wl in list(spec) + [n for n in names if n not in spec]:
+            sw = spec.get(wl) or {}
+            self.wls[wl] = {'name': wl, 'kind': sw.get('kind'), 'executor': sw.get('executor'),
+                            'desired': sw.get('desired'), 'max': sw.get('max'), 'live': []}
+        stale = control_policy(self.family_dir)['stale_after']
+        for s in read_statuses(self.family_dir):
+            s = classify(s, self.now, stale)
+            if s['live'] and s['workload'] in self.wls:
+                self.wls[s['workload']]['live'].append(s)
+                self.live.setdefault(s['workload'], set()).add(s['instance'])
+
+    def owner_starts(self):
+        """R14808: the owner's executor starts the owner's cards as the daemon does (core_starts.proposals over the
+        start / scale proposals of the daemon's reconcile): a paused workload (Desired 0) or a human one gets no
+        start, the plan's Max and the policy's max_total / usd_per_day / require_approval hold a start for the
+        user (held under the proposal's id, the console's approve button), a user's approval carries over
+        (approval_ttl), and the cards a hand-off reserves for its successor are not taken. The daemon leaves these
+        proposals to it while it runs (Tick.split) and keeps their holds."""
+        self.proposals(kinds=START_KINDS)
+        if not self.dry:
+            self.heartbeats()
 
     def member_restarts(self):
         """R14600: the `restart:daemon` waits of this member's instances are this executor's (the host skips them,

@@ -811,9 +811,19 @@ class OwnerExecutorTests(ExecutorBase):
         from brickyard import members
         self.port = RemoteBoard({'url': 'http://127.0.0.1:1', 'family': 'fam', 'token': 't',
                                  'member': members.OWNER}, clock=lambda: self.now, call=self.api)
+        self.executor_runs()
 
     def on_host(self, inst):
         return inst
+
+    def tick(self, advance=60.0):
+        """R14808: the daemon's tick (its reconcile writes the start / scale proposals), then the executor's."""
+        self.daemon_tick(advance)
+        return self.exec_tick(0.0)
+
+    def exec_tick(self, advance=60.0):
+        self.now += advance
+        return tick(self.fam, self.rt, now=self.now, port=self.port, executor=True)
 
     def daemon_tick(self, advance=60.0):
         self.now += advance
@@ -834,7 +844,10 @@ class OwnerExecutorTests(ExecutorBase):
         rec = self.reg().instances['fake-1']
         self.assertEqual(rec['preclaimed'], mine)
         self.assertNotIn('AB_REMOTE', self.rt.calls[0].get('env') or {})    # the owner's `ab` reads its board
-        self.assertIsNone(self.reg().data.get('last_tick'))                  # the daemon's mark stays the daemon's
+        last = self.reg().data.get('last_tick')
+        self.exec_tick()
+        self.assertEqual(self.reg().data.get('last_tick'), last)             # the daemon's mark stays the daemon's
+        self.assertEqual(self.reg().data.get('executor_tick'), self.now)
         self.rt.finish('fake-1')
         self.tick()
         self.assertEqual(self.reg().instances['fake-1']['state'], 'active')   # its claim is its own name's
@@ -879,6 +892,114 @@ class OwnerExecutorTests(ExecutorBase):
         self.assertFalse(ownerexec.running(self.fam))
         self.daemon_tick()
         self.assertEqual(self.host.fold()[rid]['state'], 'claimed')
+
+    # ---- R14808: the owner executor starts as the daemon does (tests/test_daemon.py: PolicyTests, CapTests,
+    # BacklogTests.test_backlog_capped_by_the_plans_max, GlobalLimitTests / BudgetTests)
+    def outcome(self, scenario, split):
+        """Run `scenario(step)` on a fresh family, by the daemon alone (split False) or by the daemon + the owner
+        executor -> what the user sees of the starts: started workloads, card states, held start/scale reasons,
+        the decisions on proposals."""
+        from brickyard.control.common import read_jsonl
+        self.doCleanups()
+        self.tearDown()
+        self.setUp()
+        if not split:
+            from brickyard.daemon import ownerexec
+            ownerexec.drop_record(self.fam)
+        scenario(self.tick if split else self.daemon_tick)
+        reg = self.reg()
+        held = {k: v['reason'] for k, v in reg.data['held'].items() if k.startswith(('start:', 'scale:'))}
+        dec = [(d['id'], d['decision'], d['by']) for d in read_jsonl(os.path.join(self.fam, '_board',
+                                                                                  'decisions.jsonl'))]
+        return {'started': [c['workload'] for c in self.rt.started()],
+                'cards': sorted((i['title'], i['state']) for i in self.host.fold().values()),
+                'held': held, 'decisions': dec}
+
+    def same(self, scenario):
+        daemon = self.outcome(scenario, False)
+        owner = self.outcome(scenario, True)
+        self.assertEqual(owner, daemon)
+        return owner
+
+    def plan(self, *rows):
+        with open(os.path.join(self.fam, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write(SPEC.split('| scripts')[0] + '\n'.join(rows) + '\n')
+
+    def test_a_paused_workload_starts_only_for_a_ready_card(self):
+        # the daemon's rule (reconcile.candidates): paused keeps no warm instance, but a ready card still gets one
+        # ("ready item(s) but spec says paused")
+        idle = []
+
+        def scenario(step):
+            self.plan('| scripts | long | ai | paused | 3 | | |')
+            step()
+            step()
+            idle.append(list(self.rt.started()))
+            self.card(assignee=None)
+            step()
+        got = self.same(scenario)
+        self.assertEqual(idle, [[], []])
+        self.assertEqual((got['started'], got['cards']), (['scripts'], [('work', 'claimed')]))
+
+    def test_a_human_or_script_workload_is_not_started(self):
+        def scenario(step):
+            self.plan('| scripts | long | ai | running | 3 | | |', '| desk | long | human | running | 1 | | |',
+                      '| mirror | script | script | running | 1 | | |')
+            self.host.post('request', 'desk', 'user', 'by hand')
+            self.host.post('request', 'mirror', 'user', 'scripted')
+            step()
+            step()
+        got = self.same(scenario)
+        self.assertEqual(got['started'], [])
+        self.assertIn('executor script', got['held']['start:mirror'])
+
+    def test_the_plans_max_caps_the_starts(self):
+        def scenario(step):
+            self.plan('| scripts | long | ai | running | 1 | | |')
+            write_policy(self.fam, {'scale_by_backlog': True, 'max_total': 5, 'max_concurrent_turns': 5})
+            for n in range(3):
+                self.card(f'w{n}', assignee=None)
+            step()
+            step()
+        got = self.same(scenario)
+        self.assertEqual(got['started'], ['scripts'])
+
+    def test_over_budget_is_held_until_the_user_approves(self):
+        from brickyard.control.reconcile import decide
+        from brickyard.daemon.registry import day_of
+        held = []
+
+        def scenario(step):
+            write_policy(self.fam, {'scale_by_backlog': True, 'max_total': 3, 'usd_per_day': 1.0})
+            reg = self.reg()
+            reg.data['spend'].append({'instance': 'old', 'turn': 1, 'usd': 1.5, 't': self.now,
+                                      'day': day_of(self.now + 60)})
+            reg.save()
+            self.card(assignee=None)
+            step()
+            self.assertEqual(self.rt.started(), [])
+            self.daemon_tick(0.0)        # the daemon alone (split: it leaves the hold to the executor) keeps it
+            held.append(dict(self.reg().data['held']))
+            decide(self.fam, 'start:scripts', 'approve', by='user', now=self.now)
+            step()
+        got = self.same(scenario)
+        for h in held:
+            self.assertIn('spend_over_budget: $1.50', h['start:scripts']['reason'])
+        self.assertEqual(got['started'], ['scripts'])
+        self.assertEqual(got['decisions'], [('start:scripts', 'approve', 'user')])   # no second one by policy
+
+    def test_require_approval_holds_then_starts_on_approval(self):
+        from brickyard.control.reconcile import decide
+
+        def scenario(step):
+            write_policy(self.fam, {'scale_by_backlog': True, 'max_total': 3, 'require_approval': ['scale']})
+            self.card(assignee=None)
+            step()
+            self.assertIn('require_approval', self.reg().data['held']['start:scripts']['reason'])
+            decide(self.fam, 'start:scripts', 'approve', by='user', now=self.now)
+            step()
+        got = self.same(scenario)
+        self.assertEqual(got['started'], ['scripts'])
 
     def test_owner_config_reads_the_board_services_port_and_the_owner_token(self):
         from brickyard import boardsvc, members

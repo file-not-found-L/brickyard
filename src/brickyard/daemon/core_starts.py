@@ -334,9 +334,18 @@ class StartSteps:
         return None
 
     # ------------------------------------------------------------ 3/4. proposals
-    def proposals(self):
+    def proposals(self, kinds=None):
+        """Act on the reconcile proposals (all, or only `kinds`: the owner's executor takes start / scale, R14808)."""
         for p in self.doc['proposals']:
             pid = p['id']
+            if kinds is not None and p['kind'] not in kinds:
+                continue
+            if self.split and p['kind'] in ('start', 'scale'):
+                # R14783/R14808: the owner executor starts the owner's cards (core_executor.owner_starts) by these
+                # same rules; its holds (waiting for the user's approval) stay
+                if pid in self.reg.data['held']:
+                    self.held_seen.add(pid)
+                continue
             if p['state'] == 'rejected':
                 continue
             if pid in self.reg.data['actuated'] and not self.recheck(p):
@@ -348,8 +357,6 @@ class StartSteps:
                     self.hold(pid, f'{CLASS_OF_KIND.get(p["kind"], p["kind"])}: the daemon does not act on '
                               f'`{p["kind"]}` proposals', p['summary'], p.get('workload'))
                 continue
-            if self.split and p['kind'] in ('start', 'scale'):
-                continue    # R14783: the owner executor starts the owner's cards (core_executor.executor_starts)
             by_user = p['state'] == 'approved' and p.get('decided_by') != 'policy'
             if not by_user and p['state'] == 'open' and p['kind'] in ('start', 'scale'):
                 by_user = self.carry_approval(p)
