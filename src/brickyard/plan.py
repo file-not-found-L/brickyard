@@ -461,8 +461,8 @@ def _board_counts(plan_dir):
     if not os.path.isdir(root):
         return None
     try:
-        from .board import Board
-        items = Board(root).fold()
+        from .boardclient import open_board      # R14986: through the board service (none: no counts)
+        items = open_board(root).fold()
     except Exception:
         return None
     return dict(collections.Counter(i.get('state') for i in items.values()
@@ -594,8 +594,8 @@ def post_manual(plan_dir, topic, frm='user', modify=None, text=''):
         why = (f'`{topic}` is off for this family: turn it on in the policy (`manual_skills`, console ⚙ settings)'
                if r and r['manual'] else f'no manual skill `{topic}` (this family has: {", ".join(ms) or "none"})')
         return 2, why, None
-    from .board import Board
-    board = Board(root)
+    from .boardclient import open_board          # R14986: through the board service
+    board = open_board(root)
     cur = open_manual_request(board.fold(), topic)
     if cur:
         return 0, f'{cur["id"]} already asks for it ({cur["state"]})', cur['id']
@@ -1029,10 +1029,10 @@ def knowledge_main(argv):
         print(f'{a.plan_dir}: no knowledge/ dir', file=sys.stderr)
         return 2
     if a.cmd == 'stale':     # R1488: what the staleness rule says about each entry now (as if unmarked); writes nothing
-        from .board import Board
+        from .boardclient import open_board      # R14986: through the board service
         from .control import knowstale
         bd = os.path.join(os.path.abspath(a.plan_dir), '_board')
-        items = Board(bd).fold() if os.path.isdir(bd) else {}
+        items = open_board(bd).fold() if os.path.isdir(bd) else {}
         repo_map = kn.repos(a.plan_dir)
         heads, n_stale, rows = {}, 0, _entries(kd)
         marks = kn.read_marks(a.plan_dir)       # R11095-3: reconcile's re-stamps and marks are runtime state
@@ -1113,9 +1113,9 @@ def knowledge_main(argv):
     if a.cmd == 'audit':     # R3433: before/after numbers for the brief's lists and the file hook
         from . import knowaudit
         if a.unused is not None:      # R6642: what reconcile's review would mark, the board read for review/Reflect items
-            from .board import Board
+            from .boardclient import open_board  # R14986: through the board service
             from .control import knowstale
-            view = {'items': Board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold()}
+            view = {'items': open_board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold()}
             use = knowstale.entry_use(a.plan_dir, view, time.time(), a.unused, tdir=a.transcripts, budget=None)
             if use is None:
                 print('no transcripts found')
@@ -1261,4 +1261,9 @@ def main(argv):
         print(f'usage: ab plan {{{"|".join([*cmds, "init", "adopt"])}}} <plan_dir> ... (ab plan <cmd> --help)',
               file=sys.stderr)
         return 2
-    return cmds[argv[0]](argv[1:])
+    from .boardclient import ServiceError
+    try:
+        return cmds[argv[0]](argv[1:])
+    except ServiceError as e:      # R14986: the board is read through its service only; none: say so (exit 5)
+        print(f'ab plan {argv[0]}: {e}', file=sys.stderr)
+        return e.code

@@ -23,6 +23,10 @@ command stops the run (a fast refusal is no measurement). Only the first post an
               (remote.COMMANDS) are reported as "unsupported" and are not run; step 2 extends REMOTE_COMMANDS
               when it adds them.
 
+--scan        R14986: instead of the commands, reconcile's whole-board read in this process on a copy: the files
+              (Board.events + fold) against boardclient.SvcBoard.scan through a board service on the copy, cold
+              (holding nothing) and warm (holding the events and snapshot: only new events and alive/ come over).
+
 Tests never assert these times (knowledge: timing-tests-under-full-suite); tests/test_ab_bench.py only checks that
 a round runs.
 """
@@ -222,8 +226,49 @@ def run(source, reps, via='local', remote_file=None, keep_dir=None, family='bric
             'board': size, 'source': source, 'commands': summary(r.times, supported)}
 
 
+def scan_bench(source, reps, family='brickyard'):
+    """--scan (R14986): reconcile's whole-board read, in this process, on a copy: the files themselves (Board.events +
+    fold, before R14986) against SvcBoard.scan through a board service on the copy, cold (this process holds no
+    events) and warm (it holds them all: only the fold comes over). -> {name: {median_ms, p90_ms, n}}."""
+    sys.path.insert(0, os.path.join(REPO, 'src'))
+    os.environ.pop('AB_BOARD_TRANSPORT', None)
+    from brickyard import boardclient
+    from brickyard.board import Board
+    base = tempfile.mkdtemp(prefix='ab_bench_')
+    family_dir = os.path.join(base, family)
+    bdir = copy_board(source, family_dir)
+    svc = start_service(family_dir)
+    times = {'files': [], 'service_cold': [], 'service_warm': []}
+    try:
+        for n in range(reps + 1):           # the first round warms the OS file cache: not timed
+            t = time.perf_counter()
+            b = Board(bdir)
+            b.fold(b.events(), time.time())
+            files = time.perf_counter() - t
+            boardclient._EVENTS.clear()
+            boardclient._SNAPS.clear()
+            t = time.perf_counter()
+            boardclient.open_board(bdir).scan(time.time())
+            cold = time.perf_counter() - t
+            t = time.perf_counter()
+            boardclient.open_board(bdir).scan(time.time())
+            warm = time.perf_counter() - t
+            if n:
+                for k, v in (('files', files), ('service_cold', cold), ('service_warm', warm)):
+                    times[k].append(v * 1000)
+    finally:
+        svc.kill()
+        svc.wait(10)
+        size = board_size(bdir)
+        shutil.rmtree(base, ignore_errors=True)
+    return {'reps': reps, 'when': time.strftime('%Y-%m-%d %H:%M'), 'machine': machine(), 'board': size,
+            'scan': {k: {'median_ms': round(median(v)), 'p90_ms': round(percentile(v, 90)), 'n': len(v)}
+                     for k, v in times.items()}}
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('--scan', action='store_true', help='R14986: time reconcile\'s whole-board read, files vs service')
     p.add_argument('--source', default=DEFAULT_SOURCE, help='the board folder to copy (read only)')
     p.add_argument('--reps', type=int, default=15)
     p.add_argument('--warmup', type=int, default=1)
@@ -235,6 +280,15 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.via == 'service' and not a.remote_file:
         p.error('--via service needs --remote-file')
+    if a.scan:
+        res = scan_bench(a.source, a.reps, a.family)
+        print(f"scan reps={res['reps']} board={res['board']}\nmachine={res['machine']}")
+        for k, s in res['scan'].items():
+            print(f"  {k:13} median {s['median_ms']:>5} ms  p90 {s['p90_ms']:>5} ms  (n={s['n']})")
+        if a.json_out:
+            with open(a.json_out, 'w', encoding='utf-8') as fh:
+                json.dump(res, fh, ensure_ascii=False, indent=1)
+        return 0
     res = run(a.source, a.reps, a.via, a.remote_file, a.keep_dir, a.family, a.warmup)
     print(f"via={res['via']} reps={res['reps']} board={res['board']}\nmachine={res['machine']}")
     for c, s in res['commands'].items():

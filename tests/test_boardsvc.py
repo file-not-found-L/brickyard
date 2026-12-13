@@ -273,6 +273,40 @@ class OwnerAbTest(ServerBase):
                              causegate.board_held_facts(self.bdir, 'scripts-1'))
             self.assertEqual([h['id'] for h in causegate.held_facts(self.bdir, 'scripts-1')], [a])
 
+    def test_global_modules_through_the_service(self):
+        """R14986: reconcile reads the board with one scan through the real service (a second round gets only the
+        event posted since), a caller's clock reaches the service's Board (`at`), and `ab compact` runs there with
+        the board folder unreadable: this process never makes a Board on the family's board."""
+        from brickyard import board as board_mod, boardclient
+        from brickyard.control.reconcile import reconcile
+        a = self.board.post('request', 'scripts', 'user', 'first')['id']
+        made, sent = [], []
+        real_init, real_post = board_mod.Board.__init__, boardclient.post
+
+        def spy_init(b, root, *x, **k):
+            made.append(os.path.abspath(root))
+            real_init(b, root, *x, **k)
+
+        def spy_post(fdir, path, body, **k):
+            got = real_post(fdir, path, body, **k)
+            if body.get('method') == 'scan':
+                sent.append(len(got['value']['events']))
+            return got
+        with unittest.mock.patch.dict(os.environ, {'AB_BOARD_TRANSPORT': ''}), \
+                unittest.mock.patch.object(board_mod.Board, '__init__', spy_init), \
+                unittest.mock.patch.object(boardclient, 'post', spy_post):
+            _, view, _ = reconcile(self.fdir, write=False)
+            self.assertIn(a, view['items'])
+            n = len(view['events'])
+            at = round(time.time()) - 3600.5      # the caller's clock, an hour back
+            b = boardclient.open_board(self.bdir, clock=lambda: at).post('request', 'scripts', 'user', 'second')
+            _, view, _ = reconcile(self.fdir, write=False)
+            self.assertEqual(len(view['events']), n + 1)
+            self.assertEqual(view['items'][b['id']]['t'], at)
+            self.assertEqual(sent, [n, 1])              # the second round got only the new event
+        self.assertEqual([r for r in made if r.startswith(self.bdir)], [])
+        self.assertIn('folded', self.ok('compact', '--after', '1s'))
+
     def test_no_service_is_a_clear_error_not_a_local_read(self):
         self.board.post('request', 'scripts', 'user', 'x')
         self.proc.kill()
@@ -607,6 +641,116 @@ class OwnerMemberAcceptanceTest(ServerBase):
         self.assertNotIn('stop', [c['op'] for c in self.ort.calls])
         self.assertEqual(len(self.starts(self.ort)), 1)
         self.assertEqual(self.items()[o]['instance'], inst)
+
+
+class GlobalModulesTest(unittest.TestCase):
+    """R14986 acceptance (in-process transport, AB_BOARD_TRANSPORT=inproc): the global modules -- reconcile with the
+    plan upkeep's cards, `ab compact`, `ab plan show|knowledge stale|knowledge audit` and knowaudit -- work, and
+    no Board is made on the family's board except inside boardclient.call_at (the transport: the service's side)."""
+
+    def setUp(self):
+        import tempfile
+        from test_control import Family
+        self.tmp = tempfile.TemporaryDirectory()
+        self.f = Family(self.tmp.name)
+        self.bdir = os.path.join(self.f.dir, '_board')
+        self.made, self.serving = [], []
+        from brickyard import board as board_mod
+        from brickyard import boardclient
+        real_init, real_call = board_mod.Board.__init__, boardclient.call_at
+        test = self
+
+        def spy_init(b, root, *x, **k):
+            if not test.serving:
+                test.made.append(os.path.abspath(root))
+            real_init(b, root, *x, **k)
+
+        def spy_call(*x, **k):
+            test.serving.append(1)
+            try:
+                return real_call(*x, **k)
+            finally:
+                test.serving.pop()
+        for p in (unittest.mock.patch.object(board_mod.Board, '__init__', spy_init),
+                  unittest.mock.patch.object(boardclient, 'call_at', spy_call)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name, text):
+        with open(os.path.join(self.f.dir, name), 'w', encoding='utf-8') as fh:
+            fh.write(text)
+
+    def test_global_modules_never_open_the_board_themselves(self):
+        import io
+        from contextlib import redirect_stdout
+        from brickyard import cli, knowaudit, plan
+        from test_control import T0
+        a = self.f.at(T0).post('request', 'scripts', 'user', 'first')['id']
+        self.write('findings.md', '# Findings\n' + 'y' * 2000)
+        self.write('progress.md', '# Progress\n\n## Session 2020-01-01 (someone)\n' + 'x' * 2000)
+        _, view, _ = self.f.run(T0 + 10, plan_budget_kb=1, plan_archive_cmd='python -c pass')
+        self.assertIn(a, view['items'])
+        self.assertEqual((view['plan_upkeep']['trim'], view['plan_upkeep']['budget']), ('posted', 'posted'))
+        posted = [i for i in self.f.board.fold(now=T0 + 10).values() if i['from'] == 'reconcile']
+        self.assertEqual(len(posted), 2)
+        self.assertTrue(all(i['t'] == T0 + 10 for i in posted))      # at reconcile's `now`, not the service's
+        self.assertEqual(plan._board_counts(self.f.dir), {'open': 3})
+        os.makedirs(os.path.join(self.f.dir, 'knowledge'))
+        self.write(os.path.join('knowledge', 'e.md'), '---\ntitle: E\nevidence: x\n---\nbody\n')
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(plan.main(['knowledge', 'stale', self.f.dir]), 0)
+        self.assertEqual(knowaudit.replay(self.f.dir, [], {}), knowaudit.replay(self.f.dir, [], {}, items={}))
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(['--board', self.bdir, 'compact', '--after', '1s']), 0)
+        self.assertIn('folded', out.getvalue())
+        # the compaction moved the events this process held and made a new snapshot: both come again
+        from brickyard import boardclient
+        evs, items = boardclient.open_board(self.bdir).scan(T0 + 20)
+        self.assertEqual(evs, self.f.board.events())
+        self.assertEqual(items, json.loads(json.dumps(self.f.board.fold(now=T0 + 20), ensure_ascii=False)))
+        self.assertEqual([r for r in self.made if r.startswith(self.bdir)], [])
+
+    def test_no_service_is_exit_5_and_the_daemon_skips_reconcile(self):
+        from brickyard.boardclient import ServiceError
+        from brickyard import plan
+        from brickyard.control.reconcile import reconcile
+        from test_control import T0
+        os.makedirs(os.path.join(self.f.dir, 'knowledge'))
+        with unittest.mock.patch.dict(os.environ, {'AB_BOARD_TRANSPORT': ''}):
+            with self.assertRaises(ServiceError) as e:
+                reconcile(self.f.dir, now=T0)
+            self.assertEqual(e.exception.code, 5)
+            self.assertEqual(plan.main(['knowledge', 'stale', self.f.dir]), 5)
+        self.assertEqual([r for r in self.made if r.startswith(self.bdir)], [])
+
+    def test_only_the_listed_modules_make_a_board(self):
+        """The source: `Board(` only where boardclient's module doc says why (ui/* is R14510's)."""
+        import re
+        allowed = {
+            'boardclient.py': 'the in-process transport and peer_board in the service process',
+            'memberwork.py': 'the board service\'s own Board',
+            'causegate.py': 'board_held_facts, run on the service\'s side',
+            'modifyguard.py': 'board_unauthorized, run on the service\'s side',
+            'cli.py': '`ab init` makes a board before a service can serve it',
+            'planinit.py': '`ab plan init|adopt` makes a board',
+            # R14985 (R14509's first child): the daemon's tick, its notices, loaded and selfrestart
+            'daemon/boardport.py': 'R14985', 'daemon/cli.py': 'R14985', 'daemon/core.py': 'R14985',
+            'daemon/loaded.py': 'R14985', 'daemon/selfrestart.py': 'R14985', 'daemon/watchdog.py': 'R14985',
+        }
+        pkg = os.path.join(SRC, 'brickyard')
+        found = set()
+        for dp, _dn, fns in os.walk(pkg):
+            for fn in fns:
+                rel = os.path.relpath(os.path.join(dp, fn), pkg).replace(os.sep, '/')
+                if not fn.endswith('.py') or rel.startswith('ui/'):
+                    continue
+                with open(os.path.join(dp, fn), encoding='utf-8') as fh:
+                    if re.search(r'(?<![\w.])Board\(', fh.read()):
+                        found.add(rel)
+        self.assertEqual(sorted(found - set(allowed)), [])
 
 
 class EnsureTest(unittest.TestCase):

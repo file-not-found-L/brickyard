@@ -30,7 +30,8 @@ import os
 import threading
 import time
 
-from ..board import BROADCAST, CLAIMABLE, Board, atomic_write, deps_done as _deps_done
+from ..board import BROADCAST, CLAIMABLE, atomic_write, deps_done as _deps_done
+from ..boardclient import open_board
 from ..lock import FileLock
 from .common import (ControlError, UsageError, dur, fmt_age, iso, now as _now, one_line, paths, read_json,
                      read_jsonl, write_json)
@@ -105,9 +106,8 @@ def analyze(family_dir, now, policy, board=None):
     if board is not None:
         events, items = board.load(now)
     else:
-        board = Board(p['board'], clock=lambda: now)
-        events = board.events()
-        items = board.fold(events, now)
+        # R14986: through the board service; one call, the events this process already holds are not sent again
+        events, items = open_board(p['board'], clock=lambda: now).scan(now)
     statuses = [classify(s, now, policy['stale_after']) for s in read_statuses(family_dir)]
     # R3596: items a hand-off released for the daemon's own successor are not backlog (no scale start for them)
     from ..handoff import reserved_items

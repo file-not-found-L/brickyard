@@ -18,7 +18,8 @@ import re
 import subprocess
 import sys
 
-from ..board import Board
+from ..board_base import BoardError
+from ..boardclient import open_board
 from ..winproc import quiet_kw
 
 PLAN = 'task_plan.md'
@@ -118,12 +119,17 @@ def main(argv=None):
         return 0
     with open(a.msgfile, encoding='utf-8', errors='replace') as fh:
         message = fh.read()
-    board = Board(a.board or os.path.join(repo, '_board'))
-    items = board.fold() if board.exists() else {}
+    board = open_board(a.board or os.path.join(repo, '_board'))     # R14986: through the board service
+    try:
+        there = board.exists()
+        items = board.fold() if there else {}
+    except BoardError as e:     # ServiceError: no service (exit 5); never a read of the board files instead
+        print(f'commit refused by brickyard spechook: cannot read the board: {e}', file=sys.stderr)
+        return getattr(e, 'code', 1)
     why = check(pair[0], pair[1], message, items)
     if why is None:
         return 0
-    if not board.exists():
+    if not there:
         why += f' (no board at {board.root})'
     print(f'commit refused by brickyard spechook: {why}', file=sys.stderr)
     return 1

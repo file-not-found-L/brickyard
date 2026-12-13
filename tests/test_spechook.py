@@ -153,3 +153,16 @@ def test_main_without_board_refuses_spec_change(tmp_path, repo):
     msg.write_text(f'{user_q}: x', encoding='utf-8')
     assert spechook.main([str(msg), '--repo', str(r)]) == 0
     assert spechook.main([str(msg), '--repo', str(r), '--board', str(tmp_path / 'none')]) == 1
+
+
+def test_main_reads_the_board_through_its_service_only(tmp_path, repo, monkeypatch, capsys):
+    """R14986: the hook reads the board through the board service; none: refused with exit 5, the files unread."""
+    r, user_q, _ = repo
+    (r / 'task_plan.md').write_text(edit(PLAN, '- rule one (R1)', '- rule'), encoding='utf-8', newline='\n')
+    _git(r, 'add', 'task_plan.md')
+    msg = tmp_path / 'msg'
+    msg.write_text(f'{user_q}: x', encoding='utf-8')
+    monkeypatch.setenv('AB_BOARD_TRANSPORT', '')
+    monkeypatch.setattr(Board, 'events', lambda b: pytest.fail('read the board files'))
+    assert spechook.main([str(msg), '--repo', str(r)]) == 5
+    assert 'no board service recorded' in capsys.readouterr().err

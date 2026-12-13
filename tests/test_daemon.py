@@ -145,6 +145,20 @@ class StaleGiveBackTests(Base):
         self.assertNotEqual(self.board.fold()[rid].get('instance'), 'ghost')
 
 
+class NoBoardServiceTests(Base):
+    backlog = ('scripts',)
+
+    def test_no_board_service_skips_the_round_and_logs_it(self):
+        """R14986: reconcile reads the board through its service only; with none the tick skips that round (logged,
+        nothing started), and the next tick with the service goes on."""
+        with mock.patch.dict(os.environ, {'AB_BOARD_TRANSPORT': ''}):
+            acts = self.tick()
+        self.assertEqual(self.kinds(acts), ['reconcile_skipped'])
+        self.assertIn('no board service recorded', acts[0]['reason'])
+        self.assertEqual(self.rt.started(), [])
+        self.assertIn('start', self.kinds(self.tick()))
+
+
 class PolicyTests(Base):
     backlog = ('scripts',)
     def test_in_policy_start_is_auto_approved_and_actuated(self):

@@ -485,8 +485,8 @@ def replay(plan_dir, recs, settings, items=None):
     can be listed: a preliminary estimate, not a record."""
     from . import knowhints as kh
     if items is None:
-        from .board import Board
-        items = Board(os.path.join(os.path.abspath(plan_dir), '_board')).fold()
+        from .boardclient import open_board     # R14986: through the board service
+        items = open_board(os.path.join(os.path.abspath(plan_dir), '_board')).fold()
     entries = kh.load(plan_dir)
     rows = []
     for r in recs:
@@ -528,8 +528,8 @@ def replay_hook(plan_dir, recs, mins, anchor_of, items=None):
     'hit', 'recall'}] over the instances whose item is found. Today's entries and item text: an estimate."""
     from . import knowhints as kh
     if items is None:
-        from .board import Board
-        items = Board(os.path.join(os.path.abspath(plan_dir), '_board')).fold()
+        from .boardclient import open_board     # R14986: through the board service
+        items = open_board(os.path.join(os.path.abspath(plan_dir), '_board')).fold()
     entries = kh.load(plan_dir)
     rows = []
     for r in recs:
@@ -719,8 +719,8 @@ def replay_strong(plan_dir, recs, items=None):
     items that are a console Quote ('quote_recorded', 'quote_replayed')}. Today's entries: an estimate."""
     from . import knowhints as kh
     if items is None:
-        from .board import Board
-        items = Board(os.path.join(os.path.abspath(plan_dir), '_board')).fold()
+        from .boardclient import open_board     # R14986: through the board service
+        items = open_board(os.path.join(os.path.abspath(plan_dir), '_board')).fold()
     entries = kh.load(plan_dir)
     out = {'items': 0, 'quotes': 0, 'recorded': [0, 0], 'replayed': [0, 0],
            'quote_recorded': [0, 0], 'quote_replayed': [0, 0]}

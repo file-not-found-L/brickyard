@@ -57,7 +57,8 @@ import time
 from datetime import datetime
 
 from .. import knowledge as kn
-from ..board import CLAIMABLE, VERIFY_RE, Board, atomic_write, event_text
+from ..board import CLAIMABLE, VERIFY_RE, atomic_write, event_text
+from ..boardclient import open_board     # R14986: its cards go through the board service
 from .common import read_json, write_json
 
 STATE_FILE = 'plan_upkeep.json'
@@ -417,7 +418,7 @@ def request_budget(family, name, board_root, view, policy, now, state):
             f'task_plan.md run `ab plan archive "{fam}"` / shorten completed phases; if the archive '
             'command failed, fix the cause. Do not edit the `(board log)` blocks or the Goal/Direction/Workloads. '
             'Done when every file is within budget, or say what has to stay and why.')
-    Board(board_root, clock=lambda: now).post('request', wl, 'reconcile',
+    open_board(board_root, clock=lambda: now).post('request', wl, 'reconcile',
                                               f'{", ".join(over)} still over {int(limit // 1024)}KB after archiving',
                                               body, type=BUDGET_TYPE, modify=False)   # R8894: plan files only
     return 'posted'
@@ -464,7 +465,7 @@ def request_trim(family, name, board_root, view, policy, now):
             'entry; the script appends it to findings_archive.md with the reason, never deletes). Merge entries '
             'on the same point instead of keeping both. Do not touch task_plan.md. Done when findings.md is under '
             'the budget, or when nothing more can go: say which entries you kept and why.')
-    Board(board_root, clock=lambda: now).post('request', wl, 'reconcile',
+    open_board(board_root, clock=lambda: now).post('request', wl, 'reconcile',
                                               f'findings.md over budget ({size // 1024}KB > {int(limit // 1024)}KB): '
                                               'archive stale entries', body, type=TRIM_TYPE,
                                               modify=False)          # R8894: findings.md only

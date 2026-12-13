@@ -51,6 +51,7 @@ import time
 
 from ..board import Board
 from .boardport import LocalBoard
+from ..boardclient import ServiceError
 from ..control.common import iso, now as _now, paths, read_json
 from ..control.reconcile import load_policy as load_control_policy, read_decisions, reconcile
 from ..lock import FileLock, LockTimeout
@@ -431,8 +432,15 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         cpol = load_control_policy(self.family_dir, {'max_total': self.pol['max_total'],
                                                      'scale_by_backlog': int(bool(self.pol['scale_by_backlog'])),
                                                      'plan_archive_cmd': self.plan_archive_cmd()})
-        self.doc, self.view, _ = self.timed('reconcile', lambda: reconcile(self.family_dir, self.now, cpol,
-                                                                            write=not self.dry, background=True))
+        try:
+            self.doc, self.view, _ = self.timed('reconcile', lambda: reconcile(self.family_dir, self.now, cpol,
+                                                                                write=not self.dry, background=True))
+        except ServiceError as e:
+            # R14986: reconcile reads the board through its service only: none this round, so no view to act on.
+            # Skip the round (logged); keep the service started where the console runs, the next tick goes on.
+            self.log('reconcile_skipped', reason=str(e)[:300])
+            self.timed('board_service', self.board_service)
+            return self.actions
         for k, v in (self.view.get('upkeep_secs') or {}).items():    # R3501: 'reconcile.knowledge 30.2s'
             self.phases['reconcile.' + k] = v
             if '.' not in k:     # R3634: 'knowledge.pairs' etc. are parts of 'knowledge', already taken out
@@ -471,8 +479,11 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.timed('statuses', self.write_statuses)
         self.timed('save', self.save)
         if self.changed and not self.dry:
-            self.timed('reconcile_end', lambda: reconcile(self.family_dir, self.now, cpol, write=True,
-                                                          background=True))
+            try:
+                self.timed('reconcile_end', lambda: reconcile(self.family_dir, self.now, cpol, write=True,
+                                                              background=True))
+            except ServiceError as e:    # R14986: the next tick's reconcile writes it
+                self.log('reconcile_skipped', reason=str(e)[:300])
         if self.gated and not self.dry:
             clocks.record(self.family_dir, self.now, seq0, turn0, self.items, self.fired, clocks.due_moments(self))
             # R14207: an instance process that ends (crash included) advances the turn token at once, so the

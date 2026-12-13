@@ -64,6 +64,16 @@ def _inline_reconcile_upkeep(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_board_events(monkeypatch):
+    """R14986: the events a process holds per board (boardclient.SvcBoard.scan) start empty in each test, so a test
+    that makes a board again at a path another test used never reads that one's events."""
+    import importlib
+    mod = importlib.import_module('brickyard.boardclient')
+    monkeypatch.setattr(mod, '_EVENTS', {}, raising=False)
+    monkeypatch.setattr(mod, '_SNAPS', {}, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _no_sibling_families(monkeypatch):
     """R12171: a test's family sits in the system temp dir, beside other tests' families; the daemon and console count
     a recheck over every family beside theirs (famcount.family_dirs), so each test sees only its own (a test of the

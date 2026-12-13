@@ -16,19 +16,30 @@ AB_BOARD_TRANSPORT=inproc (tests only, tests/conftest.py): the same calls, the a
 JSON as over the wire, answered in this process by memberwork.board_call on Board(root); a test board need not be a
 family's `_board` and AB_NOW (the test clock) still holds.
 
-Still opening the board files themselves until step three (R14508): `ab init` (makes a board, before any service can
-serve it), `ab compact` (board upkeep, a global transaction), the daemon's global work (reconcile, plan upkeep,
-knowstale, spechook, plan.py's upkeep, loaded, selfrestart, the merge train) and the console (ui/*).
+R14986 (step three, R14509): the global modules go through it too -- `ab compact`, reconcile (its analysis reads
+the whole board each round: SvcBoard.scan sends only the events after the ones this process already holds, plus the
+fold), plan upkeep and knowstale's cards, spechook, `ab plan show|run|reflect|knowledge stale|audit` and knowaudit.
+A caller with its own clock (reconcile's `now`) passes it: every call carries `at`, the time the service's Board
+writes and folds with. No service: ServiceError (exit 5); the daemon's tick skips reconcile that round and logs it.
+
+Still opening the board files themselves, and why:
+  `ab init`, planinit (`ab plan init|adopt`)   make a board before any service can serve it
+  the board service process (boardsvc, memberwork._board) the one that serves them; a card's result reaching its
+                                                origin family's board (Board._deliver_result -> peer_board) is
+                                                written there directly when this process is that family's service
+  the daemon's tick (core.py LocalBoard, loaded, selfrestart, watchdog/cli notices, the merge train): R14509's
+                                                first child card; the console (ui/*): R14510
 """
 import json
 import os
 import time
 
+from .board import Board
 from .board_base import BoardError, Conflict
 
 TRANSPORT_ENV = 'AB_BOARD_TRANSPORT'
 TIMEOUT_S = 120
-READS = frozenset(('fold', 'view', 'select', 'last_seq', 'exists', 'guard'))     # the rest may write: drop the memo
+READS = frozenset(('fold', 'view', 'select', 'last_seq', 'exists', 'guard', 'scan'))   # the rest may write: drop the memo
 GUARD_TTL_S = 3.0      # one Edit asks twice (modify guard, cause gate): one call serves both (as remote.GUARD_TTL_S)
 
 
@@ -123,28 +134,82 @@ def _wire(v):
 
 def call(root, method, *args, **kwargs):
     """One owner call on the board at `root` -> its value (memberwork.board_call on the service's Board)."""
+    return call_at(root, None, method, args, kwargs)
+
+
+def call_at(root, at, method, args=(), kwargs=None):
+    """call() with the time the service's Board takes as its clock for this call (None: its own)."""
+    kwargs = kwargs or {}
     if inproc():
         from . import memberwork
         from .board import Board
-        return _wire(memberwork.board_call(Board(root), method, _wire(list(args)), _wire(kwargs)))
-    return post(family_dir(root), '/api/member/call',
-                {'method': method, 'args': _wire(list(args)), 'kwargs': _wire(kwargs)}).get('value')
+        return _wire(memberwork.board_call(Board(root), method, _wire(list(args)), _wire(kwargs), at=at))
+    body = {'method': method, 'args': _wire(list(args)), 'kwargs': _wire(kwargs)}
+    if at is not None:
+        body['at'] = float(at)
+    return post(family_dir(root), '/api/member/call', body).get('value')
+
+
+_EVENTS = {}     # R14986: normcase(root) -> the board's events this process holds (SvcBoard.scan sends the rest)
+_SNAPS = {}      # R14986: normcase(root) -> (snapshot last_seq, its items) this process holds
+
+
+class _HeldBoard(Board):
+    """Board.fold on what the service sent (SvcBoard.scan): its snapshot and alive/ marks. Nothing else of a Board
+    is set up, so nothing here can reach the board files."""
+
+    def __init__(self, root, clock, snap, alive):      # not Board.__init__: no file paths
+        self.root, self.clock = root, clock
+        self._snap, self._alive = snap, alive
+
+    def snapshot(self):
+        return self._snap
+
+    def alive(self):
+        return dict(self._alive)
+
+    def events(self):
+        raise BoardError('a held board folds only the events it is given (SvcBoard.scan)')
 
 
 class SvcBoard:
     """The Board of `root` as the owner's `ab` uses it, every call answered by the board service. fold() is kept
-    until this object writes (one `ab` command reads the board several times between its writes)."""
+    until this object writes (one `ab` command reads the board several times between its writes). `clock`
+    (R14986): the caller's time (reconcile's `now`), sent with every call as the service Board's clock."""
 
-    def __init__(self, root):
+    def __init__(self, root, clock=None):
         from .board_base import _clock
         self.root = os.path.abspath(root)
-        self.clock = _clock
+        self.clock = clock or _clock
+        self._at = clock
         self._items = None
 
     def _call(self, method, *args, **kwargs):
         if method not in READS:
             self._items = None
-        return call(self.root, method, *args, **kwargs)
+        return call_at(self.root, self._at() if self._at else None, method, args, kwargs)
+
+    def scan(self, now=None, items=True):
+        """-> (events, folded items at `now`, or None without items): Board.events + Board.fold in one call. What
+        this process already holds of this board is not sent again (memberwork._owner_scan: the events after those
+        it holds, all of them again when the log no longer starts with them, e.g. after a compaction; the snapshot
+        only when it changed); the fold runs here, on what came (Board.fold, _HeldBoard)."""
+        key = os.path.normcase(self.root)
+        have = _EVENTS.get(key) or []
+        snap = _SNAPS.get(key)
+        got = self._call('scan', n=len(have), seq=have[-1].get('seq') if have else 0,
+                         snap_seq=snap[0] if snap else None, fold=items)
+        evs = list(got['events']) if got['reset'] else have + got['events']
+        _EVENTS[key] = evs
+        if not items:
+            return list(evs), None
+        if got.get('snap') is not None or not snap:
+            snap = _SNAPS[key] = (got.get('snap_seq') or 0, got.get('snap') or {})
+        held = _HeldBoard(self.root, self.clock, {'last_seq': snap[0], 'items': snap[1]}, got.get('alive') or {})
+        return list(evs), held.fold(evs, now)
+
+    def events(self):
+        return self.scan(items=False)[0]
 
     # ---- reads
     def fold(self, events=None, now=None):
@@ -195,9 +260,28 @@ class SvcBoard:
         raise AttributeError(name)
 
 
-def open_board(root):
-    """The owner's board handle for `ab` (R14784): always the service's."""
-    return SvcBoard(root)
+def open_board(root, clock=None):
+    """The owner's board handle for `ab` (R14784) and the global modules (R14986): always the service's."""
+    return SvcBoard(root, clock=clock)
+
+
+def _serves(root):
+    """True in the board service process that serves the board at `root` (its record names this process)."""
+    from . import boardsvc
+    if not boardsvc.SERVING:
+        return False
+    found = find_service(family_dir(root))
+    return bool(found) and int(found[0].get('pid') or 0) == os.getpid()
+
+
+def peer_board(root, clock=None):
+    """R14986: another family's board as a Board method reaches it (Board._deliver_result: a card's result to its
+    origin card): that family's board service, or the files themselves where this process is that service (or the
+    tests' in-process transport)."""
+    if inproc() or _serves(root):
+        from .board import Board
+        return Board(root, clock=clock)
+    return SvcBoard(root, clock=clock)
 
 
 _GUARD_MEMO = {}

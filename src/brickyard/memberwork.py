@@ -942,7 +942,9 @@ def list_view(fdir, member, body):
 OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadline', 'note', 'record_cause',
                'cancel_recheck', 'drop_merge', 'cancel', 'read', 'touch', 'fold', 'last_seq', 'hand_over',
                # R14783: the owner's executor (boardport.RemoteBoard owner mode): alive/ marks, the model record
-               'alive', 'ran')
+               'alive', 'ran',
+               # R14986: `ab compact` (board upkeep) goes through the service too
+               'compact')
 
 
 def select_items(items, to=None, kind=None, type=None, state='live'):
@@ -1001,7 +1003,27 @@ OWNER_EXTRA = {
     'guard': guard_rows,                                     # the instances' file-write hooks
     'drop_alive': lambda b, instance: _drop_alive(b, instance),     # `handoff write`
     'archived_events': lambda b, item_id: b.archived_events(item_id),   # R14993: the console's mirror
+    'scan': lambda b, **kw: _owner_scan(b, **kw),            # R14986: reconcile's whole-board read
 }
+
+
+def _owner_scan(b, n=0, seq=0, snap_seq=None, fold=True):
+    """R14986: what Board.fold reads, for a caller that already holds the board's first `n` events (the last with
+    seq `seq`) and its snapshot of `snap_seq`: -> {'reset': False, 'events': the ones after those} while the log
+    still starts with them, else {'reset': True, 'events': all of them} (a compaction moved them, or the caller
+    holds none); with `fold`, also 'alive' (the alive/ marks), 'snap_seq' and 'snap' (the snapshot's items, None
+    when the caller's is that one). The caller folds them itself (boardclient.SvcBoard.scan): sending the folded
+    board each round is much slower than reading the files (knowledge: board-service-scan)."""
+    evs = b.events()
+    n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+    same = 0 < n <= len(evs) and evs[n - 1].get('seq') == seq
+    out = {'reset': not same, 'events': evs[n:] if same else evs, 'n': len(evs)}
+    if fold:
+        snap = b.snapshot()
+        out['alive'] = b.alive()
+        out['snap_seq'] = snap.get('last_seq') or 0
+        out['snap'] = None if snap_seq is not None and snap_seq == out['snap_seq'] else snap.get('items') or {}
+    return out
 
 
 def _drop_alive(b, instance):
@@ -1009,13 +1031,18 @@ def _drop_alive(b, instance):
     _retire_alive(b, instance)
 
 
-def board_call(b, m, args, kw):
+def board_call(b, m, args, kw, at=None):
     """R14784: one owner call on Board `b` -> its value: a Board method of OWNER_CALLS or an OWNER_EXTRA. The
-    service runs it (owner_call); boardclient's in-process transport (tests) runs the same."""
+    service runs it (owner_call); boardclient's in-process transport (tests) runs the same. `at` (R14986): the
+    caller's time (reconcile's `now`), `b`'s clock for this call."""
     if m not in OWNER_CALLS and m not in OWNER_EXTRA:
         raise MemberApiError(f'method: one of {", ".join(OWNER_CALLS + tuple(OWNER_EXTRA))}', 400)
     if not isinstance(args, list) or not isinstance(kw, dict):
         raise MemberApiError('args: a list, kwargs: an object', 400)
+    if at is not None:
+        if isinstance(at, bool) or not isinstance(at, (int, float)):
+            raise MemberApiError('at: a time (seconds since the epoch)', 400)
+        b.clock = lambda: float(at)
     if m in OWNER_EXTRA:
         return OWNER_EXTRA[m](b, *args, **kw)
     return getattr(b, m)(*args, **kw)
@@ -1026,7 +1053,8 @@ def owner_call(fdir, member, body):
     owner's `ab` makes it (its own checks before the call stay on the caller's side, boardclient)."""
     if not is_owner(member):
         raise MemberApiError('the board call is the owner\'s (owner token on this machine only)', 403)
-    return {'value': board_call(_board(fdir), body.get('method'), body.get('args') or [], body.get('kwargs') or {})}
+    return {'value': board_call(_board(fdir), body.get('method'), body.get('args') or [], body.get('kwargs') or {},
+                                at=body.get('at'))}
 
 
 def assign(fdir, item_id, member, now=None):

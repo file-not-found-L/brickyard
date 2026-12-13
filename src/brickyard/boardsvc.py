@@ -48,6 +48,7 @@ CODE_LOOK_S = 30.0
 FORWARD_TIMEOUT_S = memberwork.HOLD_MAX_S + 20      # a held cards/items call answers within HOLD_MAX_S
 CODE_HTTP = {2: 400, 3: 409, 4: 404}                # BoardError.code -> http (ui.server.CODE_HTTP)
 SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SERVING = False     # R14986: True in the board service process (boardclient.peer_board opens what it serves itself)
 
 
 def _rt(fdir):
@@ -320,6 +321,8 @@ def main(argv=None):
         print(f'boardsvc: cannot bind 127.0.0.1:{a.port} ({e})', file=sys.stderr, flush=True)
         return 1
     host, port = srv.server_address[:2]
+    global SERVING
+    SERVING = True
     rec = write_record(fdir, host, port, under or None)
     print(f'board service for {fdir} on http://{host}:{port}/ (pid {os.getpid()})', flush=True)
     flag = {}

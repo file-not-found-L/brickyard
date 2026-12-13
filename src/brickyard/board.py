@@ -749,7 +749,8 @@ class Board:
                 other = os.path.join(os.path.dirname(os.path.dirname(self.root)), org['family'], '_board')
                 if not os.path.isfile(os.path.join(other, 'board.jsonl')):
                     raise BoardError(f'no board at {other}')
-                board, label, target, by = Board(other, clock=self.clock), f'{fam}:{item_id}', org['id'], fam
+                from .boardclient import peer_board     # R14986: through that family's board service
+                board, label, target, by = peer_board(other, clock=self.clock), f'{fam}:{item_id}', org['id'], fam
                 up_by = fam
                 res = qualify_ids(res, fam, org['family'])   # R13077: its bare ids are cards of this board
             except Exception as ex:

@@ -88,7 +88,7 @@ import time
 from datetime import datetime
 
 from .. import knowledge as kn
-from ..board import Board
+from ..boardclient import open_board
 
 REVIEW_TYPE = 'knowledge-review'
 GIT_TIMEOUT = 20
@@ -1215,7 +1215,7 @@ def request_review(family, name, board_root, view, policy, now, stale, wl_for=No
                        [(n, fms.get(n) or {}, k) for n, k in extra or ()])
     if not rows and not pairs and not mem:
         return 'none'
-    board = Board(board_root, clock=lambda: now)
+    board = open_board(board_root, clock=lambda: now)     # R14986: through the board service
     groups = review_parts(rows)
     for k, part in enumerate(groups):
         mine = pairs if k == 0 else ()      # the cross-check goes with the first part only

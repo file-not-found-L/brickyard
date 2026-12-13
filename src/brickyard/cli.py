@@ -477,8 +477,8 @@ def main(argv=None):
         print('ab: no board (pass --board, set AB_BOARD, or arm a plan)', file=sys.stderr)
         return 2
     # R14784: every board read and write of `ab` goes through the board service (boardclient); only `init` (makes a
-    # board no service serves yet) and `compact` (board upkeep, a global transaction: step three) open the files
-    b = Board(who['board']) if a.cmd in ('init', 'compact') else open_board(who['board'])
+    # board no service serves yet) opens the files (R14986: `compact` goes through the service too)
+    b = Board(who['board']) if a.cmd == 'init' else open_board(who['board'])
     wl, inst = who['workload'], who['instance']
     if a.cmd == 'proc':
         return _proc(a, who)
