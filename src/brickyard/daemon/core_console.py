@@ -66,23 +66,33 @@ class ConsoleSteps:
 
 
     def board_service(self):
-        """R14782: keep the board service (brickyard.boardsvc) of the running console's home up: started when it is
-        not running (its launcher restarts it on new code by itself). Only beside a live console: it is the
-        console's /api/member/* (and the owner's `ab` next), so a machine with no console runs none.
-        $AB_BOARDSVC=off (tests): never."""
+        """R14782: keep the board service (brickyard.boardsvc) up: started when it is not running (its launcher
+        restarts it on new code by itself). R15349: with or without a console -- since R14985/R14986 this tick and
+        reconcile read the board only through it, so a machine with no console would wait for it forever.
+        Which home (service_home): the running console's, else the family whose service record serves this one
+        (its own or a sibling's, boardclient.find_service), else this family. $AB_BOARDSVC=off (tests): never."""
         if os.environ.get('AB_BOARDSVC') == 'off':
             return
         from .. import boardsvc
-        rec = console.find_record(self.family_dir)
-        if not rec or not console.is_running(rec):
-            return
         try:
-            action, msg = boardsvc.ensure(console.home_of(self.family_dir, rec))
+            action, msg = boardsvc.ensure(self.service_home())
         except OSError as e:
             action, msg = 'failed', f'starting the board service failed: {e}'
         if action != 'ok':
             self.log('boardsvc', ok=action == 'start', reason=msg)
         self.owner_executor()
+
+    def service_home(self):
+        """-> the family dir whose board service serves this family (board_service): the running console's home
+        (console.home_of); with no console, the family already recorded as serving it (its own record or a
+        sibling's: one service serves the families beside it, as boardclient.find_service looks it up, so sibling
+        daemons keep one between them), else this family itself."""
+        from ..boardclient import find_service
+        rec = console.find_record(self.family_dir)
+        if rec and console.is_running(rec):
+            return console.home_of(self.family_dir, rec)
+        found = find_service(self.family_dir)
+        return found[1] if found else os.path.abspath(self.family_dir)
 
     def owner_executor(self):
         """R14811: keep the owner executor (`daemon executor --owner`, ownerexec) up beside the board service: from

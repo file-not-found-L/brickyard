@@ -832,6 +832,28 @@ class EnsureTest(unittest.TestCase):
             self.assertEqual(boardsvc.ensure(fdir, spawn=spawn)[0], 'ok')
             self.assertEqual(len(spawned), 1)
 
+    def test_daemon_tick_starts_the_service_without_a_console(self):
+        """R15349: the tick reads the board only through the service, so it starts one with no console record
+        too: in this family, or in the sibling family whose service record already serves it."""
+        import tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+        from brickyard.board import Board
+        from brickyard.daemon.core_console import ConsoleSteps
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = os.path.join(tmp, 'a'), os.path.join(tmp, 'b')       # two sibling families
+            for d in (a, b):
+                Board(os.path.join(d, '_board')).ensure()
+            homes = []
+            t = SimpleNamespace(family_dir=b, log=lambda *a, **k: None, owner_executor=lambda: None)
+            t.service_home = lambda: ConsoleSteps.service_home(t)
+            with mock.patch.dict(os.environ, {'AB_BOARDSVC': 'on'}), \
+                    mock.patch.object(boardsvc, 'ensure', lambda fdir: homes.append(fdir) or ('start', 'x')):
+                ConsoleSteps.board_service(t)                       # no console.json, no service record anywhere
+                boardsvc.write_record(a, '127.0.0.1', 1)            # a's service serves the folder
+                ConsoleSteps.board_service(t)
+            self.assertEqual(homes, [os.path.abspath(b), os.path.abspath(a)])
+
 
 class OwnerTokenTest(unittest.TestCase):
     def test_owner_token_made_once_and_checked(self):

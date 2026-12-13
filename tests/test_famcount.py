@@ -67,6 +67,31 @@ class FamCountTests(unittest.TestCase):
         with self.assertRaises(Exception):
             f.count('board', '(', BASE)
 
+    def test_sibling_board_read_through_its_service_not_its_file(self):
+        """R15349: another family's board comes from that family's board service (the owner call board_records);
+        this process opens no board.jsonl of it, and a family whose service is not there is an error, not a read
+        of its files."""
+        from unittest import mock
+        from brickyard import boardclient
+        opened, asked = [], []
+        real = famcount._records
+
+        def records(path):
+            opened.append(os.path.normcase(os.path.abspath(path)))
+            return real(path)
+
+        def call(root, method, *args, **kwargs):
+            asked.append((os.path.basename(os.path.dirname(root)), method))
+            if os.path.normcase(os.path.abspath(root)) == os.path.normcase(os.path.join(self.b, '_board')):
+                raise boardclient.ServiceError('no board service recorded for family b')
+            return [{'seq': 1, 't': BASE + 100, 'op': 'post', 'id': 'R5', 'title': 'hit'}]
+        with mock.patch.object(famcount, '_records', records), mock.patch.object(boardclient, 'call', call):
+            r = famcount.Families(self.a).count('board', 'hit', BASE)
+        self.assertEqual(sorted(asked), [('a', 'board_records'), ('b', 'board_records')])
+        self.assertFalse([p for p in opened if p.endswith('board.jsonl')], opened)
+        self.assertEqual(r['by'], {'a': 1, 'b': 0})
+        self.assertIn('no board service', r['errors']['b'])
+
     def test_before_and_after_over_windows_of_the_same_length(self):
         m = famcount.before_after(famcount.Families(self.a), 'board', 'hit', BASE + 200, BASE + 300, 'R1')
         self.assertEqual(m['window_s'], 100)

@@ -33,6 +33,14 @@ Still opening the board files themselves, and why:
 
 R14985 (R14509's first child): the daemon's tick, its head thread, loaded, selfrestart, cli notices and the
 watchdog go through the service too (daemon/boardport.owner_port, the owner token).
+
+R15349: the cross-family counts (famcount.Families: count: gates, recheck figures, guardrails) read every family's
+board through that family's service (famcount.served_board_records: find_service, the owner call board_records); a
+family whose service is not there is named in the count's errors, its files are not read instead. The daemon's tick
+starts the service with no console too (core_console.board_service / service_home).
+Not the board itself, so still read and written in place: the files reconcile and plan upkeep keep in the _board
+folder for themselves (proposals, locks, upkeep state); `cli.py` and `board.py` only check that a family's
+board.jsonl exists (is it a family), as famcount.family_dirs does.
 """
 import json
 import os

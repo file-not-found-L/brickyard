@@ -6,7 +6,8 @@ action logs, not only in its own (R12144: count:board read only the daemon's own
   - family_dirs: this family and the ones beside it (like registry.sibling_registries; AB_FAMILIES_ROOT, 'off' = this
     one only)
   - board_records / action_records: one family's records from a time on, the cold archives included (board
-    archive/YYYY-MM.jsonl, _runtime/actions/YYYY-MM-DD.jsonl), so a window weeks back is whole
+    archive/YYYY-MM.jsonl, _runtime/actions/YYYY-MM-DD.jsonl), so a window weeks back is whole; a board's records
+    are read in its family's board service (served_board_records, R15349), never by the counting process
   - Families.count: one regex over a time window, per family and in total (board_waits.count_since per family; the
     waiting card's echoes are skipped on its own board only: card ids are per board)
   - before_after / before_after_text: the same regex over the same length of time before and after the change, the
@@ -96,17 +97,29 @@ def action_records(family_dir, since_t=None):
     return [r for n in names for r in _records(os.path.join(days, n))] + list(hot)
 
 
+def served_board_records(board_dir, since_t=None):
+    """R15349: board_records of the board at `board_dir`, read by that family's board service (boardclient: its own
+    service record or a sibling's, as boardclient.peer_board finds it; memberwork OWNER_EXTRA board_records). Only
+    the service process itself reads the files. No service: boardclient.ServiceError, never the files instead."""
+    from . import boardclient
+    if boardclient._serves(board_dir):
+        return board_records(board_dir, since_t)
+    return boardclient.call(board_dir, 'board_records', since_t)
+
+
 class Families:
     """Every family's records for one pass (a daemon tick, a console request, one recheck card): each family's
     source is read once per day it starts on. `family_dir` None: the own family only (a test's stand-in tick).
     `own_board(since_t)` / `own_actions(since_t)`: how the own family's records are read (the daemon: archive
-    included; the console: its snapshot); default board_records / action_records of `family_dir`."""
+    included; the console: its snapshot); default served_board_records / action_records of `family_dir`.
+    R15349: every other family's board is read through its board service (served_board_records); a family whose
+    service is not there counts 0 and is named in errors (count)."""
 
     def __init__(self, family_dir=None, own_board=None, own_actions=None):
         fams = family_dirs(family_dir) if family_dir else [('own', None)]
         self.own = fams[0][0]
         self.fams = fams
-        self._own = {'board': own_board or (lambda s: board_records(os.path.join(family_dir, '_board'), s)),
+        self._own = {'board': own_board or (lambda s: served_board_records(os.path.join(family_dir, '_board'), s)),
                      'actions': own_actions or (lambda s: action_records(family_dir, s))}
         self._read = {}
 
@@ -118,7 +131,7 @@ class Families:
             if source == 'actions':
                 self._read[k] = action_records(d, since_t)
             else:
-                self._read[k] = board_records(os.path.join(d, '_board'), since_t)
+                self._read[k] = served_board_records(os.path.join(d, '_board'), since_t)
         return self._read[k]
 
     def count(self, source, pattern, since, until=None, card=None):
