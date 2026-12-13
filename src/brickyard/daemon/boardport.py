@@ -20,7 +20,8 @@ What the executor calls of v3 (memberwork; R14595 aligned both sides and tests t
                                    (host poster m.<member>.executor; post sends `from`, `type`, -> {id, seq, ts})
   heartbeat    {instances: [...]} renews every claim of those instances
   deliver      {id, to, via}    -> {handed} = Board.hand_over (a user's answer handed to `instance:<inst>` or a card);
-                                   /api/member/hand_over is another call (claims between two instances)
+                                   /api/member/hand_over is another call (claims between two instances:
+                                   move_claims, a rotation successor taking its predecessor's cards, R14733)
   resolve_proc {pid, note}      -> {ids} = Board.resolve_proc on this member's own proc: waits
   resolve_restart {id, head}    -> {id, met, state, why?} R14600: this executor runs `head`; the host meets the
                                    card's restart:daemon when head has the commit its branch landed as
@@ -189,6 +190,13 @@ class RemoteBoard:
                 return 'instance:' + wire(x[9:])
             return x
         return bool(self.call('/api/member/deliver', {'id': qid, 'to': w(to), 'via': w(via)}).get('handed'))
+
+    def move_claims(self, src, dst):
+        """R14733: every card instance `src` holds becomes `dst`'s in one host write each (/api/member/hand_over,
+        Board.claim expect='claimed'): a rotation successor takes its predecessor's cards without them going back
+        to the queue. -> the ids moved."""
+        got = self.call('/api/member/hand_over', {'from_instance': wire(src), 'to_instance': wire(dst)})
+        return list(got.get('moved') or [])
 
     def proc_gates(self):
         out = {}

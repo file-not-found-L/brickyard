@@ -25,8 +25,8 @@ class StartSteps:
         repos = (self.pol.get('repos') or {}).get(wl)
         repos = [repos] if isinstance(repos, str) else list(repos or [])
         wt = wt or (self.reg.instances.get(inst) or {}).get('worktree')
-        # in-turn checkpoint: the adapter says it once past this many tokens (R14555: a member instance never rotates)
-        if self.pol.get('rotate_at_tokens') and not self.executor:
+        # in-turn checkpoint: the adapter says it once past this many tokens (R14733: a member instance too)
+        if self.pol.get('rotate_at_tokens'):
             env['AB_ROTATE_TOKENS'] = str(self.pol['rotate_at_tokens'])
         if wt:   # its own worktree (R261): tracked instead of the main checkout it was made from
             env.update(worktrees.env(wt))
@@ -56,7 +56,7 @@ class StartSteps:
         if pred:    # R4571: `handoff show/reclaim --latest` reads this one's hand-off, not the newest of all
             env[PRED_ENV] = pred
         if self.executor:   # R14555: a member instance's `ab` and hooks go to the host (core_executor.remote_file)
-            env['AB_REMOTE'] = self.remote_file(inst, wt, kh)
+            env['AB_REMOTE'] = self.remote_file(inst, wt, kh, pred)
         return env
 
     def pins_accounts(self):
@@ -717,7 +717,7 @@ class StartSteps:
                     from .knowtrees import MEMBER_BRANCH, member_base
                     kinfo = {'path': kh, 'branch': MEMBER_BRANCH + kcard,
                              'base': member_base(kn.knowledge_repo(plan_dir))}
-                    env['AB_REMOTE'] = self.remote_file(inst, wt, kh)   # R14555: names the knowledge worktree too
+                    env['AB_REMOTE'] = self.remote_file(inst, wt, kh, predecessor)   # R14555: + knowledge worktree
         wt_brief = dict(info=wt, merge_queue=bool(self.pol.get('merge_queue')),
                         fix=fix[0]['id'] if fix else None) if wt else None
         # R2049: the start skills, once the item and the worktree are known

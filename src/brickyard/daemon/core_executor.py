@@ -31,9 +31,16 @@ _runtime/remote/<inst>.json, remote.instance_file: the host settings + the host-
 worktree / knowledge worktree) and sets AB_REMOTE beside AB_BOARD / AB_INSTANCE, so `ab` in it reaches the host
 (brickyard.remote) and the hooks the runtime installs (resident and per-turn alike) ask the host for the modify
 guard and the cause gate. The file holds the token: finish() removes it, and every tick removes the file of any
-instance that is no longer live (a start undone before launch, a crash). No context rotation for member
-instances (rotations returns at once, AB_ROTATE_TOKENS is not set): the hand-off records are on the host's board
-and the member API has none (`handoff` refuses under AB_REMOTE); one card per instance keeps a context short."""
+instance that is no longer live (a start undone before launch, a crash).
+
+R14733: context rotation as on the owner's machine (rotate_at_tokens, AB_ROTATE_TOKENS), with the hand-off record on
+the host's board (主机能看到; the owner's console shows it as any hand-off) and the cards never back in the queue:
+the instance's `handoff write` (handoff.remote_write) posts the record through /api/member/post and keeps its
+claims; when its turn ends, rotations() starts the successor and successor() moves every card the predecessor holds
+to it (RemoteBoard.move_claims, /api/member/hand_over: one claim write each, no open state between); the
+successor's AB_REMOTE file names the predecessor and the hand-off, so its `handoff show / reclaim --latest` read
+that record from the host (reclaim moves anything still left on the predecessor). The daemon's own hand-offs
+(hand_on: an authorized card) keep the claims the same way."""
 import os
 
 from .. import knowledge as kn
@@ -89,14 +96,19 @@ class ExecutorSteps:
         safe = ''.join(c if c.isalnum() or c in '-_.' else '_' for c in str(inst))
         return os.path.join(runtime_dir(self.family_dir), REMOTE_DIR, safe + '.json')
 
-    def remote_file(self, inst, wt=None, knowledge=None):
+    def remote_file(self, inst, wt=None, knowledge=None, predecessor=None):
         """-> the AB_REMOTE file of member instance `inst`, (re)written with what is known of it now (env_for
-        runs again once its knowledge worktree exists and on every turn, so the file follows it)."""
+        runs again once its knowledge worktree exists and on every turn, so the file follows it). R14733: a
+        rotation successor's file also names its predecessor (host-side name) and the hand-off it left, which the
+        successor's `handoff show / reclaim --latest` read from the host."""
         from ..remote import instance_file
         path = self.remote_path(inst)
         if self.dry:
             return path
         extra = {'member': self.assignee, 'knowledge': knowledge or None}
+        if predecessor:
+            extra.update(predecessor=wire(predecessor),
+                         handoff=(self.reg.instances.get(predecessor) or {}).get('handoff_id'))
         if wt:
             extra.update(worktree=wt.get('path'), clone=wt.get('repo'), base=wt.get('base'))
         return instance_file(path, self.board.cfg, wire(inst), **extra)

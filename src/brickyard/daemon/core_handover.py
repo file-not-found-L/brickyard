@@ -73,8 +73,9 @@ class HandoverSteps:
                  f'(written by the daemon: {note})')
         nxt = ('continue the released item(s): `ab show <id>` (its notes and thread carry the state), then handle '
                'the open threads' if held else 'handle the open threads: the wake your predecessor would have got')
+        # R14733: a member's executor keeps the claims; successor() moves them to the new instance (never open)
         ho = write_handoff(self.board, wl, rec['id'], doing, nxt, threads=lines, notes=why,
-                           plan_dir=_posix(plan_dir_for(self.family_dir, wl)))
+                           plan_dir=_posix(plan_dir_for(self.family_dir, wl)), release=not self.executor, moves=bool(self.executor))
         self.refresh_board()
         rec['state'] = 'rotating'
         self.log('rotate', workload=wl, instance=rec['id'], reason=f'{why}; hand-off {ho["id"]}')
@@ -83,8 +84,6 @@ class HandoverSteps:
         return True
 
     def rotations(self):
-        if self.executor:   # R14555: no rotation for a member's instances (core_executor module doc)
-            return
         for rec in self.reg.active():
             if rec['kind'] != 'long' or rec['state'] not in ('active', 'rotating') or rec['turn'].get('running'):
                 continue
@@ -142,10 +141,18 @@ class HandoverSteps:
             return
         if user_ok:
             self.consume(key)
+        if ho:      # R14733: a member successor's AB_REMOTE file names it (core_executor.remote_file)
+            rec['handoff_id'] = ho['id']
         w = self.wls.get(wl) or {'kind': 'long', 'executor': 'ai', 'max': 1, 'desired': 1}
         new = self.start_instance(wl, w, reason='rotate', predecessor=rec['id'])
         if new is None:
             return
+        if self.executor and not self.dry:   # R14733: the predecessor's cards become the successor's, never open
+            try:
+                moved = self.board.move_claims(rec['id'], new['id'])
+                self.log('hand_over', workload=wl, instance=rec['id'], to=new['id'], items=moved)
+            except Exception as e:      # its `handoff reclaim` asks again; the lease covers the gap
+                self.log('hand_over', workload=wl, instance=rec['id'], to=new['id'], ok=False, reason=repr(e)[:200])
         rec['successor'] = new['id']
         self.finish(rec, 'stopped', f'rotated to {new["id"]}' + ('' if ho else ' (no hand-off)'))
         self.live.get(wl, set()).discard(rec['id'])

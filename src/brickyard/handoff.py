@@ -19,6 +19,9 @@ by the daemon for a rotation successor: the newest one that predecessor wrote, R
 `reclaim(...)` claims the released items back (they are already open, so this
 is an ordinary CAS claim), and `ack(...)` marks the record read by the workload.
 
+On a member's machine (AB_REMOTE, R14733) the same commands go to the host (remote_main): the record is posted
+there, the claims are kept and moved to the successor by the member's executor, never released to the queue.
+
 CLI (identity resolution as in `ab`):
   python -m brickyard.handoff [--board B] [--as W] [--instance I] write --doing T --next T
         [--thread T]... [--note T] [--plan-dir P] [--keep-claims]
@@ -51,7 +54,7 @@ def held_claims(board, instance, items=None):
 
 
 def write_handoff(board, workload, instance, doing, next_step, threads=(), notes='', plan_dir=None,
-                  release=True):
+                  release=True, moves=False):
     """Release this instance's claims (unless release=False) and post the hand-off notice.
 
     Returns the stored record (the parsed body plus `id`). Claims are released
@@ -75,6 +78,8 @@ def write_handoff(board, workload, instance, doing, next_step, threads=(), notes
     rec = {MARK: SCHEMA, 'workload': workload, 'instance': instance, 'doing': doing or '',
            'next': next_step or '', 'threads': [t for t in threads if t], 'notes': notes or '',
            'plan_dir': plan_dir, 'released': released, 'kept': kept}
+    if moves:   # R14733: a member's executor moves the kept claims to the successor (format_handoff says so)
+        rec['moves'] = True
     title = f'hand-off from {instance[:12]}: next: {_clip(next_step or doing, 70)}'
     ev = board.post('notice', workload, workload, title, json.dumps(rec, ensure_ascii=False, indent=1),
                     instance=instance, type=MARK)
@@ -228,7 +233,9 @@ def format_handoff(rec):
     if rec.get('released'):
         lines.append('released claims (reclaim them): '
                      + ', '.join(f'{e["id"]} ({_clip(e.get("title"), 50)})' for e in rec['released']))
-    if rec.get('kept'):
+    if rec.get('kept') and rec.get('moves'):    # R14733: a member's record: the executor moves them to the successor
+        lines.append('cards handed to the successor (reclaim prints them): ' + ', '.join(e['id'] for e in rec['kept']))
+    elif rec.get('kept'):
         lines.append('claims still held by the predecessor: ' + ', '.join(e['id'] for e in rec['kept']))
     if rec.get('plan_dir'):
         lines.append(f'plan: {rec["plan_dir"]}')
@@ -288,6 +295,87 @@ def _parser():
     return p
 
 
+def _remote_rec(item):
+    """-> the hand-off record of a card as /api/member/show sends it (no seq / t there), or None."""
+    return parse(dict({'seq': None, 't': None, 'state': 'open', 'to': item.get('to')}, **item))
+
+
+def remote_main(a):
+    """R14733: `handoff` on a member's machine (AB_REMOTE; the executor's module doc, core_executor). The record is
+    posted on the host's board (/api/member/post, type handoff) and the instance KEEPS its claims (`kept`): when its
+    turn ends the executor moves them to the successor (RemoteBoard.move_claims), so a card never goes back to the
+    queue. show / reclaim read the hand-off the executor named in the successor's AB_REMOTE file (`handoff`; an id
+    given wins); reclaim moves what the predecessor still holds (/api/member/hand_over) and prints each card held."""
+    from . import remote
+    try:
+        cfg = remote.config()
+        wl = a.workload or os.environ.get('AB_WORKLOAD') or ''
+        me = a.instance or os.environ.get('AB_INSTANCE') or cfg['instance']
+        if a.cmd == 'brief':
+            print('handoff: brief is the daemon\'s, not a member instance\'s', file=sys.stderr)
+            return 2
+        if a.cmd == 'write':
+            if not wl:
+                print('handoff: need a workload (--as or AB_WORKLOAD)', file=sys.stderr)
+                return 2
+            if not (a.doing or a.next_step):
+                raise BoardError('a hand-off needs at least --doing or --next')
+            held = remote.call(cfg, '/api/member/guard', {'instance': cfg['instance']}).get('held') or []
+            rec = {MARK: SCHEMA, 'workload': wl, 'instance': me, 'doing': a.doing or '', 'next': a.next_step or '',
+                   'threads': [t for t in a.thread if t], 'notes': a.note or '', 'plan_dir': None, 'released': [],
+                   'kept': [{'id': h['id']} for h in held if h.get('id')], 'moves': True}
+            title = f'hand-off from {me[:12]}: next: {_clip(a.next_step or a.doing, 70)}'
+            got = remote.call(cfg, '/api/member/post', {
+                'instance': cfg['instance'], 'kind': 'notice', 'to': wl, 'from': wl, 'title': title,
+                'body': json.dumps(rec, ensure_ascii=False, indent=1), 'type': MARK})
+            rec['id'] = got.get('id')
+            if a.json:
+                print(json.dumps(rec, ensure_ascii=False))
+            else:
+                kept = ', '.join(e['id'] for e in rec['kept']) or 'none'
+                print(f'{rec["id"]} hand-off posted; your cards go to your successor when this turn ends: {kept}')
+            return 0
+        hid = a.id or cfg.get('handoff')
+        if not hid:
+            print(f'handoff: no hand-off for {wl or "this instance"} (the executor names one only for a rotation '
+                  'successor)', file=sys.stderr)
+            return 4
+        rec = _remote_rec(remote.fetch(cfg, hid)['item'])
+        if rec is None:
+            raise BoardError(f'{hid} is not a hand-off')
+        if a.cmd == 'show':
+            if not a.no_ack:
+                remote.call(cfg, '/api/member/read', {'id': rec['id'], 'instance': cfg['instance']})
+            print(json.dumps(rec, ensure_ascii=False) if a.json else format_handoff(rec))
+            return 0
+        res = {'claimed': [], 'lost': [], 'gone': []}
+        pred = cfg.get('predecessor')
+        if pred and pred != cfg['instance']:
+            remote.call(cfg, '/api/member/hand_over', {'from_instance': pred, 'to_instance': cfg['instance']})
+        for e in rec.get('released') or []:     # an older record that released its cards: claim them back
+            try:
+                remote.call(cfg, '/api/member/claim', {'id': e['id'], 'instance': cfg['instance']})
+            except remote.RemoteError:
+                pass
+        mine = {h.get('id') for h in remote.call(cfg, '/api/member/guard', {'instance': cfg['instance']})
+                .get('held') or []}
+        for e in (rec.get('kept') or []) + (rec.get('released') or []):
+            res['claimed' if e['id'] in mine else 'lost'].append(e['id'])
+        if a.json:
+            print(json.dumps(res))
+            return 0
+        print('; '.join(f'{k}: {", ".join(v)}' for k, v in res.items() if v) or 'nothing to reclaim')
+        for iid in res['claimed']:      # each card as `ab claim` prints it (R7481)
+            print('\n' + remote.fetch(cfg, iid)['text'])
+        return 0
+    except remote.RemoteError as e:
+        print(f'handoff: {e}', file=sys.stderr)
+        return e.code
+    except BoardError as e:
+        print(f'handoff: {e}', file=sys.stderr)
+        return e.code
+
+
 def _dur(s):
     from .cli import _dur as d
     return d(s)
@@ -299,11 +387,8 @@ def main(argv=None):
     except Exception:
         pass
     a = _parser().parse_args(argv)
-    if os.environ.get('AB_REMOTE'):     # R14520: the board is the host's; its hand-off records are not on the API
-        print('handoff: not available on a member\'s machine (the board is on the owner\'s machine and the member '
-              'API has no hand-off records yet, R14555): finish the card, or `ab post --parent <id>` the rest and '
-              '`ab wait <id> --on children`', file=sys.stderr)
-        return 2
+    if os.environ.get('AB_REMOTE'):     # R14733: the board is the host's: the record goes there (remote_main)
+        return remote_main(a)
     who = identity.resolve(a.board, a.workload, a.instance)
     if not who['board'] or not who['workload']:
         print('handoff: need a board and a workload (--board/--as, or an armed plan)', file=sys.stderr)

@@ -260,13 +260,22 @@ class RemoteAbTest(ServerBase):
         self.assertEqual(self.items()[cid]['waiting']['on'], [f'proc:{os.getpid()}'])
         self.assertEqual(self.board.proc_gates(), {})        # not the host's process to watch
 
-    def test_handoff_is_refused(self):
+    def test_handoff_posts_on_the_host_and_keeps_the_card(self):
+        """R14733 (was refused, R14555): the record goes to the host's board; the card stays this instance's (its
+        executor moves it to the successor); show with no hand-off named in the file finds none."""
         from brickyard import handoff
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
+        cid = self.claimed_card()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = handoff.main(['--as', 'scripts', 'write', '--doing', 'x', '--next', 'y'])
-        self.assertEqual(rc, 2)
-        self.assertIn("member's machine", err.getvalue())
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertIn(cid, out.getvalue())
+        (ho,) = [i for i in self.items().values() if i.get('type') == 'handoff']
+        self.assertEqual((ho['poster'], ho['to']), ('m.alice.run1', 'scripts'))
+        self.assertEqual(json.loads(ho['body'])['kept'], [{'id': cid}])
+        self.assertEqual((self.items()[cid]['state'], self.items()[cid]['instance']), ('claimed', 'm.alice.run1'))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(handoff.main(['--as', 'scripts', 'show', '--latest']), 4)
 
     def guarded_repo(self):
         from brickyard.daemon.policy import read_policy_raw

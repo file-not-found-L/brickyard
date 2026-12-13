@@ -426,7 +426,8 @@ class ExecutorInstanceEnvTests(ExecutorBase):
         self.assertEqual((cfg['instance'], cfg['member'], cfg['token'], cfg['url']),
                          (wire('fake-1'), 'ann', 't', 'https://host'))
         self.assertEqual((env['AB_INSTANCE'], bool(env.get('AB_BOARD'))), ('fake-1', True))   # local registry
-        self.assertNotIn('AB_ROTATE_TOKENS', env)      # member instances do not rotate
+        self.assertEqual(env['AB_ROTATE_TOKENS'], '150000')     # R14733: member instances rotate too
+        self.assertNotIn('predecessor', cfg)           # only a rotation successor's file names one
         self.host.cancel(rid, 'user', 'not needed')
         self.tick()
         self.assertEqual(self.reg().instances['fake-1']['state'], 'stopped')
@@ -536,8 +537,8 @@ class ExecutorEndToEndTest(EndToEndBase):
 class MemberGapsAcceptanceTest(EndToEndBase):
     """R14532 (R14507-5): R14443's member gaps, end to end on one test host (the console's real /api/member/* over
     HTTP) and one member executor; the agent's `ab` runs with the env the executor gave it, its hooks with the guard
-    that env gives; the host's daemon settling waits is Board.settle. Gap 5 (context hand-off) and gap 7 (the member's
-    console shows their instances' live output) are not closed here: R14532's child cards. The switch of an old
+    that env gives; the host's daemon settling waits is Board.settle. Gap 7 (the member's console shows their
+    instances' live output) is not closed here: R14532's child card. The switch of an old
     runner.json machine by one restart: test_runner.RunnerShellTest."""
 
     def starts(self):
@@ -666,6 +667,68 @@ class MemberGapsAcceptanceTest(EndToEndBase):
         self.assertEqual((items[first]['state'], items[first]['instance']), ('claimed', self.on_host(inst)))
         self.assertIn('plan usage limit', self.reg().data['not_started']['scripts'])
         self.assertEqual(len(self.starts()), 1)
+
+    def handoff(self, env, *argv):
+        """`handoff <argv>` run by the instance whose env this is -> (rc, out, err)."""
+        import contextlib
+        import io
+        from unittest import mock
+        from brickyard import handoff, remote
+        remote._CFG_MEMO.clear()
+        remote._GUARD_MEMO.clear()
+        out, err = io.StringIO(), io.StringIO()
+        keys = ('AB_REMOTE', 'AB_INSTANCE', 'AB_BOARD', 'AB_WORKLOAD', 'AB_PREDECESSOR')
+        with mock.patch.dict(os.environ, {k: env[k] for k in keys if k in env}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = handoff.main(['--as', 'scripts', *argv])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_gap5_a_long_context_hands_the_card_to_a_successor_that_keeps_it(self):
+        """R14733: past rotate_at_tokens the executor sends the rotation message; the instance's `handoff write`
+        posts the record on the host and keeps its card; when its turn ends the executor starts a successor and
+        moves the card to it (never open in between); the successor reads the hand-off and holds the card."""
+        import json
+        cid, env = self.start()
+        inst = env['AB_INSTANCE']
+        self.assertEqual(env['AB_ROTATE_TOKENS'], '150000')
+        self.mrt.finish(inst, context_tokens=160000)
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        sends = [c for c in self.mrt.calls if c['op'] == 'send' and c['instance'] == inst]
+        self.assertEqual(len(sends), 1)
+        self.assertIn('rotation', sends[0]['text'])
+        rc, out, err = self.handoff(env, 'write', '--doing', 'half of the parser', '--next', 'finish the parser',
+                                    '--thread', 'the user has not confirmed the format')
+        self.assertEqual(rc, 0, err)
+        it = self.items()[cid]
+        self.assertEqual((it['state'], it['instance']), ('claimed', self.on_host(inst)))   # kept, not released
+        self.mrt.finish(inst)
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        (succ,) = self.starts()[1:]
+        new = succ['instance']
+        self.assertEqual(self.reg().instances[new]['predecessor'], inst)
+        self.assertEqual(self.reg().instances[inst]['state'], 'stopped')
+        it = self.items()[cid]
+        self.assertEqual((it['state'], it['instance']), ('claimed', self.on_host(new)))
+        ops = [e['op'] for e in self.board.events() if e.get('id') == cid]
+        self.assertNotIn('release', ops)                  # the card never went back to the queue
+        ho = [i for i in self.items().values() if i.get('type') == 'handoff']
+        self.assertEqual([h['poster'] for h in ho], [self.on_host(inst)])
+        with open(succ['env']['AB_REMOTE'], encoding='utf-8') as fh:
+            cfg = json.load(fh)
+        self.assertEqual((cfg['predecessor'], cfg['handoff']), (wire(inst), ho[0]['id']))
+        rc, out, err = self.handoff(succ['env'], 'show', '--latest')
+        self.assertEqual(rc, 0, err)
+        self.assertIn('next step: finish the parser', out)
+        self.assertIn('open thread: the user has not confirmed the format', out)
+        self.assertIn(cid, out)
+        rc, out, err = self.handoff(succ['env'], 'reclaim', '--latest')
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f'claimed: {cid}', out)
+        self.assertIn('member work', out)                 # the card as a claim prints it
+        self.assertIn('scripts', self.items()[ho[0]['id']].get('readers') or [])   # show marked it read
+        tick(self.fam, self.mrt, port=self.port, executor=True)
+        self.assertEqual(self.items()[cid]['instance'], self.on_host(new))
+        self.assertEqual(len(self.starts()), 2)
 
     def test_gap6_a_process_the_instance_registered_is_met_after_it_ends(self):
         """R14532: the instance's AB_BOARD is <family>/_board, so `ab proc` registers where kept_procs reads (it
