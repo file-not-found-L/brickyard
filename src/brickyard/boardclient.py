@@ -24,7 +24,8 @@ writes and folds with. No service: ServiceError (exit 5); the daemon's tick skip
 
 Still opening the board files themselves, and why:
   `ab init`, planinit (`ab plan init|adopt`)   make a board before any service can serve it
-  the board service process (boardsvc, memberwork._board) the one that serves them; a card's result reaching its
+  the board service process (boardsvc, memberwork._board, boardview's views)
+                                                the one that serves them; a card's result reaching its
                                                 origin family's board (Board._deliver_result -> peer_board) is
                                                 written there directly when this process is that family's service
   the daemon's tick (core.py LocalBoard, loaded, selfrestart, watchdog/cli notices, the merge train): R14509's

@@ -734,6 +734,7 @@ class GlobalModulesTest(unittest.TestCase):
         allowed = {
             'boardclient.py': 'the in-process transport and peer_board in the service process',
             'memberwork.py': 'the board service\'s own Board',
+            'boardview.py': 'R14993: the board service\'s views, built in its process',
             'causegate.py': 'board_held_facts, run on the service\'s side',
             'modifyguard.py': 'board_unauthorized, run on the service\'s side',
             'cli.py': '`ab init` makes a board before a service can serve it',
