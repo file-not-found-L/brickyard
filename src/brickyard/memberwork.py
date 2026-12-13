@@ -944,7 +944,9 @@ OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadli
                # R14783: the owner's executor (boardport.RemoteBoard owner mode): alive/ marks, the model record
                'alive', 'ran',
                # R14986: `ab compact` (board upkeep) goes through the service too
-               'compact')
+               'compact',
+               # R14994: the console's writes (ui/actions: an answer's Allow changes, the owner's Assign)
+               'grant', 'assign')
 
 
 def select_items(items, to=None, kind=None, type=None, state='live'):

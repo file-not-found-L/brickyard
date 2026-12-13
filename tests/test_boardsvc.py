@@ -176,14 +176,49 @@ class BoardServiceTest(ServerBase):
             code, res = self.console('/api/member/view', {'what': 'state'}, self.alice)
             self.assertEqual(code, 503, res)          # never answered from the board files by the console
 
-    def test_console_answers_itself_while_the_service_is_down(self):
-        self.proc.kill()
-        self.proc.wait()
-        cid = self.board.post('request', 'scripts', 'user', 'x')['id']
-        self.assertEqual(self.c.post('/api/assign', {'id': cid, 'member': 'alice'})[0], 200)
-        code, res = self.console('/api/member/claim', {'id': cid, 'instance': 'r'}, self.alice)
-        self.assertEqual(code, 200, res)
-        self.assertEqual(self.items()[cid]['instance'], 'm.alice.r')
+    def test_console_writes_the_board_through_the_service(self):
+        """R14994: the owner (loopback) and a member (their token, through the host console) each post a task,
+        answer a question and mark a result read: all of it lands through the service (real HTTP transport); once
+        the service is gone every one of those writes, Assign and a runner's call get 503 and the board is unchanged
+        (the console no longer writes the board itself)."""
+        from unittest import mock
+        from brickyard import boardclient
+        q1 = self.board.post('request', 'user', 'scripts', 'which one?')['id']
+        q2 = self.board.post('request', 'user', 'scripts', 'and this?')['id']
+        with mock.patch.dict(os.environ, {boardclient.TRANSPORT_ENV: ''}):
+            code, own, _ = self.c.post('/api/submit', {'text': 'owner task', 'to': 'scripts'})
+            self.assertEqual(code, 200, own)
+            code, res = self.console('/api/submit', {'text': 'member task', 'to': 'scripts'}, self.alice)
+            self.assertEqual(code, 200, res)
+            mine = res['id']
+            self.assertEqual(self.c.post('/api/answer', {'id': q1, 'text': 'the first'})[0], 200)
+            code, res = self.console('/api/answer', {'id': q2, 'text': 'the second'}, self.alice)
+            self.assertEqual(code, 200, res)
+            self.board.claim(own['id'], 'scripts', 'scripts-1')
+            self.board.done(own['id'], 'scripts-1', 'done it')
+            self.assertEqual(self.console('/api/member/claim', {'id': mine, 'instance': 'r'}, self.alice)[0], 200)
+            code, res = self.console('/api/member/done', {'id': mine, 'instance': 'r', 'conclusion': 'did it',
+                                                          'basis': 'none (test)', 'result': 'fine'}, self.alice)
+            self.assertEqual(code, 200, res)
+            self.assertEqual(self.c.post('/api/read', {'id': own['id']})[0], 200)
+            code, res = self.console('/api/read', {'id': mine}, self.alice)
+            self.assertEqual(code, 200, res)
+            items = self.items()
+            self.assertEqual(items[mine]['trigger']['member'], 'alice')
+            self.assertEqual((items[q1]['state'], items[q2]['state']), ('done', 'done'))
+            self.assertEqual(items[q2]['result'], 'the second')
+            self.assertIn('user', items[own['id']]['readers'])
+            self.assertIn('member:alice', items[mine]['readers'])
+            self.proc.kill()
+            self.proc.wait(10)
+            before = self.board.last_seq()
+            code, res, _ = self.c.post('/api/submit', {'text': 'no service', 'to': 'scripts'})
+            self.assertEqual(code, 503, res)
+            self.assertIn('board service', res['error'])
+            self.assertEqual(self.console('/api/submit', {'text': 'no service', 'to': 'scripts'}, self.alice)[0], 503)
+            self.assertEqual(self.c.post('/api/assign', {'id': mine, 'member': 'alice'})[0], 503)
+            self.assertEqual(self.console('/api/member/claim', {'id': mine, 'instance': 'r'}, self.alice)[0], 503)
+            self.assertEqual(self.board.last_seq(), before)
 
 
 NOBOARD = os.path.join(HERE, 'noboard_ab.py')

@@ -11,6 +11,14 @@ opens a family's `_board` to read it.
       executor (/api/member/items {since}, only what changed), for what only this machine knows -- Sessions, attach,
       steps, the overview of its instances (ui/views_snapshot.Snapshot(board=mirror)). The owner token only.
 
+  Conn.board() -> the write handle (R14994, R14510-2): every board write of the console (ui/actions: a task, a
+      Quote, an answer, Cancel, Mark read, Route, Assign, a Playbook card, the done items of Goal / preferences /
+      memory edits) goes to the same service with the owner token as one owner call (boardclient.SvcBoard,
+      memberwork.board_call), its refusals the board's own (409 Conflict). A member's write through the host
+      console is still the host console's (it named the member from the token: trigger.member, reader member:<name>).
+  for_family(fdir) -> the connection the console App of `fdir` registered (App.conn), else one made for the
+      family alone (ui.actions called with no console, tests): ui/actions takes its cards from its mirror.
+
 The shared board a member's console joined goes through the same view() (R14993-B, the next card): the host's
 address and the member token instead of this machine's service.
 
@@ -23,6 +31,7 @@ values put through JSON as over the wire.
 """
 import http.client
 import json
+import os
 import threading
 
 from .. import boardclient, boardview, members, memberwork
@@ -136,6 +145,44 @@ class Conn:
             if self._mirror is None:
                 self._mirror = Mirror(self)
             return self._mirror
+
+    def board(self):
+        """R14994: the write handle (module doc): the Board methods the console writes with, each one owner call."""
+        from ..control.common import paths
+        return boardclient.SvcBoard(paths(self.fdir)['board'])
+
+
+class _Alone:
+    """What Conn needs of an App when there is none (for_family): the family dir and no clock of its own."""
+
+    def __init__(self, fdir):
+        self.fdir = os.path.abspath(fdir)
+        self.now = None
+        self.runtime = None
+        self.proc_table = None
+
+
+_CONNS = {}
+_CONNS_LOCK = threading.Lock()
+
+
+def _key(fdir):
+    return os.path.normcase(os.path.abspath(fdir))
+
+
+def register(conn):
+    """App.conn: the console's connection of its family is the one ui/actions uses (one mirror per family)."""
+    with _CONNS_LOCK:
+        _CONNS[_key(conn.fdir)] = conn
+    return conn
+
+
+def for_family(fdir):
+    with _CONNS_LOCK:
+        c = _CONNS.get(_key(fdir))
+        if c is None:
+            c = _CONNS[_key(fdir)] = Conn(_Alone(fdir))
+        return c
 
 
 class Mirror:

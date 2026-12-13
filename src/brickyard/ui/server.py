@@ -145,7 +145,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import boardsvc, boardview, gitserve, identity, members, memberhome, memberwork, wakeup
+from .. import boardclient, boardsvc, boardview, gitserve, identity, members, memberhome, memberwork, wakeup
 from ..board import ITEM_ID_RE, Board, BoardError, reader_of, split_family_id
 from ..control.common import paths
 from ..daemon.registry import runtime_dir
@@ -252,8 +252,8 @@ class App:
     def conn(self):
         """R14993: this family's board connection: every board read of this console goes through it."""
         if self._conn is None:
-            from .boardconn import Conn
-            self._conn = Conn(self)
+            from .boardconn import Conn, register
+            self._conn = register(Conn(self))   # R14994: ui/actions writes and reads through it too
         return self._conn
 
     def state_sig(self):
@@ -1153,9 +1153,10 @@ def make_handler(fams):
 
         def _board_call(self, u, remote):
             """R14782: /api/member/* goes to the board service (brickyard.boardsvc, its own process) as is, with
-            X-AB-Forwarded naming a caller from outside; when no service is recorded or it cannot be reached, the
-            same code answers here, under this console's family lock (Board's file lock keeps both apart). The
-            caller needs a token: a member's (remote, as before) or the family's owner token (loopback only)."""
+            X-AB-Forwarded naming a caller from outside; when no service is recorded or it cannot be reached: 503
+            (R14994: the console neither reads nor writes the board itself; only AB_BOARD_TRANSPORT=inproc, the
+            tests, answers here with the service's code, under this console's family lock). The caller needs a
+            token: a member's (remote, as before) or the family's owner token (loopback only)."""
             token = members.bearer(self.headers.get('Authorization'))
             if not remote and not self._host_ok():
                 return self._refuse('bad Host header')
@@ -1176,6 +1177,9 @@ def make_handler(fams):
             if u.path == boardview.VIEW_PATH:     # R14993: a board view is the service's alone, never read here
                 return self._err(503, 'the board service of this machine is not running: the board cannot be read '
                                       'now (the daemon starts it again on its next tick)')
+            if not boardclient.inproc():          # R14994: nor written here; inproc (tests) = the service's code
+                return self._err(503, 'the board service of this machine is not running: the board cannot be '
+                                      'written now (the daemon starts it again on its next tick)')
 
             def here():
                 try:
@@ -1308,7 +1312,7 @@ def make_handler(fams):
                 '/api/terminate': lambda: actions.terminate_family(f, app.now),
                 '/api/start': lambda: actions.start_family(f, app.now, g('resume') is not False),
                 '/api/cooperate': lambda: members.cooperate_op(f, g('op', ''), g('id'), g('name'), app.now),
-                '/api/assign': lambda: memberwork.assign(f, g('id', ''), g('member'), app.now),   # R9163
+                '/api/assign': lambda: actions.assign(f, g('id', ''), g('member'), app.now),   # R9163
             }
             fn = routes.get(u.path)
             if fn is None:

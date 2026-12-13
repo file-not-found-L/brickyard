@@ -576,13 +576,14 @@ def manual_body(plan_dir, topic):
     return actionrules.render(topic, {}, values, d)[0].strip()
 
 
-def post_manual(plan_dir, topic, frm='user', modify=None, text=''):
+def post_manual(plan_dir, topic, frm='user', modify=None, text='', board=None, items=None):
     """R4844: what `ab plan run <plan> <topic>` does, also for a button of the console's Manual drawer. ->
     (code, message, item id or None): code 0 = posted (or one is already open: its id), 2 = refused.
     `modify` (R3556, board.may_modify): only the console passes True (the user's click authorizes the card, and
     the child cards it posts, to change what the family maintains: its skills); the command passes
     none, so an instance cannot post itself an authorized card this way. `text` (R5103): what the user typed in
-    the skill's `input:` box (a family skill's own), put at the end of the card."""
+    the skill's `input:` box (a family skill's own), put at the end of the card. `board` / `items` (R14994): the
+    console's write handle on the board service and the cards of its mirror, instead of opening `_board`."""
     d = os.path.abspath(plan_dir)
     root = os.path.join(d, '_board')
     if not os.path.isdir(root):
@@ -594,9 +595,10 @@ def post_manual(plan_dir, topic, frm='user', modify=None, text=''):
         why = (f'`{topic}` is off for this family: turn it on in the policy (`manual_skills`, console ⚙ settings)'
                if r and r['manual'] else f'no manual skill `{topic}` (this family has: {", ".join(ms) or "none"})')
         return 2, why, None
-    from .boardclient import open_board          # R14986: through the board service
-    board = open_board(root)
-    cur = open_manual_request(board.fold(), topic)
+    if board is None:
+        from .boardclient import open_board      # R14986: through the board service
+        board = open_board(root)
+    cur = open_manual_request(board.fold() if items is None else items, topic)
     if cur:
         return 0, f'{cur["id"]} already asks for it ({cur["state"]})', cur['id']
     wl = _manual_target(d)

@@ -18,7 +18,15 @@
   manual       `ab plan run <family> <topic>` from `user` (plan.post_manual, R4844): the card of a manual skill
                (Reflect, a family's own) to the family's workload; `reflect` is one of them (Reflect asks the
                user before any skill, R783; the Wiki one went in R8245)
+  assign       board.assign: name the member whose runner works a live card (R9163)
 Errors are BoardError subclasses carrying the CLI exit codes (2 usage, 3 conflict, 4 not found).
+
+R14994 (R14510-2): the board is never opened here. Every board write above goes through the family's board
+connection (ui/boardconn.for_family(fdir).board(): one owner call each on the board service), and the cards an action
+checks first come from that connection's mirror (_snap). No service: the action fails with the connection's error
+(nothing is written). Still written here, not board files: decisions / proposals (decide, reconcile: the daemon's
+control files, R14509's global transactions), the rewind record and its git branch, plan files and their commits
+(Goal, memory), the daemon registry (stop, clear, attach), members files (Cooperate, server.py).
 """
 import argparse
 import base64
@@ -29,7 +37,7 @@ import re
 import threading
 import time
 
-from ..board import (CHAIN_WHY, Board, BoardError, Conflict, option_answer, question_owner, reader_of, subtree)
+from ..board import (CHAIN_WHY, BoardError, Conflict, option_answer, question_owner, reader_of, subtree)
 from ..board_text import MANUAL_PREFIX
 from ..control.common import ControlError, UsageError, paths
 from ..control.reconcile import read_decisions, reconcile as _reconcile
@@ -107,7 +115,8 @@ def request_manual(fdir, topic, text=''):
     if not isinstance(topic, str) or not topic.strip():
         raise UsageError('topic: the manual skill to run')
     code, msg, item = post_manual(fdir, topic.strip(), USER, modify=True,
-                                  text=text if isinstance(text, str) else '')
+                                  text=text if isinstance(text, str) else '',
+                                  board=_board(fdir), items=_snap(fdir).items)   # R14994
     if code:
         raise UsageError(msg)
     return {'id': item, 'message': msg}
@@ -377,10 +386,31 @@ def wake_daemons(fdir):
 
 
 def _board(fdir):
-    b = Board(paths(fdir)['board'])
+    """R14994: the board's write handle on the family's board connection (module doc), never the board files."""
+    from .boardconn import for_family
+    b = for_family(fdir).board()
     if not b.exists():
         raise ControlError(f'no board in {paths(fdir)["board"]} (python -m brickyard --board … init)')
     return b
+
+
+def _snap(fdir, now=None):
+    """R14994: the cards an action checks, from the board connection's mirror (asks the service for what changed)."""
+    from .boardconn import for_family
+    return Snapshot(fdir, now, board=for_family(fdir).mirror())
+
+
+def assign(fdir, item_id, member, now=None):
+    """The owner's POST /api/assign (R9163): name a current member (None/'' = back to the owner's daemon)."""
+    from .. import members
+    member = (member or '').strip() or None
+    if member and member not in {m['name'] for m in members.listing(fdir) if not m['revoked']}:
+        raise ControlError(f'no member {member} on this board')
+    cid = str(item_id or '').strip().upper()
+    if cid not in _snap(fdir, now).items:
+        raise ControlError(f'no card {item_id} on this board')
+    ev = _board(fdir).assign(cid, member, 'ui')
+    return {'id': cid, 'assignee': member, 'seq': ev['seq']}
 
 
 def split_title(text):
@@ -487,7 +517,7 @@ def submit(fdir, text, to=None, now=None, images=None, model=None, trigger=None,
         text = IMAGE_TEXT   # R7440: images alone are a task
     modify = _modify(modify)
     flag, discuss = _split_discuss(modify)
-    snap = Snapshot(fdir, now)
+    snap = _snap(fdir, now)
     model = _task_model(snap, model)
     effort = _task_effort(snap, effort, model)   # R4221
     saved = _save_images(fdir, images)   # decode/validate before any board write; raises on bad input
@@ -516,7 +546,7 @@ def submit(fdir, text, to=None, now=None, images=None, model=None, trigger=None,
 
 def route_task(fdir, item_id, to, now=None):
     """Send an unrouted task (a request from `user` to `user`) to a workload: cancel + repost with refs."""
-    snap = Snapshot(fdir, now)
+    snap = _snap(fdir, now)
     it = snap.items.get(item_id)
     if not it:
         raise ControlError(f'no item {item_id}')
@@ -541,7 +571,7 @@ def answer(fdir, item_id, text, now=None, option=None, trigger=None, modify=None
     authorizes nothing any more."""
     if not option and not (text or '').strip():
         raise UsageError('empty answer')
-    snap = Snapshot(fdir, now)
+    snap = _snap(fdir, now)
     it = snap.items.get(item_id)
     if not it:
         raise ControlError(f'no item {item_id}')
@@ -554,8 +584,10 @@ def answer(fdir, item_id, text, now=None, option=None, trigger=None, modify=None
         except BoardError as e:
             raise UsageError(str(e)) from None
     b = _board(fdir)
-    if not (it['state'] == 'claimed' and it['instance'] == UI_INSTANCE):
-        if it['state'] != 'open':
+    # R14994: the mirror keeps a claim whose lease ran out as it was sent (boardconn.Mirror); the board's fold opens it
+    lapsed = it['state'] == 'claimed' and not it.get('waiting') and (it.get('lease_until') or 0) < snap.now
+    if not (it['state'] == 'claimed' and it['instance'] == UI_INSTANCE and not lapsed):
+        if it['state'] != 'open' and not lapsed:
             raise Conflict(f'{item_id} is {it["state"]}')
         b.claim(item_id, it['to'], UI_INSTANCE, lease_s=600)
     # R7096 A: the Allow changes switch is the authorization, for a pick and typed words alike; a pick alone is only
@@ -575,7 +607,7 @@ def answer(fdir, item_id, text, now=None, option=None, trigger=None, modify=None
 
 
 def cancel(fdir, item_id, reason='', now=None):
-    snap = Snapshot(fdir, now)
+    snap = _snap(fdir, now)
     it = snap.items.get(item_id)
     if not it:
         raise ControlError(f'no item {item_id}')
@@ -599,7 +631,7 @@ def mark_read(fdir, item_id, now=None, member=None):
     R4183: also a notice / report to you (one that names none of your tasks sits in "waiting on you" until read).
     R10192: read for whoever pressed it only: the owner as 'user', a member (`member`, named by the server from
     the token, never by the page) as 'member:<name>' (board_base.reader_of)."""
-    snap = Snapshot(fdir, now)
+    snap = _snap(fdir, now)
     reader = reader_of(member)
     it = snap.items.get(item_id)
     if not (it and it['kind'] in ('notice', 'report') and it.get('to') in snap.human):
@@ -669,7 +701,7 @@ def quote(fdir, item_id, text, now=None, images=None, model=None, trigger=None, 
             text = IMAGE_TEXT   # R7440: images alone are what to do next
         else:
             raise UsageError('write what you want done with it')
-    snap = Snapshot(fdir, now)
+    snap = _snap(fdir, now)
     model = _task_model(snap, model)     # R883: the Quote box's own pick, never inherited from the quoted task
     effort = _task_effort(snap, effort, model)   # R4221: likewise the Quote box's own
     saved = _save_images(fdir, images)   # decode/validate before any board write; raises on bad input
@@ -698,7 +730,7 @@ def rewind(fdir, item_id, now=None):
     recorded for it and its sub-items (R1987) are reverted without a checkout (brickyard.rewind). Clean -> a
     revert branch the merge queue lands; conflict -> nothing changes, a warning lists the conflicting lines."""
     from .. import rewind as rw
-    snap = Snapshot(fdir, now)
+    snap = _snap(fdir, now)
     it = _finished_task(snap, item_id)
     if it['state'] != 'done':
         raise UsageError(f'{item_id} is {it["state"]}; only done tasks can be rewound')
