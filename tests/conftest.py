@@ -44,6 +44,7 @@ os.environ['AB_ACCOUNTS'] = 'off'        # R478: nor the user's ~/.config/bricky
 os.environ['AB_RELEASE'] = 'off'         # R8698-2: nor its [release] run copy (processes start from this checkout)
 os.environ['AB_FUNNEL_AUTO'] = 'off'     # R10169: no daemon tick turns the machine's real Tailscale Funnel on / off
 os.environ['AB_BOARDSVC'] = 'off'        # R14782: no daemon tick / watchdog starts a real board service process
+os.environ['AB_WATCHDOG_TASK'] = 'off'   # R14498: no member executor launcher registers the real scheduled task
 # R14784: the owner's `ab` goes through the board service; a test's board calls are answered in its own process
 # (boardclient: same calls, through JSON, memberwork.board_call), so a bare test board and AB_NOW still work. The
 # tests of the real service process (test_boardsvc) clear it for their `ab`.
@@ -79,6 +80,12 @@ def _no_sibling_families(monkeypatch):
     a recheck over every family beside theirs (famcount.family_dirs), so each test sees only its own (a test of the
     cross-family count sets AB_FAMILIES_ROOT itself)."""
     monkeypatch.setenv('AB_FAMILIES_ROOT', 'off')
+
+
+@pytest.fixture(autouse=True)
+def _own_watch_list(tmp_path, monkeypatch):
+    """R14498: the machine's watchdog list (~/.brickyard/watchdog.json) is each test's own file."""
+    monkeypatch.setenv('AB_WATCHLIST', str(tmp_path / 'ab_watchdog' / 'watchdog.json'))
 
 
 @pytest.fixture(autouse=True)

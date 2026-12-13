@@ -247,8 +247,9 @@ def pause(fdir, ref=None, reason=''):
 
 def terminate(fdir, reason='user terminated the family', kill=watchdog._kill, watchdog_task=False, remove_task=None):
     """Write the shutdown marker (so a racing watchdog will not restart it), then stop the daemon process.
-    `watchdog_task` True (the console's Terminate, board R36): also remove the family's watchdog scheduled task,
-    so nothing of the family stays on a schedule; Start re-registers it. A failed removal is only noted (the
+    `watchdog_task` True (the console's Terminate, board R36): also take the family off this machine's watchdog
+    list (R14498: the machine's task goes when nothing is left on it), so nothing of the family stays on a schedule;
+    Start re-registers it. A failed removal is only noted (the
     marker still keeps the daemon down). `remove_task` defaults to `watchdog.remove_task` at call time (tests stub it)."""
     fdir = os.path.abspath(fdir)
     write_shutdown(fdir, by='user', reason=reason)
@@ -278,8 +279,9 @@ def start(fdir, ref=None, first_argv=None, console_argv=None, ensure=None, watch
           resume=True):
     """Remove the shutdown marker, un-pause the workloads, and start the daemon. `first_argv` lets a family that
     never recorded a daemon.json start from zero (R2286; the console passes it so Start always spawns, R2701).
-    `watchdog_task` True (the console's Start, board R10): also register the family's watchdog scheduled task
-    when it is missing, so Start alone keeps the daemon up across reboots and crashes.
+    `watchdog_task` True (the console's Start, board R10): also put the family on this machine's watchdog list and
+    register the machine's watchdog task when it is missing (R14498), so Start alone keeps the daemon, console,
+    board service and owner executor up across reboots and crashes.
     `resume` False: only bring the daemon up; paused workloads stay paused (a client that needs a daemon to act on
     a stop, not a resumed family).
     `ensure` / `ensure_task` are resolved at call time (default `watchdog.ensure` / `watchdog.ensure_task`) so a
@@ -298,6 +300,8 @@ def start(fdir, ref=None, first_argv=None, console_argv=None, ensure=None, watch
            else {'ok': True, 'changed': 0, 'message': ''})
     if res['changed']:
         notes.append(res['message'])
+    from . import ownerexec          # R14498: Start = a given-up owner executor is started again
+    ownerexec.reset_gate(fdir)
     note = retire_manual_note(fdir, ref=ref)          # R3319: the family is the daemon's now
     if note['changed'] or not note['ok']:
         notes.append(note['message'])

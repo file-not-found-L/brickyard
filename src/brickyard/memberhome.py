@@ -686,8 +686,42 @@ def supervise(cfg, argv, call=subprocess.call, out=print):
         env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (root, os.environ.get('PYTHONPATH')) if p))
         os.makedirs(cfg['home'], exist_ok=True)
         return [sys.executable, '-m', 'brickyard.daemon', *argv], env, cfg['home']
-    return launcher.supervise(command, os.path.join(cfg['home'], 'launcher.lock'), call=call, out=out,
-                              name='executor launcher')
+    watch_self(cfg, out)
+    rc = launcher.supervise(command, os.path.join(cfg['home'], 'launcher.lock'), call=call, out=out,
+                            name='executor launcher')
+    if rc != launcher.BUSY:
+        ended(cfg, rc, out)
+    return rc
+
+
+def watch_self(cfg, out=print):
+    """R14498: the launcher puts this executor on the machine's watchdog list (watchdog.watch_member) and makes sure
+    the machine's watchdog task exists ($AB_WATCHDOG_TASK=off: tests), so a crash is restarted by the watchdog.
+    Started by the member (not by the watchdog, FROM_WATCHDOG_ENV): its crash streak starts over."""
+    from .daemon import watchdog
+    fresh = not os.environ.pop(watchdog.FROM_WATCHDOG_ENV, None)
+    try:
+        watchdog.watch_member(cfg.get('config_path') or CONFIG, cfg['home'], fresh=fresh)
+        if os.environ.get('AB_WATCHDOG_TASK') != 'off':
+            ok, msg = watchdog.ensure_machine_task()
+            if not ok:
+                out(f'executor: the machine\'s watchdog task is not registered ({msg}): a crash is not restarted')
+    except Exception as e:      # noqa: BLE001 - the executor runs without it
+        out(f'executor: could not register with the machine\'s watchdog ({e!r}): a crash is not restarted')
+
+
+def ended(cfg, rc, out=print):
+    """R14498: the launcher ended with the child's exit code `rc`: home/last_exit.json (the watchdog names it); 0 (a
+    stop: Ctrl-C, the executor ended itself) takes it off the watchdog list, anything else is a crash it restarts."""
+    from .daemon import watchdog
+    try:
+        write_json(os.path.join(cfg['home'], 'last_exit.json'), {'t': time.time(), 'rc': rc})
+        if rc == 0:
+            watchdog.unwatch_member(cfg.get('config_path') or CONFIG)
+        else:
+            out(f'executor launcher: the executor exited with {rc}; the machine\'s watchdog starts it again')
+    except Exception as e:      # noqa: BLE001
+        out(f'executor launcher: could not record the exit ({e!r})')
 
 
 def console_status(config=None, clock=time.time):

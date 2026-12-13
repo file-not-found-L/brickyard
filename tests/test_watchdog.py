@@ -344,13 +344,15 @@ class WatchdogTests(unittest.TestCase):
             self.assertEqual([r for r in res if r['proc'] == 'ownerexec'], [])
             self.assertFalse(any('executor' in s[0] for s in self.spawned[n:]))
 
-    def test_task_command_runs_watchdog_without_window(self):
-        exe, args = watchdog.task_command(self.fdir)
+    def test_task_command_runs_the_machine_check_without_window(self):
+        exe, args = watchdog.task_command()
         if os.name == 'nt' and os.path.isfile(os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')):
             self.assertTrue(exe.lower().endswith('pythonw.exe'))
-        self.assertIn('watchdog', args)
+        self.assertIn('machine_main', args)
+        self.assertNotIn('--family-dir', args)     # R14498: one task for the machine, not one per family
         self.assertIn(SRC, args)
         self.assertIn(detach.LOG_ENV, args)
+        self.assertIn(watchdog.machine_log(), args)
 
     def test_install_falls_back_to_repeating_trigger(self):
         if os.name != 'nt':
@@ -366,54 +368,223 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertIn('RepetitionInterval (New-TimeSpan -Minutes 5)', calls[1])
 
-    def test_ensure_task_installs_only_when_missing(self):
-        # board R10: Start's watchdog step is idempotent
+    def test_ensure_task_watches_the_family_and_installs_the_machine_task_only_when_missing(self):
+        # board R10 / R14498: Start's watchdog step is idempotent; the family goes on the machine's list
         if os.name != 'nt':
             self.skipTest('Windows only')
         calls = []
+        info = '{"state":"Ready","last_run":"","last_result":0,"next_run":""}'
 
-        def ps_present(script, timeout=60):
+        def ps_present(script, timeout=60):     # the machine task is there, no old per-family task
             calls.append(script)
-            return 0, '{"state":"Ready","last_run":"","last_result":0,"next_run":""}'
+            if 'Get-ScheduledTask' in script:
+                return (0, info) if f"'{watchdog.TASK_PREFIX}'" in script else (0, '')
+            return 0, 'OK'
         ok, msg = watchdog.ensure_task(self.fdir, ps=ps_present)
         self.assertTrue(ok)
         self.assertIn('already installed', msg)
-        self.assertFalse(any('Register-ScheduledTask' in c for c in calls))
+        self.assertFalse(any(c.lstrip().startswith('$a =') or ' Register-ScheduledTask' in c for c in calls))
+        self.assertEqual(watchdog.load_watch()['families'], [os.path.abspath(self.fdir)])
         calls.clear()
 
-        def ps_missing(script, timeout=60):
+        def ps_missing_old_there(script, timeout=60):   # no machine task yet; the per-family task of before is
             calls.append(script)
-            return (0, '') if 'Get-ScheduledTask' in script else (0, 'OK')
-        ok, msg = watchdog.ensure_task(self.fdir, ps=ps_missing)
-        self.assertTrue(ok)
+            if 'Get-ScheduledTask' in script:
+                return (0, info) if watchdog.old_task_name(self.fdir) in script else (0, '')
+            return 0, 'OK'
+        ok, msg = watchdog.ensure_task(self.fdir, ps=ps_missing_old_there)
+        self.assertTrue(ok, msg)
         self.assertIn('registered', msg)
-        self.assertTrue(any('Register-ScheduledTask' in c for c in calls))
+        self.assertIn('old per-family task', msg)
+        self.assertTrue(any(f"Unregister-ScheduledTask -TaskName '{watchdog.old_task_name(self.fdir)}'" in c
+                            for c in calls))
+        self.assertTrue(any(f"Register-ScheduledTask -TaskName '{watchdog.TASK_PREFIX}'" in c for c in calls))
+        self.assertEqual(len(watchdog.load_watch()['families']), 1)     # listed once
 
-    def test_remove_task_unregisters_only_when_present(self):
-        # board R36: Terminate's watchdog step is idempotent
+    def test_remove_task_unwatches_and_removes_the_machine_task_only_when_nothing_is_left(self):
+        # board R36 / R14498: Terminate's watchdog step is idempotent; another family keeps the machine task
         if os.name != 'nt':
             self.skipTest('Windows only')
         calls = []
+        info = '{"state":"Ready","last_run":"","last_result":0,"next_run":""}'
 
-        def ps_missing(script, timeout=60):
+        def ps(script, timeout=60):
             calls.append(script)
-            return 0, ''
-        ok, msg = watchdog.remove_task(self.fdir, ps=ps_missing)
-        self.assertTrue(ok)
-        self.assertIn('not installed', msg)
-        new = f"Unregister-ScheduledTask -TaskName '{watchdog.task_name(self.fdir)}'"
-        self.assertFalse(any(new in c for c in calls))
-        calls.clear()
-
-        def ps_present(script, timeout=60):
-            calls.append(script)
-            if 'Get-ScheduledTask ' in script:
-                return 0, '{"state":"Ready","last_run":"","last_result":0,"next_run":""}'
+            if 'Get-ScheduledTask' in script:
+                return (0, info) if f"'{watchdog.TASK_PREFIX}'" in script else (0, '')
             return 0, 'OK'
-        ok, msg = watchdog.remove_task(self.fdir, ps=ps_present)
+        other = os.path.join(self.tmp.name, '.planning', 'other')
+        watchdog.watch_family(self.fdir)
+        watchdog.watch_family(other)
+        ok, msg = watchdog.remove_task(self.fdir, ps=ps)
+        self.assertTrue(ok)
+        self.assertIn('stays', msg)
+        self.assertFalse(any('Unregister-ScheduledTask' in c for c in calls))
+        self.assertEqual(watchdog.load_watch()['families'], [os.path.abspath(other)])
+        ok, msg = watchdog.remove_task(other, ps=ps)
         self.assertTrue(ok)
         self.assertIn('removed', msg)
-        self.assertTrue(any('Unregister-ScheduledTask' in c for c in calls))
+        self.assertTrue(any(f"Unregister-ScheduledTask -TaskName '{watchdog.TASK_PREFIX}'" in c for c in calls))
+        calls.clear()
+        ok, msg = watchdog.remove_task(other, ps=lambda s, timeout=60: calls.append(s) or (0, ''))
+        self.assertTrue(ok)
+        self.assertIn('not installed', msg)
+        self.assertFalse(any('Unregister-ScheduledTask' in c for c in calls))
+
+
+class MachineWatchdogTests(unittest.TestCase):
+    """R14498: one watchdog per machine keeps every Started family and every member executor of the machine up; a
+    crashed executor is restarted at most CRASH_LIMIT times in a row, then left down with the reason shown."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = os.path.join(self.tmp.name, 'runner')
+        os.makedirs(self.home)
+        self.config = os.path.join(self.tmp.name, 'runner.json')
+        with open(self.config, 'w', encoding='utf-8') as fh:
+            json.dump({'home': self.home}, fh)
+        self.spawned = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def spawn(self, argv, log, cwd=None, env=None):
+        self.spawned.append((argv, log, env))
+        return 4242, 'fake'
+
+    def round(self, now):
+        return watchdog.run_machine(spawn=self.spawn, now=now, toaster=None, run_family=lambda f: 0)
+
+    def test_crashed_member_executor_is_restarted_then_given_up_with_the_reason_in_its_status(self):
+        """The R14394 reproduction: the executor's launcher ended with a crash (exit 1, not 75) and nobody started
+        it again. Now the machine's round starts it, CRASH_LIMIT times in a row, then shows why it stopped."""
+        from brickyard import memberhome
+        memberhome.ended({'home': self.home, 'config_path': self.config}, 1, out=lambda s: None)  # crash: still
+        watchdog.watch_member(self.config, self.home)                                             # on the list
+        t = 1000.0
+        for n in range(1, watchdog.CRASH_LIMIT + 1):
+            self.assertEqual(self.round(t), 0)
+            self.assertEqual(len(self.spawned), n)
+            argv, log, env = self.spawned[-1]
+            self.assertEqual(argv[-3:], ['executor', '--member', os.path.abspath(self.config)])
+            self.assertEqual(log, os.path.join(self.home, 'executor.log'))
+            self.assertEqual(env[watchdog.FROM_WATCHDOG_ENV], '1')
+            self.round(t + 10)                       # within START_GRACE_S: starting, not started twice
+            self.assertEqual(len(self.spawned), n)
+            t += 300                                 # the next scheduled round: it crashed again
+        self.assertEqual(self.round(t), 1)          # gives up: the round fails once (logged, toast)
+        self.assertEqual(len(self.spawned), watchdog.CRASH_LIMIT)
+        st = memberhome.console_status(self.config)
+        msg = st['status']['problems']['watchdog']
+        self.assertIn('no longer restarts', msg)
+        self.assertIn('last exit code 1', msg)
+        self.assertFalse(st['running'])
+        self.assertEqual(self.round(t + 300), 0)    # later rounds: quiet, still nothing started
+        self.assertEqual(len(self.spawned), watchdog.CRASH_LIMIT)
+        with open(watchdog.machine_log(), encoding='utf-8') as fh:
+            self.assertIn('no longer restarts', fh.read())
+        watchdog.watch_member(self.config, self.home)      # the member starts it again: a fresh streak
+        self.round(t + 600)
+        self.assertEqual(len(self.spawned), watchdog.CRASH_LIMIT + 1)
+
+    def test_running_member_executor_is_left_alone_and_its_streak_ends(self):
+        from brickyard.lock import FileLock
+        watchdog.watch_member(self.config, self.home)
+        self.round(1000.0)                           # down: started (crash 1)
+        with FileLock(os.path.join(self.home, 'launcher.lock'), timeout=1):    # its launcher runs now
+            self.round(1000.0 + watchdog.STABLE_S)
+        self.assertEqual(len(self.spawned), 1)
+        self.assertEqual(watchdog.load_watch()['members'][watchdog._key(self.config)]['crashes'], 0)
+
+    def test_executor_launcher_registers_itself_and_a_clean_stop_unregisters(self):
+        """Q9 a: the executor's start puts it under the machine's watchdog, its stop (exit 0) takes it off; a
+        launcher the watchdog started keeps the crash streak."""
+        from brickyard import launcher, memberhome
+        cfg = {'home': self.home, 'config_path': self.config, 'repo': 'x', 'base': None, 'url': 'u', 'token': 't',
+               'family': 'f'}
+        seen = []
+
+        class Repo:
+            def __init__(self, *a):
+                pass
+
+            def pull(self):
+                pass
+
+            def code_root(self):
+                return None
+
+        def call(argv, env=None, cwd=None):
+            seen.append(dict(watchdog.load_watch()['members']))
+            return 0
+        from unittest import mock
+        with mock.patch.object(memberhome, 'Repo', Repo), mock.patch.object(memberhome, 'git_env', lambda c: {}):
+            self.assertEqual(memberhome.supervise(cfg, ['executor', '--member', self.config], call=call,
+                                                  out=lambda s: None), 0)
+            self.assertIn(watchdog._key(self.config), seen[0])          # watched while it ran
+            self.assertEqual(watchdog.load_watch()['members'], {})       # a clean stop: unwatched
+            watchdog.watch_member(self.config, self.home)
+            watchdog.edit_watch(lambda d: d['members'][watchdog._key(self.config)].update(crashes=2))
+            with mock.patch.dict(os.environ, {watchdog.FROM_WATCHDOG_ENV: '1'}):
+                memberhome.supervise(cfg, ['x'], call=lambda *a, **k: launcher.RESTART + 1, out=lambda s: None)
+            g = watchdog.load_watch()['members'][watchdog._key(self.config)]
+            self.assertEqual(g['crashes'], 2)                            # started by the watchdog: streak kept
+            self.assertEqual(watchdog.last_exit(self.home)['rc'], launcher.RESTART + 1)
+
+    def test_watched_families_are_checked_and_a_gone_folder_leaves_the_list(self):
+        fam = os.path.join(self.tmp.name, 'fam')
+        os.makedirs(fam)
+        gone = os.path.join(self.tmp.name, 'gone')
+        watchdog.watch_family(fam)
+        watchdog.watch_family(gone)
+        ran = []
+        watchdog.run_machine(spawn=self.spawn, toaster=None, run_family=lambda f: ran.append(f) or 0)
+        self.assertEqual(ran, [os.path.abspath(fam)])
+        self.assertEqual(watchdog.load_watch()['families'], [os.path.abspath(fam)])
+
+
+class OwnerExecutorCrashTests(unittest.TestCase):
+    """R14498: the owner's executor, too, is restarted after a crash at most CRASH_LIMIT times in a row (the daemon's
+    tick and the watchdog both go through ownerexec.ensure); the console's Start starts it over."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.fdir = os.path.join(self.tmp.name, 'fam')
+        os.makedirs(os.path.join(self.fdir, '_runtime'))
+        self.spawned = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def spawn(self, argv, log, cwd=None, env=None):
+        self.spawned.append(argv)
+        return 4242, 'fake'
+
+    def test_crash_streak_gives_up_and_start_resets(self):
+        from unittest import mock
+        from brickyard.daemon import ownerexec
+        crashed = {'pid': 999999, 'ctime': None, 'exe': None}      # a record left behind = it crashed
+        clock = [1000.0]
+        with mock.patch.object(ownerexec, 'service_running', lambda f: True), \
+                mock.patch.object(ownerexec, 'enabled', lambda f, p=None: True), \
+                mock.patch.object(ownerexec.time, 'time', lambda: clock[0]):
+            self.assertEqual(ownerexec.ensure(self.fdir, spawn=self.spawn)[0], 'start')    # first start
+            clock[0] += 10
+            self.assertEqual(ownerexec.ensure(self.fdir, spawn=self.spawn)[0], 'ok')       # starting
+            for n in range(1, watchdog.CRASH_LIMIT + 1):
+                clock[0] += 300
+                ownerexec.save_record(self.fdir, crashed)
+                action, msg = ownerexec.ensure(self.fdir, spawn=self.spawn)
+                self.assertEqual(action, 'start', msg)
+                self.assertIn(f'restart {n} of {watchdog.CRASH_LIMIT}', msg)
+            clock[0] += 300
+            action, msg = ownerexec.ensure(self.fdir, spawn=self.spawn)
+            self.assertEqual(action, 'gave_up')
+            self.assertIn('no longer restarts', msg)
+            self.assertEqual(len(self.spawned), watchdog.CRASH_LIMIT + 1)
+            ownerexec.reset_gate(self.fdir)                          # the console's Start (power.start)
+            clock[0] += 300
+            self.assertEqual(ownerexec.ensure(self.fdir, spawn=self.spawn)[0], 'start')
 
 
 class EndedWhileDownTests(Base):

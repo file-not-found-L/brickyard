@@ -178,9 +178,10 @@ def command_args(fdir, daemon_rec=None):
 
 def ensure(fdir, spawn=None, pol=None):
     """Start the family's owner executor when it should run and does not. -> (action, message): 'ok' (runs, or
-    restarts under its launcher), 'start', 'off' (policy / env / family terminated: not started), 'wait' (no board
-    service yet: the next tick or watchdog round starts it). A second launcher exits at once (its lock), so two
-    callers racing start only one."""
+    restarts under its launcher, or started less than watchdog.START_GRACE_S ago), 'start', 'off' (policy / env /
+    family terminated: not started), 'wait' (no board service yet: the next tick or watchdog round starts it),
+    'gave_up' (R14498: it crashed again after watchdog.CRASH_LIMIT restarts: not started until the console's Start).
+    A second launcher exits at once (its lock), so two callers racing start only one."""
     from .. import detach, launcher
     from . import power
     fdir = os.path.abspath(fdir)
@@ -188,17 +189,61 @@ def ensure(fdir, spawn=None, pol=None):
         return 'off', 'owner executor off (policy owner_executor)'
     if power.is_shutdown(fdir):
         return 'off', 'family terminated: owner executor not started'
+    from . import watchdog
+    now = time.time()
     rec = read_record(fdir)
     if rec and alive(rec):
+        g = read_gate(fdir)
+        if g.get('crashes'):
+            watchdog.gate_up(g, now)
+            save_gate(fdir, g)
         return 'ok', f'owner executor pid {rec["pid"]}'
     if rec and _launcher_running(rec):
         return 'ok', f'owner executor restarting under its launcher (pid {rec["launcher"]["pid"]})'
+    if watchdog.launcher_held(launcher_lock(fdir)):
+        return 'ok', 'owner executor starting under its launcher'
     if not service_running(fdir):
         return 'wait', 'owner executor waits for the board service'
+    # R14498: a record left behind = it crashed (a normal exit removes it); CRASH_LIMIT restarts in a row, then none
+    # until the console's Start (reset_gate). watchdog.ensure posts the reason to the owner once (gate `notified`).
+    g = read_gate(fdir)
+    step = watchdog.gate_down(g, now, f'pid {rec["pid"]} ended without removing its record' if rec
+                              else 'not running')
+    if step == 'starting':
+        return 'ok', 'owner executor starting'
+    if rec is None and step == 'start':
+        g['crashes'] = 0          # not running after a normal exit (or never started): a start, not a crash
+    save_gate(fdir, g)
+    if step in ('give_up', 'gave_up'):
+        return 'gave_up', f'owner executor: {watchdog.gave_up_message(g, log_path(fdir))}; Start the family again'
     argv, env, cwd = launcher.module_command('brickyard.daemon', command_args(fdir))
     os.makedirs(runtime_dir(fdir), exist_ok=True)
     pid, how = (spawn or detach.spawn)(argv, log_path(fdir), cwd=cwd, env=env)
-    return 'start', f'owner executor started: pid {pid} ({how})'
+    return 'start', (f'owner executor started: pid {pid} ({how})' +
+                     (f'; restart {g["crashes"]} of {watchdog.CRASH_LIMIT} after a crash' if rec else ''))
+
+
+def gate_path(fdir):
+    return os.path.join(runtime_dir(fdir), 'ownerexec.gate.json')
+
+
+def read_gate(fdir):
+    from ..control.common import read_json
+    g = read_json(gate_path(fdir), None)
+    return g if isinstance(g, dict) else {}
+
+
+def save_gate(fdir, g):
+    from ..control.common import write_json
+    write_json(gate_path(fdir), g)
+
+
+def reset_gate(fdir):
+    """The console's Start (power.start): a crash streak and a given-up owner executor start over."""
+    try:
+        os.remove(gate_path(fdir))
+    except OSError:
+        pass
 
 
 def stop(fdir, kill=None):

@@ -735,13 +735,15 @@ def _parser():
                                      'and job of whoever runs this (R464), unless they already run')
     s.add_argument('--console-port', type=int, help='first console start (no _runtime/console.json yet): its port')
     s.add_argument('--no-console', action='store_true', help='only the daemon')
-    sub.add_parser('watchdog', help='the scheduled check: restart the daemon when its process is gone or one '
-                                    'step has run for watchdog_stale (30m), and the console when it is gone; '
-                                    'notify the user')
-    s = sub.add_parser('install-watchdog', help='register the watchdog as a scheduled task of the current user '
-                                                '(at logon and every 5 minutes); an install: ask the user first')
+    sub.add_parser('watchdog', help='one family\'s check: restart the daemon when its process is gone or one '
+                                    'step has run for watchdog_stale (30m), and the console, board service and '
+                                    'owner executor when gone; notify the user (the machine\'s task runs it for '
+                                    'every watched family, R14498)')
+    s = sub.add_parser('install-watchdog', help='put this family on the machine\'s watchdog list and register the '
+                                                'machine\'s scheduled task (at logon and every 5 minutes); the '
+                                                'console\'s Start does the same by itself')
     s.add_argument('--every', type=int, default=5, help='minutes between checks (default 5)')
-    sub.add_parser('uninstall-watchdog', help='remove that scheduled task')
+    sub.add_parser('uninstall-watchdog', help='take this family off the list (the task goes when the list is empty)')
     return p
 
 

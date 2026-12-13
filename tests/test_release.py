@@ -102,7 +102,7 @@ def test_starts_and_restarts_use_the_run_copy(tmp_path, monkeypatch):
 def test_watchdog_task_runs_the_run_copy(tmp_path, monkeypatch):
     root, scripts, cfg = _copy(tmp_path)
     monkeypatch.setenv('AB_RELEASE', str(cfg))
-    exe, args = watchdog.task_command(str(tmp_path / 'fam'))
+    exe, args = watchdog.task_command()
     if os.name == 'nt':
         assert exe == os.path.normpath(str(scripts / 'pythonw.exe'))
     assert os.path.normpath(str(root / 'src')) in args and selfrestart.SRC_DIR not in args

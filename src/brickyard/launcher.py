@@ -5,7 +5,8 @@
 each a small launcher. It starts the program proper as a child process and waits for it. A child that wants to run
 newer code exits with RESTART; the launcher then starts a fresh child, the command worked out again (the configured
 run copy, the member's code clone), so the new code is what loads. Any other exit code ends the launcher with that code (a
-crash is left to whatever started the launcher: the watchdog, a container's restart policy).
+crash is left to the machine's watchdog, daemon/watchdog.py, R14498: it restarts the daemon, console, board service and
+every executor of this machine, an executor at most CRASH_LIMIT times in a row; or a container's restart policy).
 
 One at a time: the launcher holds a lock file for its whole life, and it starts the next child only after the
 previous one exited, so there is never a hand-over between two live copies. The launcher's own code is what was on
