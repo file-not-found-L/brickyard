@@ -231,6 +231,22 @@ def _procs_only_inst(snap, inst, procs):
             'status': None, 'stale': False, 'attachable': False, 'processes': procs, 'actions': []}
 
 
+def picker_lists(pol):
+    """The New task / Quote Model and Effort pickers' lists of daemon policy `pol` (memberview.PICKER_KEYS): only
+    adapter.json and accounts.json are read, so the board service gives them to a member's state view without
+    building sessions (R15247).
+    R883: the model select: the adapter's list, and the stored default (accounts.json `model`) that an item without
+    its own model falls back to. R4221: the effort select next to it: levels per model ('*' = any model; {'*': []}
+    hides it) and the default."""
+    from .. import accounts as _accounts
+    from ..adapters import account_models, default_effort, effort_table
+    pol = pol or {}
+    ad = (pol.get('runtime') or {}).get('adapter') if isinstance(pol.get('runtime'), dict) else None
+    models = account_models(ad)
+    return {'models': models, 'model': _accounts.model() if models and _accounts.path() else None,
+            'efforts': effort_table(ad), 'effort_default': default_effort(ad)}
+
+
 def _daemon(snap):
     pol = snap.dpol or {}
     last = snap.reg.data.get('last_tick')
@@ -266,17 +282,7 @@ def _daemon(snap):
            'turns_in_flight': sum(1 for r in snap.reg.active() if (r.get('turn') or {}).get('running'))}
     # R661: each limit of that reading by name ([[label, pct]]: 5h, week = whole account, week <model-specific>)
     out['plan_windows'] = [list(x) for x in plan_windows_text(out['plan_usage'])]
-    # R883: the model select under the New task / Quote boxes: the adapter's list, and the stored default
-    # (accounts.json `model`) that an item without its own model falls back to
-    from .. import accounts as _accounts
-    from ..adapters import account_models
-    out['models'] = account_models((pol.get('runtime') or {}).get('adapter')
-                                   if isinstance(pol.get('runtime'), dict) else None)
-    out['model'] = _accounts.model() if out['models'] and _accounts.path() else None
-    # R4221: the effort select next to it: levels per model ('*' = any model; {'*': []} hides it) and the default
-    from ..adapters import effort_table, default_effort
-    ad = (pol.get('runtime') or {}).get('adapter') if isinstance(pol.get('runtime'), dict) else None
-    out['efforts'], out['effort_default'] = effort_table(ad), default_effort(ad)
+    out.update(picker_lists(pol))
     if pol.get('usd_per_day') is not None:   # a daily budget: show what is spent against it
         out.update(spent_today=snap.reg.spent_on(day_of(snap.now)), usd_per_day=pol['usd_per_day'])
     # R610: merge in flight / why a stale console or daemon has not restarted yet, for the header

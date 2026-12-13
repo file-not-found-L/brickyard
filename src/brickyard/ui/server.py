@@ -87,9 +87,11 @@ POST /api/joining     {op: apply, code, name, url?} -> send a join request to th
                       members.PUBLIC_URL) with a credential made here; {op: check} -> ask the host, store the
                       token on approval; {op: open} -> {link} to the host's board with the token; {op: forget}
 /api/state's `joining` = members.joining_status (none | pending | joined | rejected | unknown | lost; no secrets)
-R10564-2 (ui/sharedproxy.py): ?family=shared:<local family> (owner only) = the board that local family joined: a
-                      MEMBER_GET / MEMBER_POST route is forwarded to the host with the member token kept here and
-                      its reply returned as is (502 when the host cannot be reached); any other route: 403
+R10564-2 (ui/sharedproxy.py): ?family=shared:<local family> (owner only) = the board that local family joined,
+                      with the member token kept here: R15247: a MEMBER_GET read is the host's board service view
+                      (ui/boardconn.HostConn, POST <host>/api/member/view), /api/state plus this console's
+                      families and console; a MEMBER_POST write is forwarded to the host console and its reply
+                      returned as is; host unreachable: 502 {error, reason}; any other route: 403
 
 R9163 (R9045-1, brickyard.memberwork; every body carries `api` = memberwork.API_VERSION). R14782: these go to the
 board service (brickyard.boardsvc) as is; a member token, or the family's owner token at loopback (whole board):
@@ -151,6 +153,7 @@ from ..control.common import paths
 from ..daemon.registry import runtime_dir
 from ..control.status import mark_keepers, retire_marks
 from . import actions, famadmin, memberview, router, sharedproxy, views
+from .boardconn import ConnError
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/app.css': 'app.css',
@@ -426,6 +429,7 @@ class Families:
         self.counting = set()
         self.sync = False       # tests: count in the request thread
         self.shared_counts = {}   # shared key -> (public join metadata, last known count, power)
+        self.shared_views = {}    # R15247: shared key -> (public join metadata, host's ETag, host's state view)
         self.counted = 0          # R14211: background counts finished so far (in picker_sig)
         self.on_counted = None    # R14211: called when one finished (ui/push.py: the open pages read again)
 
@@ -511,16 +515,6 @@ class Families:
                 self.apps[key] = a
             return self.apps[key]
 
-    @staticmethod
-    def shared_pair(st):
-        """(needs-you count, power state) of the host's member /api/state `st`: its current family's row (the
-        member's own count, R10192), else the state's own tasks counts / power."""
-        f = next((f for f in st.get('families') or [] if f.get('current')), None) or {}
-        ny = f.get('needs_you')
-        if ny is None:
-            ny = ((st.get('tasks') or {}).get('counts') or {}).get('needs_you')
-        return ny, f.get('power') or (st.get('power') or {}).get('state')
-
     def shared_summary(self, key, board, known=None):
         """Local picker reads never contact a joined host. A shared /state, or (R14225) the `summary` line the
         host pushes on that board's stream, supplies a new pair. A different host, family or member starts with
@@ -531,38 +525,54 @@ class Families:
             have = self.shared_counts.get(key)
             return have[1:] if have and have[0] == board else (None, None)
 
-    @staticmethod
-    def _list_tag(fl):
-        return hashlib.sha1(json.dumps(fl, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:16]
-
-    def shared_state(self, key, fdir, query, etag=None):
-        """R10564-3: GET /api/state of shared board `key`: the host's member state (forwarded with the stored
-        token, sharedproxy.forward) with `families` swapped for this console's own list, the shared item current
-        and its count / dot taken from this reply, so the picker shows the local families too and can go back.
-        -> (status, bytes, etag). ETag = the host's + '~' + a hash of that list: a 304 only when both still hold
-        (a 304 from the host while the list moved asks again without the etag)."""
-        htag, ltag = etag, None
-        if etag and '~' in etag:
-            inner, ltag = etag.strip('"').rsplit('~', 1)
-            htag = '"' + inner + '"'
-        status, data, tag = sharedproxy.forward(fdir, 'GET', '/api/state', query, etag=htag)
-        if status == 304:
+    def shared_state(self, key, fdir, etag=None):
+        """R10564-3/R15247: GET /api/state of shared board `key`: the host's board service's state view for the
+        member token (boardconn.HostConn, the same view() as this console's own families; the service cuts it to
+        memberview's whitelist), plus what this console adds as for its own families: `families` = this console's
+        own list with the shared item current and its count / dot taken from this view (so the picker shows the
+        local families too and can go back) and `console` = this console's. The host's view is kept per key and
+        asked for under its ETag (a 304 from the host reuses it). -> (etag, json bytes or None when `etag` still
+        names the whole reply). Network trouble: boardconn.ConnError (502 + a sharedproxy.MESSAGES reason)."""
+        from .boardconn import HostConn
+        board = members.shared_board(fdir)
+        with self.lock:
+            have = self.shared_views.get(key)
+        if have and have[0] != board:          # another host, family or member: start over
+            have = None
+        htag, st, now = HostConn(fdir).view('state', etag=have[1] if have else None)
+        if st is None and have:
+            st = have[2]
+        else:
             with self.lock:
-                have = self.shared_counts.get(key)
-            if (have and ltag and have[0] == members.shared_board(fdir)
-                    and self._list_tag(self.info(None, shared=(key, have[1:]))) == ltag):
-                return 304, b'', etag
-            status, data, tag = sharedproxy.forward(fdir, 'GET', '/api/state', query)
-        if status != 200:
-            return status, data, tag
-        try:
-            st = json.loads(data)
-        except ValueError:
-            return status, data, tag
-        fl = self.info(None, shared=(key, self.shared_pair(st)))
-        st['families'] = fl
-        body = json.dumps(st, ensure_ascii=False).encode('utf-8')
-        return 200, body, ('"' + tag.strip('"') + '~' + self._list_tag(fl) + '"') if tag else None
+                self.shared_views[key] = (board, htag, st)
+        n, al = self.picker_count(st.get('tasks'), st.get('waiting'))
+        fl = self.info(None, shared=(key, (n, (st.get('power') or {}).get('state'))))
+        st = dict(st, families=fl,
+                  console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
+        core = json.dumps(st, ensure_ascii=False).encode('utf-8')
+        tag = '"' + hashlib.sha1(core).hexdigest() + '"'
+        if tag == etag:
+            return tag, None
+        if now is None:
+            from ..control.common import now as real_now
+            now = real_now() if self.home.now is None else self.home.now
+        return tag, b'{"now": ' + json.dumps(now).encode('ascii') + b', ' + core[1:]
+
+    # R15247: a shared board's MEMBER_GET route -> the host's board service view it reads (HostConn.view), with the
+    # query arguments that view takes
+    SHARED_VIEWS = {'/api/tasks': ('tasks', ('page', 'offset', 'limit')), '/api/waiting': ('waiting', ()),
+                    '/api/card': ('card', ('id',)), '/api/titles': ('titles', ('ids',)),
+                    '/api/route': ('route', ('text',)), '/api/workloads': ('workloads', ())}
+
+    @classmethod
+    def shared_view(cls, fdir, path, q):
+        """R15247: GET `path` (not /api/state) of the board family `fdir` joined: the host's service view."""
+        from .boardconn import HostConn
+        what, keys = cls.SHARED_VIEWS[path]
+        args = {k: q[k] for k in keys if q.get(k) not in (None, '')}
+        if what == 'route':
+            args.setdefault('text', '')
+        return HostConn(fdir).view(what, **args)[1]
 
     def listing(self):
         return board_families(self.home.fdir)
@@ -810,6 +820,8 @@ def make_handler(fams):
                 fn()
             except BoardError as e:
                 self._err(CODE_HTTP.get(getattr(e, 'code', 4), 400), str(e))
+            except ConnError as e:   # R15247: the board cannot be read: {error, reason, detail} (boardconn)
+                self._send(e.http, e.reply())
             except members.MemberError as e:
                 self._err(e.http, str(e))
             except Exception as e:   # never kill the server over one request
@@ -959,19 +971,25 @@ def make_handler(fams):
                 pass
 
         def _shared(self, method, u, key, allowed, body=None):
-            """R10564-2: the owner of this console looks at the board it joined (key = sharedproxy shared key):
-            forward a member route to the host with the member token kept here (sharedproxy.forward), hand the
-            reply back as it came; any other route is refused here and nothing goes out."""
+            """R10564-2: the owner of this console looks at the board it joined (key = sharedproxy shared key),
+            with the member token kept here; any other route is refused here and nothing goes out.
+            R15247: a read is the host's board service view through the board connection (boardconn.HostConn,
+            Families.shared_state / shared_view), as for this console's own families; host unreachable = 502 +
+            {error, reason} (sharedproxy.MESSAGES), never a local read. A write is still forwarded to the host
+            console as it came (sharedproxy.forward)."""
             if u.path not in allowed:
                 return self._err(403, 'not open on a shared board (a member may use the board routes only)')
 
             def go():
                 fdir = fams.get(sharedproxy.local_of(key)).fdir
                 if method == 'GET' and u.path == '/api/state':   # R10564-3: this console's picker list in it
-                    status, data, etag = fams.shared_state(key, fdir, u.query, self.headers.get('If-None-Match'))
-                else:
-                    status, data, etag = sharedproxy.forward(fdir, method, u.path, u.query, body,
-                                                             self.headers.get('If-None-Match'))
+                    tag, data = fams.shared_state(key, fdir, self.headers.get('If-None-Match'))
+                    return self._send(304 if data is None else 200, data or b'', etag=tag)
+                if method == 'GET':
+                    q = {k: v[0] for k, v in parse_qs(u.query).items()}
+                    return self._send(200, fams.shared_view(fdir, u.path, q))
+                status, data, etag = sharedproxy.forward(fdir, method, u.path, u.query, body,
+                                                         self.headers.get('If-None-Match'))
                 self._send(status, data, etag=etag)
             self._guard(go)
 

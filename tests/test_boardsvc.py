@@ -164,6 +164,8 @@ class BoardServiceTest(ServerBase):
         self.assertEqual(mine['value']['member'], 'alice')
         self.assertLessEqual(set(mine['value']), set(memberview.STATE_KEYS) | {'sessions', 'family_dir', 'member'})
         self.assertIsNone(mine['value']['family_dir'])
+        # R15247: the Model / Effort pickers' lists, read by the service from adapter.json (no sessions built)
+        self.assertEqual(set(mine['value']['sessions']['daemon']), set(memberview.PICKER_KEYS))
         with mock.patch.dict(os.environ, {boardclient.TRANSPORT_ENV: ''}):
             code, st, _ = self.c.get('/api/state')
             self.assertEqual(code, 200, st)

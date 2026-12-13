@@ -157,6 +157,9 @@ class FamilyViews:
         reader, joined = self.reader(member)
         own = {'tasks': views.tasks(snap, reader=reader, joined=joined),
                'notices': views.orphan_notices(snap, reader, joined)}
+        # R15247: the Model / Effort pickers' lists (memberview.PICKER_KEYS) from adapter.json, not views.sessions
+        from .ui.views_sessions import picker_lists
+        st['sessions'] = {'daemon': picker_lists(snap.dpol)}
         return memberview.state(st, member, own)
 
     def state(self, member, etag=None):

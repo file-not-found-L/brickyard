@@ -23,8 +23,9 @@ opens a family's `_board` to read it.
       console's change subscription (ui/push.py).
 
 The shared board a member's console joined: HostConn(fdir), the same watch() / view() sent to the host's address
-with the member token (R14997 uses it for the subscription and the shared summary; R15007 moves the shared board's
-reads onto it). Its network trouble is a ConnError whose reason is a sharedproxy.MESSAGES key.
+with the member token (R14997: the subscription and the shared summary; R15247: every read of the shared board,
+ui/server Families.shared_state / shared_view). Its network trouble is a ConnError 502 whose reason is a
+sharedproxy.MESSAGES key, its message that key's plain sentence and `detail` the raw error.
 
 No service recorded, or it does not answer: ConnError (http 503, reason 'service_off') with a plain sentence; never a
 fall back to reading the board files (the page shows the board cannot be reached).
@@ -51,11 +52,21 @@ MESSAGES = {
 
 class ConnError(members.MemberError):
     """The board cannot be read through the connection: `http` the status for the page, `reason` a MESSAGES key
-    (None: the service's own refusal, its message as is)."""
+    (None: the service's own refusal, its message as is), `detail` the raw error behind the plain sentence."""
 
-    def __init__(self, msg, http=503, reason=None):
+    def __init__(self, msg, http=503, reason=None, detail=None):
         super().__init__(msg, http)
         self.reason = reason
+        self.detail = detail
+
+    def reply(self):
+        """-> the page's JSON body: {error, reason?, detail?} (R10564-4: one plain sentence, the raw error apart)."""
+        out = {'error': str(self)}
+        if self.reason:
+            out['reason'] = self.reason
+        if self.detail:
+            out['detail'] = self.detail
+        return out
 
 
 def _wire(v):
@@ -170,8 +181,8 @@ class HostConn:
     """R14997: the connection of a shared board this console's family `fdir` joined (sharedproxy.target: the host's
     address, the member token, the host's family): the same calls as Conn (watch, view) sent to the host console,
     which forwards /api/member/* to its board service. Network trouble -> ConnError 502 with reason = a
-    sharedproxy.MESSAGES key; the host's own refusal (its service down: 503) keeps the host's status. R15007 moves
-    the shared board's reads (sharedproxy.forward) onto it too."""
+    sharedproxy.MESSAGES key; the host's own refusal (its service down: 503) keeps the host's status. R15247: the
+    shared board's reads use it (sharedproxy.forward keeps the writes)."""
 
     def __init__(self, fdir, opener=None):
         self.fdir = os.path.abspath(fdir)
@@ -197,20 +208,22 @@ class HostConn:
         except (OSError, ValueError) as e:      # URLError, timeout, refused, DNS (Funnel off)
             why = getattr(e, 'reason', None) or e
             key = sharedproxy.cause(why)
-            raise ConnError(f'{sharedproxy.MESSAGES[key]} ({why})', 502, key) from None
+            raise ConnError(sharedproxy.MESSAGES[key], 502, key, str(why)) from None
         if status == 304:
             return 304, {}
-        try:
-            reply = json.loads(raw or b'{}')
+        try:   # an empty body is no answer of the host console (it always sends {"error": ...} with a refusal)
+            reply = json.loads(raw) if raw else ({} if status == 200 else None)
         except ValueError:
             reply = None
         if status != 200:
             if not isinstance(reply, dict):     # not the host console's answer: Funnel found nothing behind it
-                raise ConnError(sharedproxy.MESSAGES['console_off'] + f' (HTTP {status})', 502, 'console_off')
-            reason = 'service_off' if status == 503 else ('old_host' if status == 404 else None)
+                raise ConnError(sharedproxy.MESSAGES['console_off'], 502, 'console_off', f'HTTP {status} from Funnel')
+            # the host console's bare 404 ('not found': it has no such route) = an older host; a 404 a view itself
+            # sends (no card R12 on this board) is the view's own answer
+            reason = 'service_off' if status == 503 else (
+                'old_host' if status == 404 and reply.get('error') == 'not found' else None)
             msg = sharedproxy.MESSAGES[reason] if reason else (reply.get('error') or f'HTTP {status} from the host')
-            raise ConnError(msg + (f' ({reply.get("error")})' if reason and reply.get('error') else ''), status,
-                            reason)
+            raise ConnError(msg, status, reason, reply.get('error') if reason else None)
         return 200, reply if isinstance(reply, dict) else {}
 
     def watch(self, since=None, hold_s=0):

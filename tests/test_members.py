@@ -190,8 +190,10 @@ class RemoteConsoleTest(ServerBase):
                                      'effort_default': 'low'}})
         code, live, _ = self.c.get('/api/state', headers=self.auth)
         self.assertEqual(code, 200)
-        self.assertLessEqual(set(live['sessions']), {'daemon'})
-        self.assertLessEqual(set(live['sessions']['daemon']), set(memberview.PICKER_KEYS))
+        self.assertEqual(set(live['sessions']), {'daemon'})
+        # R15247: the lists themselves (the service reads them from adapter.json), the owner's own picker values
+        owner = self.c.get('/api/state')[1]['sessions']['daemon']
+        self.assertEqual(live['sessions']['daemon'], {k: owner[k] for k in memberview.PICKER_KEYS})
 
     def _member_state(self, etag=None):
         import urllib.error
@@ -827,26 +829,87 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertEqual((st['member'], row(st)), ('bob', [want]))
         self.assertEqual([(f['name'], f['current']) for f in st['families']],
                          [(paths(self.jdir)['name'], False), (key, True)])
-        # ETag: the host's + the list's; a 304 while both hold, a full reply once the local list moved
-        c, body, tag = fams.shared_state(key, self.jdir, 'family=' + key)
-        self.assertEqual(c, 200)
-        self.assertIn('~', tag)
-        self.assertEqual(fams.shared_state(key, self.jdir, 'family=' + key, tag)[0], 304)
-        fams.shared_counts[key] = (fams.shared_counts[key][0], 99, 'paused')
-        self.assertEqual(fams.shared_state(key, self.jdir, 'family=' + key, tag)[0], 200)
+        # ETag: of the whole reply (the host's view + this console's list); a 304 while both hold, a full reply once
+        # the host's board or the local list moved
+        tag, body = fams.shared_state(key, self.jdir)
+        self.assertIsNotNone(body)
+        self.assertEqual(fams.shared_state(key, self.jdir, tag), (tag, None))
+        self.assertEqual(self.j.get('/api/state' + q, headers={'If-None-Match': tag})[0], 304)
+        self.board.post('request', 'scripts', 'user', 'a new host task')
+        tag2, body = fams.shared_state(key, self.jdir, tag)
+        self.assertNotEqual(tag2, tag)
+        self.assertIn('a new host task', body.decode('utf-8'))
+        from brickyard.board import Board
+        Board(os.path.join(os.path.dirname(self.jdir), 'otherfam', '_board')).post('request', 'x', 'user', 'local')
+        self.assertIsNotNone(fams.shared_state(key, self.jdir, tag2)[1])
         # owner routes are refused here, before anything is sent
         self.assertEqual(self.j.get('/api/settings' + q)[0], 403)
         self.assertEqual(self.j.post('/api/pause' + q, {})[0], 403)
         self.assertEqual(self.j.post('/api/cooperate' + q, {'op': 'regen'})[0], 403)
-        # host gone: 502 with one plain sentence (R10564-4): nothing listens there = its console is not running
+        # host gone: 502 with one plain sentence (R10564-4): nothing listens there = its console is not running;
+        # every read says so (R15247: never answered from anything kept here)
         members.join(self.jdir, 'http://127.0.0.1:9', members.coordinator(self.jdir)['token'])
-        c, res, _ = self.j.get('/api/state' + q)
-        self.assertEqual((c, res['reason']), (502, 'refused'), res)
-        self.assertEqual(res['error'], sharedproxy.MESSAGES['refused'])
-        self.assertNotIn('abm_', json.dumps(res))
+        for p in ('/api/state' + q, '/api/tasks' + q, '/api/waiting' + q):
+            c, res, _ = self.j.get(p)
+            self.assertEqual((c, res['reason']), (502, 'refused'), (p, res))
+            self.assertEqual(res['error'], sharedproxy.MESSAGES['refused'])
+            self.assertNotIn('abm_', json.dumps(res))
         # left the board: refused again
         self.joining(op='forget')
         self.assertEqual(self.j.get('/api/state' + q)[0], 409)
+
+    def test_every_console_reads_from_the_board_service(self):
+        # R15247 (R14993-B): the owner's console, a member's token on the host console and a member's own console
+        # showing the shared board all read the board through the board service's views (boardview.FamilyViews.view,
+        # here inproc); the member's two get memberview's whitelist only, the Model / Effort pickers' lists included,
+        # and the shared board's reads never use the old forward
+        from brickyard import boardview
+        from brickyard.ui import memberview, sharedproxy
+        tok = members.add(self.fdir, 'bob')
+        members.join(self.jdir, self.host, tok)
+        members._save_joining(self.jdir, {'state': 'joined', 'family': 'fam', 'name': 'bob', 'url': self.host})
+        cid = self.board.post('request', 'scripts', 'user', 'a task on the host')['id']
+        from brickyard.control.common import paths
+        q = 'family=shared:' + paths(self.jdir)['name']
+        H, J = (os.path.normcase(os.path.abspath(d)) for d in (self.fdir, self.jdir))
+        seen = []
+        real = boardview.FamilyViews.view
+
+        def spy(views, member, body):
+            seen.append((os.path.normcase(views.fdir), member, body.get('what')))
+            return real(views, member, body)
+
+        def took(call):     # (the picker's background counts ask summary views in between: not these reads)
+            self.assertIn(call, seen)
+            seen.clear()
+
+        def allowed(st):
+            self.assertLessEqual(set(st), set(memberview.STATE_KEYS) | {'sessions', 'family_dir', 'member'})
+            self.assertEqual(set(st['sessions']), {'daemon'})
+            self.assertEqual(set(st['sessions']['daemon']), set(memberview.PICKER_KEYS))
+            self.assertEqual(st['member'], 'bob')
+            self.assertIn(cid, [t['id'] for t in st['tasks']['tasks']])
+        with mock.patch.object(boardview.FamilyViews, 'view', spy), \
+                mock.patch.object(sharedproxy, 'forward', side_effect=AssertionError('a read is not forwarded')):
+            self.assertEqual(self.c.get('/api/state')[0], 200)
+            took((H, members.OWNER, 'state'))
+            c, st, _ = self.c.get('/api/state?family=fam', headers=dict(FWD, Authorization='Bearer ' + tok))
+            self.assertEqual(c, 200, st)
+            allowed(st)
+            took((H, 'bob', 'state'))
+            c, st, _ = self.j.get('/api/state?' + q)
+            self.assertEqual(c, 200, st)
+            allowed(st)
+            took((H, 'bob', 'state'))
+            self.assertEqual(self.j.get('/api/state')[0], 200)   # the member's console on its own family: owner
+            took((J, members.OWNER, 'state'))
+            for path, what in (('/api/tasks?', 'tasks'), ('/api/waiting?', 'waiting'), ('/api/workloads?', 'workloads'),
+                               (f'/api/card?id={cid}&', 'card'), (f'/api/titles?ids={cid}&', 'titles'),
+                               ('/api/route?text=%40scripts+hi&', 'route')):
+                c, res, _ = self.j.get(path + q)
+                self.assertEqual(c, 200, (path, res))
+                took((H, 'bob', what))
+            self.assertEqual(self.j.get('/api/card?id=R99999&' + q)[0], 404)       # the view's own answer
 
     def test_shared_board_unreachable_reasons(self):
         # R10564-4: each way the host can be unreachable gets its own plain sentence
@@ -861,22 +924,36 @@ class JoinTwoConsolesTest(ServerBase):
             def op(req, timeout=None):
                 raise exc
             return op
-        cases = [
-            (urllib.error.URLError(socket.gaierror(11001, 'getaddrinfo failed')), 'funnel_off'),
-            (urllib.error.URLError(ConnectionRefusedError(10061, 'refused')), 'refused'),
-            (urllib.error.URLError(socket.timeout('timed out')), 'timeout'),
-            (TimeoutError('timed out'), 'timeout'),
-            (urllib.error.HTTPError('u', 502, 'Bad Gateway', {}, io.BytesIO(b'')), 'console_off'),
+        cases = [   # each a maker: an HTTPError is closed once read
+            (lambda: urllib.error.URLError(socket.gaierror(11001, 'getaddrinfo failed')), 'funnel_off'),
+            (lambda: urllib.error.URLError(ConnectionRefusedError(10061, 'refused')), 'refused'),
+            (lambda: urllib.error.URLError(socket.timeout('timed out')), 'timeout'),
+            (lambda: TimeoutError('timed out'), 'timeout'),
+            (lambda: urllib.error.HTTPError('u', 502, 'Bad Gateway', {}, io.BytesIO(b'')), 'console_off'),
         ]
-        for exc, want in cases:
-            c, raw, _ = sharedproxy.forward(self.jdir, 'GET', '/api/state', '', opener=opener_raising(exc))
+        from brickyard.ui.boardconn import ConnError, HostConn
+        for make, want in cases:
+            exc = make()
+            c, raw, _ = sharedproxy.forward(self.jdir, 'POST', '/api/submit', '', {}, opener=opener_raising(exc))
             res = json.loads(raw)
             self.assertEqual((c, res['reason'], res['error']), (502, want, sharedproxy.MESSAGES[want]), exc)
             self.assertNotIn('abm_', raw.decode())
+            # R15247: a read (the board connection's view) is told the same way
+            with self.assertRaises(ConnError) as got:
+                HostConn(self.jdir, opener=opener_raising(make())).view('state')
+            res = got.exception.reply()
+            self.assertEqual((got.exception.http, res['reason'], res['error']), (502, want, sharedproxy.MESSAGES[want]))
+            self.assertNotIn('abm_', json.dumps(res))
         # the host console's own 503 ({"error": ...}) is passed on as is
         own = urllib.error.HTTPError('u', 503, 'x', {}, io.BytesIO(b'{"error": "busy"}'))
-        c, raw, _ = sharedproxy.forward(self.jdir, 'GET', '/api/state', '', opener=opener_raising(own))
+        c, raw, _ = sharedproxy.forward(self.jdir, 'POST', '/api/submit', '', {}, opener=opener_raising(own))
         self.assertEqual((c, json.loads(raw)), (503, {'error': 'busy'}))
+        # R15247: on a read, the host's 503 = its board service is down (R14997's reason), the host's words kept
+        own = urllib.error.HTTPError('u', 503, 'x', {}, io.BytesIO(b'{"error": "busy"}'))
+        with self.assertRaises(ConnError) as got:
+            HostConn(self.jdir, opener=opener_raising(own)).view('state')
+        self.assertEqual(got.exception.reply(), {'error': sharedproxy.MESSAGES['service_off'], 'reason': 'service_off',
+                                                 'detail': 'busy'})
 
     def test_rejected_and_bad_code(self):
         code = self.code()

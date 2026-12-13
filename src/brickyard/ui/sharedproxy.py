@@ -2,8 +2,10 @@
 
 The page picks the shared board like any family, with `?family=<shared key>` (SHARED_PREFIX + the local family
 whose `_runtime/coordinator.json` holds the join: members.join_check stored the host url and member token
-there). Such a request never touches a local board: this console sends it to the host with the member token and
-hands the host's reply back unchanged (status, body, ETag). So:
+there). Such a request never touches a local board. R15247: a read goes through the board connection
+(ui/boardconn.HostConn: the host's board service view, target() and cause() / MESSAGES from here); forward() is
+left for the writes (MEMBER_POST), sent to the host with the member token and handed back unchanged (status,
+body, ETag). So:
 - the browser talks only to its own console (no cross-origin call to the host, no CORS);
 - the token stays in this process (the page never sees it);
 - only the host's member routes are forwarded (server.MEMBER_GET / MEMBER_POST); any other route with a shared
