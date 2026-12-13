@@ -85,6 +85,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.startup = startup                   # the first tick of a `run`: what died meanwhile ended with its host
         self.gated = gated                       # R10651: the run loop's tick runs only the steps with work (clocks)
         self.fired = None                        # the triggers that fired for this tick (gated only)
+        self.dues = {}                           # R14987: the due moments the last gated tick kept (clocks.dues)
         self.head_steps = []                     # R10866: steps this tick handed to the head thread (headclock)
         self.p = paths(self.family_dir)
         self.rt = runtime
@@ -407,6 +408,19 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
                                    reg=SimpleNamespace(instances=inst, data=data),restart_code_newer=newer, **keep)
         return make
 
+    def due_now(self, name):
+        """R14987: gated, and the due moment of `name` (a step, clocks.HEALTH_DUE) the last tick kept has come."""
+        return self.gated and clocks.due_now(self.dues.get(name), self.now)
+
+    def selfcheck(self):
+        """R14987: the watchdog wake (clocks SWEEP, at least SWEEP_S apart) runs no step: it checks that what
+        rings the run loop still works -- the board watch thread (boardwatch.check restarts a dead one) -- and logs
+        what it found broken. The markers it compares (clocks.fired) are read by every tick anyway."""
+        from . import boardwatch
+        why = boardwatch.check(self.family_dir)
+        if why:
+            self.log('selfcheck', reason=why)
+
     def service_down(self, err):
         """R14985: the board service does not answer: this tick runs no global step (none reads the board files
         itself) and waits for it, as the owner executor does; one log line when the wait starts. Only the step that
@@ -434,7 +448,9 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             turn0 = read_turn_poke(os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE))
             self.fired = clocks.fired(self.family_dir, self.now, seq0, turn0, self.items,
                                       max(self.pol['interval'] or 0, clocks.SWEEP_S))
-            dues = clocks.dues(self.family_dir)
+            dues = self.dues = clocks.dues(self.family_dir)
+            if clocks.SWEEP in self.fired and not self.dry:
+                self.timed('selfcheck', self.selfcheck)     # R14987: the watchdog wake runs no step
         from . import ownerexec
         self.split = ownerexec.running(self.family_dir)
         if self.split:

@@ -146,6 +146,8 @@ class RemoteBoard:
         from ..boardclient import _wire
         from ..members import OWNER
         body = _wire(dict(body or {}, api=memberwork.API_VERSION))
+        if path == '/api/member/watch':     # R14987: held as the service holds it (boardwatch's thread), own clock
+            return _wire(memberwork.held_watch(self.cfg['fdir'], OWNER, body))
         memberwork.CLOCK.board = self.clock
         try:
             return _wire(memberwork.handle(path, self.cfg['fdir'], OWNER, body))
@@ -155,6 +157,16 @@ class RemoteBoard:
             raise BoardError(str(e)) from None
         finally:
             memberwork.CLOCK.board = None
+
+    def watch(self, since, hold_s):
+        """R14987: the board's change stamp, the call held up to `hold_s` while it is still `since` (memberwork
+        held_watch, R14997's call, shared with the console's push): daemon/boardwatch.py's subscription."""
+        if not self.owner:
+            self._host_only('watch')
+        body = {'hold_s': hold_s}
+        if since is not None:
+            body['since'] = since
+        return self.call('/api/member/watch', body).get('stamp')
 
     def owner_call(self, method, *args, **kwargs):
         """R14783: one Board method on the host's board (/api/member/call, memberwork.OWNER_CALLS): the owner only."""
@@ -437,6 +449,17 @@ class RemoteBoard:
 
 
 _PORTS = {}
+
+
+def watch_port(fdir):
+    """R14987: a port of its own for the board watch thread (boardwatch.py): the owner token on the family's board
+    service, nothing kept (it only asks for the board's change stamp)."""
+    from ..control.common import paths
+    from ..members import OWNER
+    fdir = os.path.abspath(fdir)
+    from ..board_base import _clock
+    return RemoteBoard({'member': OWNER, 'fdir': fdir, 'family': paths(fdir)['name'], 'root': paths(fdir)['board']},
+                       _clock, with_events=False)
 
 
 def owner_port(fdir, clock=None, head=False):

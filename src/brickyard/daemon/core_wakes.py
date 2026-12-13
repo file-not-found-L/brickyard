@@ -1,13 +1,15 @@
 """Daemon tick steps (R11632): 7. wakes, 7b. answers nobody is left to take, 7c. kept processes, 7d. eta holds.
 A mixin of core.Tick sharing its state; helpers and constants from core_lib, never from core."""
+import os
+
 from ..board import (CLAIMABLE, HUMAN, Conflict, answer_taken, delivered_to, deps_done, event_text, is_discuss,
                      late_user_notes, question_owner, round_questions, round_unanswered)
 from ..control.common import iso
 from ..control.planupkeep import PLAN_QUESTION_TYPES
 from ..handoff import reserved_items
-from . import console
+from . import console, procwatch
 from .core_lib import _looks_like_question, _reply_hint, _span, _user_pending
-from .registry import TERMINAL
+from .registry import TERMINAL, runtime_dir
 
 
 class WakeSteps:
@@ -415,8 +417,37 @@ class WakeSteps:
         alldocs = read_all_procs(self.family_dir)
         docs = [(d, e) for d in alldocs for e in d['procs'] if e.get('keep')]
         gates = self.board.proc_gates()
+        self.reg.data['kept_procs_t'] = self.now
         if not docs and not gates:
+            self.reg.data.pop('kept_unwatched', None)
             return
+        try:
+            self.kept_scan(docs, gates, alldocs)
+        finally:
+            self.kept_watch()
+
+    def kept_watch(self):
+        """R14987 (R14491): kept_procs no longer waits for the hourly sweep: in the run loop each kept process and
+        each proc: wait's pid left after the scan gets an exit waiter (procwatch, as the instance processes), which
+        advances the turn token when it ends -- a turn event runs kept_procs. A pid this machine can not wait on
+        sets registry kept_unwatched, so clocks.due_moments looks again after KEPT_POLL."""
+        if not self.gated:
+            return
+        from ..procs import read_all_procs
+        from ..resident import TURN_POKE_FILE, write_turn_poke
+        pids = [(e.get('pid'), e.get('ctime')) for d in read_all_procs(self.family_dir) for e in d['procs']
+                if e.get('keep')] + [(p, None) for p in self.board.proc_gates()]
+        tp = os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE)
+        procwatch.watch(pids, lambda: write_turn_poke(tp))
+        if procwatch.unwatchable(pids):
+            self.reg.data['kept_unwatched'] = True
+        else:
+            self.reg.data.pop('kept_unwatched', None)
+
+    def kept_scan(self, docs, gates, alldocs):
+        """kept_procs' look at the gone ones (its doc)."""
+        from ..procs import (RESTART, RESTART_MAX, RESTART_WINDOW, ProcTable, add_proc, log_tail, remove_proc,
+                             spawn_detached)
         table = ProcTable.read()
         extra = getattr(self.rt, 'extra_processes', None)
         if extra is not None:

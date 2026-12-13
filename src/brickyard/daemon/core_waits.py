@@ -191,6 +191,9 @@ class WaitSteps:
         resolve_gates path is left for a gate met while the card still waits on a restart."""
         if self.dry:
             return
+        data = getattr(self.reg, 'data', None)       # (a test's stand-in registry may have none)
+        if isinstance(data, dict):
+            data['gate_waits_t'] = self.now          # R14987: the next count over other families (clocks.COUNT_EVERY)
         try:
             read = {}
 

@@ -174,7 +174,11 @@ def cmd_run(a, fdir):
     if isinstance(interval, str):
         from ..control.common import dur
         interval = dur(interval)
-    board_root = paths(fdir)['board']
+    # R14987: the board's changes come from the board service (boardwatch: a held watch call in a thread that rings
+    # this loop), not from _board/poke: `board_tok()` is the seq it last heard
+    from . import boardwatch
+    boardwatch.start(fdir)
+    board_tok = boardwatch.reader(fdir)
     poke_poll = pol.get('poke_poll') or 0.0   # R2424: 0 = no poke channel, plain sleep(interval)
     os.makedirs(runtime_dir(fdir), exist_ok=True)
     lock_path = os.path.join(runtime_dir(fdir), 'run.lock')
@@ -187,13 +191,14 @@ def cmd_run(a, fdir):
         return 3
     rec = None if a.dry_run else selfrestart.write_record(fdir, getattr(a, 'raw_argv', None) or sys.argv[1:],
                                                           launcher=under or None)
-    # R14207 (R14137-3): between ticks the loop sleeps on a local socket that board writes, turn ends, console
-    # actions, instance exits and its own threads ring (wakeup.py), instead of re-reading the token files every
-    # poke_poll; with it the plain wait is the safety net, at least clocks.SWEEP_S (an hour)
+    # R14207 (R14137-3): between ticks the loop sleeps on a local socket that turn ends, console actions, instance
+    # exits and its own threads (the board watch, R14987) ring (wakeup.py), instead of re-reading the token files
+    # every poke_poll; with it the plain wait is the watchdog wake, at least clocks.SWEEP_S (an hour), whose tick
+    # runs no step, only the self-check (clocks SWEEP). R14987: its port is no longer written under _board.
     listener = None
     if poke_poll > 0 and not a.dry_run:
         try:
-            listener = wakeup.Listener([board_root, runtime_dir(fdir)])
+            listener = wakeup.Listener([runtime_dir(fdir)])
         except OSError as e:
             print(f'daemon: no wake socket ({e!r}); reading the tokens every {poke_poll}s instead', flush=True)
     if listener is not None:
@@ -230,7 +235,7 @@ def cmd_run(a, fdir):
             # with its answer, an instance stopped) -- gets one immediate follow-up tick, so that work is
             # dispatched now instead of after a full interval. R3138: read before every tick, the follow-up
             # one included; see _between_ticks for how a tick that always writes something can not spin.
-            pre = (read_poke(board_root), read_turn_poke(turn_poke))
+            pre = (board_tok(), read_turn_poke(turn_poke))
             # R3127: the merge queue's own clock. `trains` = trains finished so far (only a train's thread
             # advances it, never the tick: read before every tick, one more tick per train at most); `since`: due
             # moments (the next merge round, a restart's eta) after it are what the wait below wakes for.
@@ -265,7 +270,9 @@ def cmd_run(a, fdir):
             # compared with their values after this tick, so its own writes do not wake it again
             wake = (lambda: (_train_token(), clocks.wake_token(fdir))) if not a.dry_run else _train_token
             base = (trains, clocks.wake_base(fdir)) if not a.dry_run else trains
-            chained = _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained,
+            if listener is not None:
+                listener.add([runtime_dir(fdir)])    # R14987 self-check: its port file back if it was removed
+            chained = _between_ticks(interval, board_tok, poke_poll, turn_poke, pre, chained,
                                      token=wake, token_base=base, due=lambda: _due_in(fdir, since),
                                      idle=lambda s: _idle(fdir, s),
                                      listener=listener)
@@ -277,6 +284,7 @@ def cmd_run(a, fdir):
         if listener is not None:
             listener.close()
         progress.disable(fdir)
+        boardwatch.stop(fdir)
         if 'lock' in held:
             release()
 
@@ -327,7 +335,13 @@ def _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained, tok
 def _poked_since(board_root, turn_poke, pre):
     """R2955: did the board poke token advance, or the resident turn-end token change, since `pre`
     ((poke, turn_poke) read before the tick)?"""
-    return read_poke(board_root) > pre[0] or (bool(turn_poke) and read_turn_poke(turn_poke) != pre[1])
+    return _board_token(board_root) > pre[0] or (bool(turn_poke) and read_turn_poke(turn_poke) != pre[1])
+
+
+def _board_token(board):
+    """The board's change token: `board()` when it is a callable (R14987: the run loop passes boardwatch.reader, the
+    count of board changes the service's watch answered), else the poke file of a board root (read_poke; tests)."""
+    return board() if callable(board) else read_poke(board)
 
 
 def _train_token():
@@ -389,7 +403,7 @@ def _wait_next_tick(interval, board_root, poke_poll, turn_poke=None, base=None, 
     if base is not None:
         baseline, turn_base = base
     else:
-        baseline = read_poke(board_root)
+        baseline = _board_token(board_root)
         turn_base = read_turn_poke(turn_poke) if turn_poke else ''
     if token and token_base is None:
         token_base = token()
@@ -405,7 +419,7 @@ def _wait_next_tick(interval, board_root, poke_poll, turn_poke=None, base=None, 
                 return
         else:
             time.sleep(min(poke_poll, remaining))
-        if read_poke(board_root) > baseline:
+        if _board_token(board_root) > baseline:
             return
         if turn_poke and read_turn_poke(turn_poke) != turn_base:
             return

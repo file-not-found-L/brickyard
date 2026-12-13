@@ -5,16 +5,58 @@ git-heavy ones (waits on commits, restart waits, merge landings) made a tick 10-
 dispatch. Each step only has work after one kind of event, so in the run loop (`tick(..., gated=True)`) a step runs
 only when one of its triggers fired since the last tick of this process:
 
-  board    the board changed (its last seq moved): answers, cancels, grants, posts, done/wait cards
-  turn     a resident turn ended or an instance stopped (the supervisors' turn_poke)
+  board    the board changed (its last seq moved): answers, cancels, grants, posts, done/wait cards, notes.
+           R14987: the run loop learns it from the board service (boardwatch.py: a held /api/member/watch), not
+           from a file under _board
+  turn     a resident turn ended or an instance stopped (the supervisors' turn_poke; an instance process or a
+           kept process (`ab proc add --keep`, a proc: wait) that exits writes it too, procwatch.py)
   control  a file the console or the operator writes for the daemon changed (decisions, the policy file, the
            instance registry, rewinds, the Cooperate switch, the plan file)
-  head     a family code repo's HEAD moved (a merge landed, a direct commit), a merge train ended, the console
-           restarted, or the set of waits on commits changed
+  head     a family code repo's HEAD moved (a merge landed, a direct commit), a merge train ended, the cloud push
+           thread saw base and the cloud move, this family's or a sibling family's console restarted, or the set
+           of waits on commits changed
   due      the step's own next due moment (due_moments below) has come
-  sweep    the hourly safety net (policy `interval`, at least SWEEP_S; R14207: was 5 minutes): every step runs,
-           so nothing is missed for longer. Instance exits wake the loop themselves (procwatch.py)
+  sweep    R14987: the watchdog wake (at least SWEEP_S between two): it runs NO step. It only makes the tick
+           self-check its event sources (Tick.selfcheck: the board watch thread alive, the wake socket's port
+           files in place) and look at every marker once, so a change nobody rang about (a hand edit of the plan
+           or the policy, a commit made by hand in a code repo) is still seen -- as the control / head event it
+           is, which then runs the steps that event triggers. No step has `sweep` as its only way to run: every
+           periodic step has a due moment instead (R14491: before, kept_procs, eta_holds and the idle health checks
+           ran only on the full sweep, and merges missed turn ends)
   startup  the first tick of this daemon process: every step runs (restart waits are met after a restart)
+
+Per step, its inputs and the events that change them (R14491; keep this table and STEPS in step):
+  rotations           an idle instance's context / plan limit (set at turn end)         turn, control
+  cancelled_claims    a cancelled card still held                                       board, control
+  cancelled_branches  a cancelled card's branch                                         board, control
+  stopping            instances asked to stop (pause, policy) and their turns           board, turn, control
+  merges              ready branches (a turn ends / instance stops with one), done      board, turn, head,
+                      cards, deliveries, rewinds, the Cooperate switch, a train ended,  control, due
+                      the merge round's cadence (due)
+  merge_landings      merge records vs the code repo HEAD                               board, head
+  knowledge_cards     a card took effect (done / merged / cancelled)                    board
+  stale_merges        awaiting-merge records, looked at every STALE_EVERY               due
+  release_retries     worktrees not released yet (retry time)                           turn, due
+  lost_handovers      answers handed to an instance that then ended                     board, turn, control
+  wakes               replies for a holder; needs it idle and a free slot               board, turn, control
+  authorizations      a grant for an instance without a worktree; needs a free slot     board, turn, control
+  limit_resumes       plan-limit cut turns; the limit's reset (due)                     turn, control, due
+  orphan_replies      answers whose asker has no live instance left                     board, turn, control
+  kept_procs          kept processes and proc: waits: their exit (procwatch -> turn),   board, turn, due
+                      a new proc: wait (board); a pid this machine can not watch: due
+  eta_holds           claimed cards of instances held by a plan limit; its reset (due)  board, turn, control, due
+  consoles            console restart cards, the console record (own and siblings')     board, head, control
+  wait_commits        commit waits vs the code repo HEAD                                head
+  restart_waits       restart waits vs the processes' start                             head
+  gate_waits          merges:/count: gates and rechecks; a recheck's deadline and the   board, head, due
+                      count over other families' boards (no event of ours: COUNT_EVERY)
+  deadline_waits      wait deadlines                                                    due
+  user_waits          user waits whose asker ended and whose answer was read            board, turn, control
+  denials             the turns that ended                                              turn
+  health (observe)    an idle resident process: its exit (procwatch -> turn); a hung    turn, control, due
+                      one answers no health request (HEALTH_EVERY, HEALTH_RETRY)
+A step that only moves its own clock (compact, archive, retire marks, memory snapshot, guardrails) and the dispatch
+are ALWAYS.
 
 Steps marked ALWAYS run every tick: reading the board, observing running turns, reconcile and the dispatch
 (proposals) are what a tick exists for; the periodic upkeep steps (compact, archive, retire marks, memory snapshot)
@@ -34,10 +76,16 @@ from .registry import runtime_dir
 
 BOARD, TURN, CONTROL, HEAD, DUE, SWEEP, STARTUP = 'board', 'turn', 'control', 'head', 'due', 'sweep', 'startup'
 ALWAYS = frozenset({'always'})
-FULL = frozenset({SWEEP, STARTUP})        # every step runs on these
-SWEEP_S = 3600.0    # the safety net's period at least (R10596; R14145 Q7a: an hour, was 5 min): a policy `interval`
-                    # under it (e.g. a 60s one kept in an older global policy file) neither runs a full tick nor wakes
-                    # the run loop more often while its wake socket is open (cli.cmd_run)
+FULL = frozenset({STARTUP})        # every step runs on this (R14987: the sweep no longer does)
+SWEEP_S = 3600.0    # the watchdog wake's period at least (R10596; R14145 Q7a: an hour, was 5 min; R14987: it runs no
+                    # step, only the self-check): a policy `interval` under it (e.g. a 60s one kept in an older global
+                    # policy file) does not wake the run loop more often while its wake socket is open (cli.cmd_run)
+HEALTH_EVERY = 3600.0   # R14987: an idle resident instance is asked for its health this often at least (a hung one;
+                        # a process that ends is seen at once through procwatch)
+HEALTH_RETRY = 60.0     # ... and this soon again while one did not answer (MAX_HEALTH_MISSES in a row = gone)
+COUNT_EVERY = 3600.0    # R14987: count: gates and rechecks count other families' boards, whose changes ring nothing here
+KEPT_POLL = 3600.0      # R14987: a kept process this machine can not wait on (procwatch.unwatchable) is looked at so often
+HEALTH_DUE = 'health'   # the due_moments key of the idle health checks (observe; not a step of STEPS)
 
 # (step, triggers) in the order Tick.run runs them (R10596: the order inside a group is kept)
 STEPS = (
@@ -46,24 +94,24 @@ STEPS = (
     ('cancelled_claims', {BOARD, CONTROL}),
     ('cancelled_branches', {BOARD, CONTROL}),
     ('stopping', {BOARD, TURN, CONTROL}),
-    ('merges', {BOARD, HEAD, CONTROL, DUE}),
+    ('merges', {BOARD, TURN, HEAD, CONTROL, DUE}),           # R14491: a turn end makes a branch ready
     ('merge_landings', {BOARD, HEAD}),
     ('knowledge_cards', {BOARD}),                            # R11131-1: a card took effect (done / merged / cancelled)
     ('stale_merges', {DUE}),
     ('release_retries', {TURN, DUE}),
-    ('lost_handovers', {BOARD, CONTROL}),
-    ('wakes', {BOARD, CONTROL}),
-    ('authorizations', {BOARD, CONTROL}),
+    ('lost_handovers', {BOARD, TURN, CONTROL}),              # R14987: turn: the instance handed to ended
+    ('wakes', {BOARD, TURN, CONTROL}),                       # R14987: turn: the holder idle / a slot free now
+    ('authorizations', {BOARD, TURN, CONTROL}),              # R14987: turn: a slot free now
     ('limit_resumes', {TURN, CONTROL, DUE}),
-    ('orphan_replies', {BOARD, CONTROL}),
-    ('kept_procs', set()),                                   # sweep only (R10626): a pid we are not the parent of
-    ('eta_holds', {BOARD}),                                  # + sweep: a plan-limit hold seen on the clock
+    ('orphan_replies', {BOARD, TURN, CONTROL}),              # R14987: turn: the asker's last instance ended
+    ('kept_procs', {BOARD, TURN, DUE}),                      # R14987: procwatch writes turn_poke when one exits
+    ('eta_holds', {BOARD, TURN, CONTROL, DUE}),              # R14987: the hold starts at a turn end, ends when due
     ('consoles', {BOARD, HEAD, CONTROL}),
     ('wait_commits', {HEAD}),
     ('restart_waits', {HEAD}),
-    ('gate_waits', {BOARD, HEAD}),
+    ('gate_waits', {BOARD, HEAD, DUE}),                      # R14987: recheck deadlines, other families' counts
     ('deadline_waits', {DUE}),
-    ('user_waits', {BOARD, CONTROL}),
+    ('user_waits', {BOARD, TURN, CONTROL}),                  # R14987: turn: the asking instance ended
     ('denials', {TURN}),
     ('compact_board', ALWAYS),
     ('archive', ALWAYS),
@@ -79,7 +127,7 @@ EXECUTOR_STEPS = ('heartbeats', 'executor_starts', 'rotations', 'cancelled_claim
                   'member_restarts')     # R14600
 HOLD_PREFIX = {'rotations': 'rotate:', 'wakes': 'wake:'}   # held-action keys of a step (Tick.hold) besides proposals'
 NOTE_STATUSES = {BOARD, TURN, CONTROL}      # registry instance status (R8254): claims and turns decide it
-HEALTH = {TURN, CONTROL}                    # + sweep: a resident process that died without a turn_poke (R10626)
+HEALTH = {TURN, CONTROL}                    # + due (HEALTH_DUE): a hung resident process (R10626, R14987)
 
 STATE = {}       # normcase family dir -> markers after this process's last gated tick
 
@@ -170,10 +218,13 @@ def code_repos(fdir):
 
 def head_token(fdir):
     """The code repos' HEADs, the merge trains ended in this process and the console record's mtime (a console
-    restart: its `restart:console` waits, R10626). A sibling family's console is seen by the sweep."""
-    from . import console, mergequeue
+    restart: its `restart:console` waits, R10626). R14987: also the sibling families' console records (one console
+    serves them all and writes only its home family's record; console.write_record rings every sibling's runtime
+    dir) and the cloud push thread's changes (base and the cloud moved: merges joins them)."""
+    from . import cloudsync, console, mergequeue
     return (tuple(read_head(r) for r in code_repos(fdir)), getattr(mergequeue.RUNNER, 'ended', 0),
-            _mtime(console.record_path(fdir)))
+            _mtime(console.record_path(fdir)), tuple(_mtime(console.record_path(d)) for d in console._sibling_dirs(fdir)),
+            getattr(cloudsync.PUSHER, 'changes', 0))
 
 
 def wake_token(fdir):
@@ -204,7 +255,8 @@ def wait_token(items):
 
 
 def fired(fdir, now, board_seq, turn_tok, items, sweep_s):
-    """-> the set of triggers that fired since this process's last gated tick of `fdir` (all of FULL on the first)."""
+    """-> the set of triggers that fired since this process's last gated tick of `fdir` (all of FULL on the first).
+    SWEEP (R14987): SWEEP_S since the last one -- the tick self-checks, no step runs for it (runs)."""
     st = STATE.get(_key(fdir))
     if st is None:
         return {STARTUP, SWEEP, BOARD, TURN, CONTROL, HEAD}
@@ -233,7 +285,12 @@ def record(fdir, now, board_seq, turn_tok, items, fired_now, due):
     prev = STATE.get(k) or {}
     STATE[k] = {'board': board_seq, 'turn': turn_tok, 'control': control_token(fdir), 'head': head_token(fdir),
                 'waits': wait_token(items), 'due': due,
-                'sweep_t': now if fired_now & FULL else prev.get('sweep_t', now)}
+                'sweep_t': now if fired_now & (FULL | {SWEEP}) else prev.get('sweep_t', now)}
+
+
+def due_now(due, now):
+    """-> True when the due moment `due` (of a step, or HEALTH_DUE) has come."""
+    return isinstance(due, (int, float)) and now >= due
 
 
 def next_due(fdir, after):
@@ -245,7 +302,9 @@ def next_due(fdir, after):
 
 def due_moments(tick):
     """-> {step: the next moment it has work by the clock alone} (R10626: 等截止、额度续做、删除重试、未落地清理, and
-    the next merge round), from what the tick has in memory; a step with nothing pending is left out."""
+    the next merge round; R14987: a plan-limit hold's end (eta_holds), a recheck's deadline and the next count over
+    other families (gate_waits), a kept process that can not be waited on (kept_procs), the idle health checks
+    (HEALTH_DUE)), from what the tick has in memory; a step with nothing pending is left out."""
     from ..board import merge_tracked
     from ..board_waits import wait_deadline_at
     from .core_lib import RELEASE_RETRIES, RELEASE_RETRY_SECS
@@ -272,4 +331,34 @@ def due_moments(tick):
         t = rnd.get('latest') if rnd.get('wait') in ('console', 'daemon') else rnd.get('next')
         if isinstance(t, (int, float)):
             out['merges'] = t
+    # R14987 (R14491): the steps that ran only on the full sweep get a moment of their own
+    from ..eta import held
+    data = tick.reg.data
+    if isinstance(pl, dict) and isinstance(pl.get('until'), (int, float)) and any(
+            held(tick.reg.instances.get(it.get('instance')), data, tick.now)
+            for it in tick.items.values() if it.get('state') == 'claimed' and it.get('instance') in tick.reg.instances):
+        out['eta_holds'] = pl['until']      # the hold's last moment is when the limit resets
+    ts, counted = [], False
+    for it in tick.items.values():
+        r = it.get('recheck')
+        if it.get('state') == 'done' and isinstance(r, dict) and not r.get('fired'):
+            ts.append(wait_deadline_at(r, dflt))
+            counted = counted or any(str(o).startswith('count:') for o in r.get('on') or ())
+        w = it.get('waiting') if it.get('state') == 'claimed' else None
+        if w and w.get('pending'):
+            counted = counted or any(str(o).startswith('count:') and o not in (w.get('resolved') or ())
+                                     for o in w.get('on') or ())
+    ts = [t for t in ts if t is not None]
+    if counted:
+        ts.append((data.get('gate_waits_t') or 0) + COUNT_EVERY)
+    if ts:
+        out['gate_waits'] = min(ts)
+    if data.get('kept_unwatched'):
+        out['kept_procs'] = (data.get('kept_procs_t') or 0) + KEPT_POLL
+    if getattr(tick.rt, 'health', None) is not None and not getattr(tick, 'split', False):
+        idle = [r for r in tick.reg.active() if r.get('state') in ('active', 'rotating', 'stopping')
+                and not (r.get('turn') or {}).get('running')]
+        if idle:
+            gap = HEALTH_RETRY if any(r.get('health_misses') for r in idle) else HEALTH_EVERY
+            out[HEALTH_DUE] = (data.get('health_t') or 0) + gap
     return out

@@ -89,6 +89,8 @@ def write_record(family_dir, args, host, port, url=None, pid=None, now=None, lau
     save_record(fdir, rec)
     from .. import wakeup
     wakeup.ring(runtime_dir(fdir))     # R14207: a console (re)start meets `restart:console` waits; wake the daemon
+    for d in _sibling_dirs(fdir):      # R14987: and the sibling families' daemons (their clocks.head_token reads
+        wakeup.ring(runtime_dir(d), (wakeup.PORT_FILE,))   # this record), instead of their hourly sweep
     return rec
 
 

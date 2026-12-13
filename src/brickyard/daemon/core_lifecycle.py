@@ -12,7 +12,11 @@ from .core_lib import (DEFAULT_ACCOUNT, ENDED_WITH_HOST, MAX_FAILS, MAX_HEALTH_M
 
 class LifecycleSteps:
     def observe(self):
-        health = self.wants(clocks.HEALTH)     # R10651: a health request per instance only on a turn end or the sweep
+        # R10651: a health request per instance only on a turn end / control change; R14987: or when HEALTH_DUE came
+        # (clocks.due_moments: HEALTH_EVERY, HEALTH_RETRY after a miss), no longer on the hourly sweep
+        health = self.wants(clocks.HEALTH) or self.due_now(clocks.HEALTH_DUE)
+        if health and self.gated and not self.dry:
+            self.reg.data['health_t'] = self.now
         for rec in self.reg.active():
             if not rec['turn'].get('running'):
                 if not health:

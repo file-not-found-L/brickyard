@@ -7,8 +7,10 @@ operating system's own exit notification, not a poll: Windows `WaitForSingleObje
 `pidfd_open` + `select`, macOS/BSD a kqueue NOTE_EXIT. The daemon need not be the parent (a resident supervisor
 outlives a daemon restart). When a process ends, `on_exit()` runs once for it; the daemon passes one that advances
 the turn token (resident.write_turn_poke), so the next tick sees a turn event and checks that instance's health,
-exactly as when a supervisor ends a turn itself. A platform without such a notification watches nothing (the
-sweep still covers it).
+exactly as when a supervisor ends a turn itself. R14987: kept processes (`ab proc add --keep`) and proc: waits
+are watched the same way (core kept_watch). A platform without such a notification watches nothing: an instance's
+health is asked on its own clock (clocks.HEALTH_EVERY), a kept process looked at every clocks.KEPT_POLL
+(`unwatchable`).
 
 A pid is identified with its creation time when the registry has one (pid reuse: a different process under the
 same number counts as already ended). Each (pid, ctime) fires at most once per daemon process."""
@@ -69,6 +71,25 @@ def _run(k, ctime, on_exit, waiter):
     else:
         with _LOCK:       # can not be watched here: do not try again every tick
             _FIRED.add(k)
+            _UNWATCHABLE.add(k)
+
+
+_UNWATCHABLE = set()   # R14987: (pid, ctime) this process could not wait on (its exit is seen only by a look)
+
+
+def unwatchable(pids):
+    """R14987: -> True when one of `pids` ((pid, ctime) pairs) could not be waited on here, or this platform has no
+    exit notification at all (core kept_watch then has kept_procs look again on a clock, clocks.KEPT_POLL)."""
+    keys = []
+    for pid, ctime in pids:
+        try:
+            keys.append(_key(pid, ctime))
+        except (TypeError, ValueError):
+            continue
+    if keys and not (os.name == 'nt' or hasattr(os, 'pidfd_open') or hasattr(select, 'kqueue')):
+        return True
+    with _LOCK:
+        return any(k in _UNWATCHABLE for k in keys)
 
 
 def instance_pids(records):

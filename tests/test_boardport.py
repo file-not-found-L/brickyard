@@ -499,6 +499,72 @@ class OwnerPortTests(unittest.TestCase):
         self.assertEqual(self.fresh()[other]['state'], 'open')
 
 
+class BoardWatchTests(unittest.TestCase):
+    """R14987: the owner's daemon subscribes to its board's changes on the board service (/api/member/watch held,
+    daemon/boardwatch.py) instead of reading _board/poke."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fam = os.path.join(self.tmp.name, 'fam')
+        os.makedirs(self.fam)
+        self.board = Board(os.path.join(self.fam, '_board'))
+        self.board.ensure()
+
+    def test_held_watch_answers_when_the_stamp_moves(self):
+        """The daemon's watch is R14997's call (the console's push holds the same one): the board's change stamp."""
+        from brickyard import memberwork
+        from brickyard.members import OWNER
+        self.board.post('request', 'scripts', 'user', 'one')
+        stamp = memberwork.held_watch(self.fam, OWNER, {'api': memberwork.API_VERSION})['stamp']
+        self.assertEqual(stamp, memberwork.watch_stamp(self.fam))
+        naps = []
+
+        def nap(_s):          # the hold's wait: a note is written meanwhile
+            naps.append(1)
+            self.board.note(next(iter(self.board.fold())), 'a note', by='user')
+        body = {'api': memberwork.API_VERSION, 'since': stamp, 'hold_s': 5}
+        got = memberwork.held_watch(self.fam, OWNER, body, nap=nap)
+        self.assertNotEqual(got['stamp'], stamp)
+        self.assertEqual(got['hold_s'], 5)
+        self.assertEqual(len(naps), 1)
+        from brickyard.daemon.boardport import watch_port
+        self.assertEqual(watch_port(self.fam).watch(None, 0), got['stamp'])    # the daemon's port: the same stamp
+
+    def test_watcher_rings_on_a_change_and_after_the_service_came_back(self):
+        from brickyard.daemon import boardwatch
+        from brickyard.daemon.boardport import watch_port
+        rung = []
+        self.board.post('request', 'scripts', 'user', 'one')
+        w = boardwatch.Watcher(self.fam, hold_s=0, notify=lambda: rung.append(1))
+        self.assertTrue(w.once())                  # the first look: the stamp as it is
+        self.assertFalse(w.once())                 # nothing changed
+        self.board.post('request', 'scripts', 'user', 'two')
+        self.assertTrue(w.once())
+        from brickyard import memberwork
+        self.assertEqual(w.stamp, memberwork.watch_stamp(self.fam))
+        self.assertEqual((w.changes, len(rung)), (2, 2))
+
+        class Down:
+            def watch(self, since, hold_s):
+                raise BoardError('no service')
+        w.port, w.retry_s = Down(), 0
+        self.assertFalse(w.once())
+        self.assertFalse(w.ok)
+        w.port = watch_port(self.fam)
+        self.assertTrue(w.once())                  # back: the run loop ticks at once
+        self.assertEqual(len(rung), 3)
+
+    def test_selfcheck_starts_a_dead_watch_thread(self):
+        from brickyard.daemon import boardwatch
+        self.assertEqual(boardwatch.check(self.fam), '')        # no run loop here: nothing to check
+        w = boardwatch.Watcher(self.fam, hold_s=1, notify=lambda: None)
+        boardwatch._WATCHERS[boardwatch._key(self.fam)] = w     # never started: as a thread that died
+        self.addCleanup(boardwatch.stop, self.fam)
+        self.assertIn('started again', boardwatch.check(self.fam))
+        self.assertTrue(boardwatch._WATCHERS[boardwatch._key(self.fam)].alive())
+
+
 def _server_base():
     from test_ui import ServerBase
     return ServerBase

@@ -3272,6 +3272,19 @@ class PokeTests(unittest.TestCase):
         write_turn_poke(tp)                                      # an instance stopped in the tick
         self.assertTrue(_poked_since(self.dir, tp, pre))
 
+    def test_board_token_is_the_watch_seq_not_a_board_file(self):
+        """R14987: the run loop passes boardwatch.reader (the seq the board service answered): no _board file read."""
+        from brickyard.daemon.cli import _between_ticks, _poked_since
+        from brickyard.resident import read_turn_poke
+        tp = os.path.join(self.tmp.name, 'turn_poke')
+        seq = [5]
+        tok = lambda: seq[0]       # noqa: E731
+        pre = (tok(), read_turn_poke(tp))
+        self.assertFalse(_poked_since(tok, tp, pre))
+        seq[0] = 6                 # the watch thread heard a change during the tick
+        self.assertTrue(_poked_since(tok, tp, pre))
+        self.assertTrue(_between_ticks(3600.0, tok, 1.0, tp, pre, chained=False, idle=lambda s: None))
+
     def test_poke_during_follow_up_tick_wakes_before_interval(self):
         # R3138: the follow-up tick (chained) also reads its tokens before running; a post landing
         # during it ticks again after a short pause, not after the full interval

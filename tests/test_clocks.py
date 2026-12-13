@@ -15,6 +15,7 @@ from test_daemon import Base  # noqa: E402
 
 NO_DEADLINE = float('inf')     # R11189: headclock.join waits until the head thread is idle, never gives up
 GIT_HEAVY = ('wait_commits', 'restart_waits', 'merge_landings', 'kept_procs', 'stale_merges', 'deadline_waits')
+EVENT_STEPS = {name for name, trig in clocks.STEPS if trig is not clocks.ALWAYS}
 
 
 class GatedTickTests(Base):
@@ -45,14 +46,73 @@ class GatedTickTests(Base):
         self.board.post('request', 'user', 'scripts', 'a question')
         ran = self.gtick()
         self.assertTrue({'cancelled_claims', 'wakes', 'orphan_replies', 'user_waits', 'gate_waits'} <= ran, ran)
-        self.assertFalse(ran & {'wait_commits', 'restart_waits', 'kept_procs', 'denials'}, ran)
+        self.assertFalse(ran & {'wait_commits', 'restart_waits', 'denials'}, ran)   # R14987: kept_procs is a board step
 
-    def test_sweep_runs_every_step(self):
+    def test_sweep_runs_no_step_only_the_selfcheck(self):
+        """R14987: the watchdog wake (clocks.SWEEP_S) is no step's trigger: it runs the self-check only."""
         self.gtick()
         self.gtick()
-        self.assertFalse(set(GIT_HEAVY) & self.gtick(advance=301.0))   # R14207: 5 minutes no longer sweeps
-        ran = self.gtick(advance=3600.0)           # the hourly safety net (clocks.SWEEP_S)
-        self.assertTrue(set(GIT_HEAVY) - {'stale_merges', 'deadline_waits'} <= ran, ran)
+        self.assertFalse(set(GIT_HEAVY) & self.gtick(advance=301.0))
+        ran = self.gtick(advance=3600.0)
+        self.assertIn('selfcheck', ran)
+        self.assertFalse(ran & EVENT_STEPS, ran)
+
+    def quiet(self):
+        self.gtick()
+        self.gtick()
+
+    def event_steps_after(self, emit, advance=10.0):
+        self.quiet()
+        emit()
+        return self.gtick(advance=advance) & EVENT_STEPS
+
+    def expected(self, trigger):
+        return {name for name, trig in clocks.STEPS if trig is not clocks.ALWAYS and trigger in trig}
+
+    def test_each_step_runs_on_each_of_its_events_alone(self):
+        """R14987 (R14491): only the event a step's input changes with -> that step runs in the gated tick, and the
+        steps without that trigger do not."""
+        from brickyard.resident import TURN_POKE_FILE, write_turn_poke
+        from brickyard.daemon import console
+        from brickyard.daemon.registry import runtime_dir
+        rt = runtime_dir(self.fam)
+
+        def control():
+            with open(os.path.join(rt, 'rewinds.json'), 'w', encoding='utf-8') as fh:
+                fh.write('{}\n')
+
+        def head():
+            with open(console.record_path(self.fam), 'w', encoding='utf-8') as fh:
+                fh.write('{"x": %r}\n' % self.now)
+        emits = {clocks.BOARD: lambda: self.board.post('request', 'user', 'scripts', 'a question'),
+                 clocks.TURN: lambda: write_turn_poke(os.path.join(rt, TURN_POKE_FILE)),
+                 clocks.CONTROL: control, clocks.HEAD: head}
+        for trigger, emit in emits.items():
+            with self.subTest(trigger=trigger):
+                self.assertEqual(self.event_steps_after(emit), self.expected(trigger))
+
+    def test_each_due_step_runs_when_its_moment_comes(self):
+        saved = clocks.due_moments
+        want = self.expected(clocks.DUE)
+        try:
+            self.quiet()
+            clocks.due_moments = lambda t: {name: t.now + 5.0 for name in want}
+            self.gtick()                    # keeps the moments
+            self.assertEqual(self.gtick(advance=10.0) & EVENT_STEPS, want)
+        finally:
+            clocks.due_moments = saved
+
+    def test_turn_end_alone_runs_merges(self):
+        """R14491 (R14384-1): only a turn end, while a branch could be merged: the merge step runs."""
+        from brickyard.resident import TURN_POKE_FILE, write_turn_poke
+        from brickyard.daemon.registry import runtime_dir
+        ran = self.event_steps_after(lambda: write_turn_poke(os.path.join(runtime_dir(self.fam), TURN_POKE_FILE)))
+        self.assertIn('merges', ran)
+
+    def test_no_step_depends_on_the_sweep(self):
+        for name, trig in clocks.STEPS:
+            self.assertTrue(trig is clocks.ALWAYS or (set(trig) - {clocks.SWEEP}), name)
+        self.assertNotIn(clocks.SWEEP, clocks.FULL)
 
     def test_turn_end_runs_the_turn_steps(self):
         from brickyard.resident import TURN_POKE_FILE, write_turn_poke
@@ -129,8 +189,42 @@ class RunsTests(unittest.TestCase):
         self.assertFalse(clocks.runs('deadline_waits', set(), due=None, now=100.0))
         self.assertFalse(clocks.runs('wait_commits', {clocks.BOARD}, now=1.0))
         self.assertTrue(clocks.runs('wait_commits', {clocks.HEAD}, now=1.0))
-        self.assertTrue(clocks.runs('kept_procs', {clocks.SWEEP}, now=1.0))
+        self.assertFalse(clocks.runs('kept_procs', {clocks.SWEEP}, now=1.0))     # R14987: the sweep runs no step
+        self.assertTrue(clocks.runs('kept_procs', {clocks.TURN}, now=1.0))
+        self.assertTrue(clocks.runs('merges', {clocks.TURN}, now=1.0))          # R14491
+        self.assertTrue(clocks.runs('kept_procs', {clocks.STARTUP}, now=1.0))
         self.assertTrue(clocks.runs('proposals', set(), now=1.0))
+
+    def tick_like(self, items=(), instances=(), data=None, rt=None):
+        from types import SimpleNamespace
+        recs = {r['id']: r for r in instances}
+        reg = SimpleNamespace(data=data or {}, instances=recs, active=lambda: list(recs.values()))
+        return SimpleNamespace(now=1000.0, pol={}, items={it['id']: it for it in items}, reg=reg, STALE_EVERY=600,
+                               rt=rt or SimpleNamespace())
+
+    def test_due_moments_of_the_steps_that_ran_only_on_the_sweep(self):
+        """R14987: eta_holds (the plan limit's reset), gate_waits (a recheck's deadline, counts of other families),
+        kept_procs (a pid that can not be waited on) and the idle health checks get moments of their own."""
+        from types import SimpleNamespace
+        t = self.tick_like(
+            items=[{'id': 'R1', 'seq': 1, 'state': 'claimed', 'instance': 'i1'},
+                   {'id': 'R2', 'seq': 2, 'state': 'done', 'recheck': {'on': ['count:board:3'], 't': 100.0,
+                                                                         'deadline_s': 50000}}],
+            instances=[{'id': 'i1', 'state': 'active', 'turn': {'running': False}, 'limit_cut': True}],
+            data={'plan_limit': {'until': 5000.0}, 'gate_waits_t': 900.0, 'kept_unwatched': True, 'kept_procs_t': 800.0,
+                  'health_t': 700.0},
+            rt=SimpleNamespace(health=lambda h: None))
+        due = clocks.due_moments(t)
+        self.assertEqual(due['eta_holds'], 5000.0)
+        self.assertEqual(due['gate_waits'], 900.0 + clocks.COUNT_EVERY)          # sooner than the deadline
+        self.assertEqual(due['kept_procs'], 800.0 + clocks.KEPT_POLL)
+        self.assertEqual(due[clocks.HEALTH_DUE], 700.0 + clocks.HEALTH_EVERY)
+        t.reg.instances['i1']['health_misses'] = 1
+        self.assertEqual(clocks.due_moments(t)[clocks.HEALTH_DUE], 700.0 + clocks.HEALTH_RETRY)
+        t.items['R2']['recheck'] = {'on': ['merges:2'], 't': 100.0, 'deadline_s': 600}
+        self.assertEqual(clocks.due_moments(t)['gate_waits'], 700.0)             # the recheck's own deadline
+        quiet = self.tick_like(instances=[{'id': 'i1', 'state': 'active', 'turn': {'running': True}}])
+        self.assertEqual(clocks.due_moments(quiet), {})
 
     def test_next_due_is_the_earliest_after(self):
         clocks.STATE[clocks._key('x')] = {'due': {'a': 50.0, 'b': 20.0, 'c': 5.0}}
