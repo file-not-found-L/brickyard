@@ -50,21 +50,40 @@ def coordinator_path(fdir):
     return os.path.join(_runtime(fdir), 'coordinator.json')
 
 
+_SHARE_TRIES = 20     # R15050: retries of a Windows sharing violation (PermissionError) on read / replace
+
+
 def _read(path, default):
-    try:
-        with open(path, encoding='utf-8') as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else default
-    except (OSError, ValueError):
-        return default
+    """R15050: on Windows, opening the file in the instant _write replaces it (an unlocked reader such as status())
+    fails with PermissionError; that is not a missing file (it read as 'no requests'), so retry briefly."""
+    for k in range(_SHARE_TRIES):
+        try:
+            with open(path, encoding='utf-8') as fh:
+                data = json.load(fh)
+            return data if isinstance(data, dict) else default
+        except PermissionError:
+            if k == _SHARE_TRIES - 1:
+                return default
+            time.sleep(0.005 * (k + 1))
+        except (OSError, ValueError):
+            return default
 
 
 def _write(path, data):
+    """Temp file + replace; on Windows the replace fails while a reader has the target open, so retry briefly
+    (as board_base.atomic_write)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    for k in range(_SHARE_TRIES):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if k == _SHARE_TRIES - 1:
+                raise
+            time.sleep(0.005 * (k + 1))
 
 
 def _hash(token):

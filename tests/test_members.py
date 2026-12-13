@@ -79,6 +79,34 @@ class MembersFileTest(unittest.TestCase):
         c = members.coordinator(self.f)
         self.assertEqual((c['mode'], c['public_url']), ('local', 'https://host.example.ts.net'))
 
+    def test_sharing_violation_is_not_a_missing_file(self):
+        """R15050: on Windows an unlocked read (status()) that opens cooperate.json while another thread's write
+        replaces it gets PermissionError; it read as 'no requests' (pending [] in the owner's view). And a replace
+        while a reader has the file open fails the same way: the write must still land."""
+        members.enable(self.f)
+        members.apply(self.f, members._coop(self.f)['code'], 'bob')
+        path = members.cooperate_path(self.f)
+        real_open, real_replace, hits = open, os.replace, []
+
+        def flaky_open(p, *a, **kw):
+            if p == path and not hits:
+                hits.append('open')
+                raise PermissionError(13, 'Access is denied', p)
+            return real_open(p, *a, **kw)
+        with mock.patch('builtins.open', flaky_open):
+            self.assertEqual([r['name'] for r in members._coop(self.f)['requests']], ['bob'])
+        self.assertEqual(hits, ['open'])
+
+        def busy_replace(src, dst):
+            if hits == ['open']:
+                hits.append('replace')
+                raise PermissionError(13, 'Access is denied', dst)
+            return real_replace(src, dst)
+        with mock.patch.object(members.os, 'replace', busy_replace):
+            members.disable(self.f)
+        self.assertEqual(hits, ['open', 'replace'])
+        self.assertFalse(members._coop(self.f)['enabled'])
+
 
 class RemoteConsoleTest(ServerBase):
     runtime = False
