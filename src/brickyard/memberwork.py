@@ -923,7 +923,9 @@ def list_view(fdir, member, body):
 # R14782: the Board methods the subcommands of cli.py call (its `ab` on the owner's machine goes through the service
 # in the next step); owner token only. fold = list / show / inbox read the folded board, touch = any write's lease.
 OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadline', 'note', 'record_cause',
-               'cancel_recheck', 'drop_merge', 'cancel', 'read', 'touch', 'fold', 'last_seq', 'hand_over')
+               'cancel_recheck', 'drop_merge', 'cancel', 'read', 'touch', 'fold', 'last_seq', 'hand_over',
+               # R14783: the owner's executor (boardport.RemoteBoard owner mode): alive/ marks, the model record
+               'alive', 'ran')
 
 
 def owner_call(fdir, member, body):

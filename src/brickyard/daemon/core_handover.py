@@ -75,7 +75,7 @@ class HandoverSteps:
                'the open threads' if held else 'handle the open threads: the wake your predecessor would have got')
         # R14733: a member's executor keeps the claims; successor() moves them to the new instance (never open)
         ho = write_handoff(self.board, wl, rec['id'], doing, nxt, threads=lines, notes=why,
-                           plan_dir=_posix(plan_dir_for(self.family_dir, wl)), release=not self.executor, moves=bool(self.executor))
+                           plan_dir=_posix(plan_dir_for(self.family_dir, wl)), release=not self.member_exec, moves=self.member_exec)
         self.refresh_board()
         rec['state'] = 'rotating'
         self.log('rotate', workload=wl, instance=rec['id'], reason=f'{why}; hand-off {ho["id"]}')
@@ -147,7 +147,7 @@ class HandoverSteps:
         new = self.start_instance(wl, w, reason='rotate', predecessor=rec['id'])
         if new is None:
             return
-        if self.executor and not self.dry:   # R14733: the predecessor's cards become the successor's, never open
+        if self.member_exec and not self.dry:   # R14733: the predecessor's cards become the successor's, never open
             try:
                 moved = self.board.move_claims(rec['id'], new['id'])
                 self.log('hand_over', workload=wl, instance=rec['id'], to=new['id'], items=moved)

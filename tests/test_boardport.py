@@ -784,6 +784,113 @@ class PortTests(unittest.TestCase):
             self.assertEqual((len(evs), items[rid]['state'], b.member), (1, 'open', None))
 
 
+class OwnerRoutes(HostRoutes):
+    """R14783: the same routes for the owner's token (members.OWNER): no member to add, Cooperate not needed."""
+
+    def __init__(self, fdir, clock):
+        from brickyard import members, memberwork
+        self.fdir, self.member, self.calls = fdir, members.OWNER, []
+        self.mw = memberwork
+        self.patch = unittest.mock.patch.object(
+            memberwork, '_board', lambda d: Board(os.path.join(d, '_board'), clock=clock))
+        self.patch.start()
+
+
+class OwnerExecutorTests(ExecutorBase):
+    """R14783 (R14508-3): the owner's executor is the same executor over the owner's own family folder: the board
+    service's routes with the owner token, the instances under their own names, the unassigned cards its work; while
+    it runs the daemon leaves the working half to it (ownerexec.running), both on the one registry."""
+
+    def setUp(self):
+        super().setUp()
+        self.host = Board(os.path.join(self.fam, '_board'), clock=lambda: self.now)   # the owner's own family
+        self.host.ensure()
+        self.api.patch.stop()
+        self.api = OwnerRoutes(self.fam, lambda: self.now)
+        self.addCleanup(self.api.patch.stop)
+        from brickyard import members
+        self.port = RemoteBoard({'url': 'http://127.0.0.1:1', 'family': 'fam', 'token': 't',
+                                 'member': members.OWNER}, clock=lambda: self.now, call=self.api)
+
+    def on_host(self, inst):
+        return inst
+
+    def daemon_tick(self, advance=60.0):
+        self.now += advance
+        return tick(self.fam, self.rt, now=self.now)
+
+    def executor_runs(self):
+        from brickyard.daemon import ownerexec
+        ownerexec.write_record(self.fam, ['test'])
+        self.addCleanup(ownerexec.drop_record, self.fam)
+
+    def test_claims_the_unassigned_cards_under_the_instances_own_names(self):
+        mine = self.card(assignee=None)
+        ann = self.card('ann card', assignee='ann')
+        self.tick()
+        items = self.host.fold()
+        self.assertEqual((items[mine]['state'], items[mine]['instance']), ('claimed', 'fake-1'))
+        self.assertEqual(items[ann]['state'], 'open')
+        rec = self.reg().instances['fake-1']
+        self.assertEqual(rec['preclaimed'], mine)
+        self.assertNotIn('AB_REMOTE', self.rt.calls[0].get('env') or {})    # the owner's `ab` reads its board
+        self.assertIsNone(self.reg().data.get('last_tick'))                  # the daemon's mark stays the daemon's
+        self.rt.finish('fake-1')
+        self.tick()
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'active')   # its claim is its own name's
+
+    def test_a_users_answer_wakes_its_asker_under_its_own_name(self):
+        rid = self.card(assignee=None)
+        self.tick()
+        q = self.host.post('request', 'user', 'scripts', 'which way?', instance='fake-1', parent=rid)['id']
+        self.rt.finish('fake-1')
+        self.tick()
+        self.host.done(q, 'user', 'A', force=True)
+        self.tick()
+        self.assertEqual(self.host.fold()[q]['delivered_to']['to'], 'instance:fake-1')
+
+    def test_a_members_proc_wait_is_not_the_owners_to_meet(self):
+        rid = self.card(assignee=None)
+        self.tick()
+        self.host.wait(rid, 'fake-1', ['proc:999999'], 'ran the job')
+        self.assertEqual(self.port.proc_gates(), {999999: [rid]})
+        self.host.claim(self.card('ann card', assignee='ann'), 'scripts', 'm.ann.x', extra={'member': 'ann'})
+        other = [i for i in self.host.fold().values() if i.get('instance') == 'm.ann.x'][0]['id']
+        self.host.wait(other, 'm.ann.x', ['proc:999998'], 'theirs')
+        self.assertEqual(self.port.proc_gates(), {999999: [rid]})
+
+    def test_the_daemon_leaves_the_working_half_to_a_running_owner_executor(self):
+        rid = self.card(assignee=None)
+        self.executor_runs()
+        self.daemon_tick()
+        self.assertEqual(self.host.fold()[rid]['state'], 'open')     # no start from the daemon while it runs
+        self.assertEqual([c for c in self.rt.calls if c['op'] == 'start'], [])
+        self.tick()
+        self.assertEqual(self.host.fold()[rid]['instance'], 'fake-1')
+        self.daemon_tick()                                            # the daemon keeps the executor's record
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'active')
+        self.assertIsNotNone(self.reg().data.get('last_tick'))
+
+    def test_without_an_owner_executor_the_daemon_runs_the_working_half_as_before(self):
+        from brickyard.daemon import ownerexec
+        rid = self.card(assignee=None)
+        ownerexec.write_record(self.fam, ['test'])
+        ownerexec.drop_record(self.fam)
+        self.assertFalse(ownerexec.running(self.fam))
+        self.daemon_tick()
+        self.assertEqual(self.host.fold()[rid]['state'], 'claimed')
+
+    def test_owner_config_reads_the_board_services_port_and_the_owner_token(self):
+        from brickyard import boardsvc, members
+        from brickyard.daemon import ownerexec
+        with self.assertRaises(ValueError):
+            ownerexec.owner_config(self.fam)
+        boardsvc.write_record(self.fam, '127.0.0.1', 4321)
+        cfg = ownerexec.owner_config(self.fam)
+        self.assertEqual((cfg['url'], cfg['member'], cfg['family']), ('http://127.0.0.1:4321', members.OWNER, 'fam'))
+        self.assertTrue(members.is_owner_token(self.fam, cfg['token']))
+
+
 import unittest.mock  # noqa: E402,F401
 
 if __name__ == '__main__':

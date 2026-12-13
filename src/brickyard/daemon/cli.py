@@ -239,6 +239,9 @@ def cmd_run(a, fdir):
                     print(f'{iso(e["t"])} ' + fmt_action(e), flush=True)
             except Busy as e:
                 print(f'daemon: {e}', file=sys.stderr, flush=True)
+                if not a.dry_run:     # R14783: the owner executor's tick holds the lock: try again shortly,
+                    time.sleep(1.0)   # not after the next wake (that may be an hour away)
+                    continue
             except Exception as e:   # keep running: one bad tick must not stop the family
                 Registry(fdir).log({'t': _now(), 'ts': iso(_now()), 'action': 'tick_error', 'error': repr(e)})
                 print(f'daemon: tick failed: {e!r}', file=sys.stderr, flush=True)
@@ -490,19 +493,31 @@ def cmd_executor(a, fdir):
             return 2
         if home.restart_due():           # the start's pull brought new code
             return launcher.RESTART
-    elif not a.remote:
-        print('executor: give --remote <settings file> or --member [runner.json]', file=sys.stderr)
+    elif not (a.remote or a.owner):
+        print('executor: give --owner, --remote <settings file> or --member [runner.json]', file=sys.stderr)
         return 2
     pol = load_policy(fdir, over)
     rt = make_runtime(a, pol)
-    port = RemoteBoard(remote_config(a.remote), clock=_now)
+    if a.owner:     # R14783: the owner's machine: the board service with the owner token (ownerexec)
+        from . import ownerexec
+        try:
+            port = RemoteBoard(ownerexec.owner_config(fdir), clock=_now)
+        except ValueError as e:
+            print(f'executor: {e}', file=sys.stderr)
+            return 2
+        if not (a.once or a.dry_run):
+            ownerexec.write_record(fdir, getattr(a, 'raw_argv', None) or sys.argv, launcher.child_of())
+    else:
+        port = RemoteBoard(remote_config(a.remote), clock=_now)
     port.code_head = head
     try:
         while True:
             err = None
             try:
                 _print_actions(tick(fdir, rt, dry_run=a.dry_run, policy=load_policy(fdir, over), port=port,
-                                    executor=True), a)
+                                    executor=True, lock_timeout=30.0), a)
+            except Busy as e:       # R14783: the owner's daemon holds the family's tick lock: the next round
+                print(f'executor: {e}', file=sys.stderr)
             except BoardError as e:
                 if a.once and home is None:
                     raise
@@ -522,6 +537,9 @@ def cmd_executor(a, fdir):
         if home is not None and not home.restarting:   # R10582: the console says "stopped" at once
             home.stopped = True
             home.save_status()
+        if a.owner and not (a.once or a.dry_run):      # R14783: the daemon takes the working half back
+            from . import ownerexec
+            ownerexec.drop_record(fdir)
 
 
 def cmd_status(a, fdir):
@@ -612,6 +630,9 @@ def _parser():
     s = sub.add_parser('executor', help="R14519: a member's executor: only the working half of the daemon, every "
                                         "board call over the host's /api/member/* (core_executor)")
     s.add_argument('--remote', help='JSON file: url, family, token, member (root optional)')
+    s.add_argument('--owner', action='store_true',
+                   help="R14783: the owner's machine: this family's board service with the owner token; while it "
+                        "runs the daemon leaves the working half to it (ownerexec)")
     s.add_argument('--member', nargs='?', const=os.path.join('~', '.brickyard', 'runner.json'), metavar='CONFIG',
                    help="R14531: a member's machine: set up from the runner's config (default "
                         "~/.brickyard/runner.json; memberhome)")

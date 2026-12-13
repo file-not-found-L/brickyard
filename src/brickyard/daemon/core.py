@@ -104,6 +104,12 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             port.root = self.p['board']
         self.executor = bool(executor)
         self.assignee = getattr(self.board, 'member', None)
+        # R14783: a member's executor (assignee set) vs the owner's (assignee None, ownerexec): what differs between
+        # them (card worktrees, AB_REMOTE files, own model picks, claims moved on rotation, restart waits asked of
+        # the host) follows this, the rest of the working half is the same code
+        self.member_exec = self.executor and self.assignee is not None
+        # R14783: the owner's executor runs, so this daemon leaves the working half to it (ownerexec)
+        self.split = False
         self.actions = []
         self.held_seen = set()
         self.unstarted = {}                      # R2658: {workload: why its ready work got no session this tick}
@@ -260,7 +266,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
     def drop_worktree(self, rec):
         """At the end of an instance whose worktree no successor took: remove it if clean and merged."""
         wt = rec.get('worktree')
-        if self.executor:     # R14569: a member's worktrees are its card's (core_executor)
+        if self.member_exec:     # R14569: a member's worktrees are its card's (core_executor)
             self.drop_card_trees(rec)
             if (wt or {}).get('card'):
                 return
@@ -412,7 +418,15 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             self.fired = clocks.fired(self.family_dir, self.now, seq0, turn0, self.items,
                                       max(self.pol['interval'] or 0, clocks.SWEEP_S))
             dues = clocks.dues(self.family_dir)
-        self.timed('observe', self.observe)
+        from . import ownerexec
+        self.split = ownerexec.running(self.family_dir)
+        if self.split:
+            # R14783: the working half (observe, EXECUTOR_STEPS, starts) is the owner executor's; its held actions
+            # (rotate:, wake:) stay held although this tick does not look at them
+            pre = tuple(clocks.HOLD_PREFIX.values())
+            self.held_seen.update(k for k in self.reg.data['held'] if k.startswith(pre))
+        else:
+            self.timed('observe', self.observe)
         self.timed('statuses', self.write_statuses)
         cpol = load_control_policy(self.family_dir, {'max_total': self.pol['max_total'],
                                                      'scale_by_backlog': int(bool(self.pol['scale_by_backlog'])),
@@ -435,6 +449,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             self.funnel_checks()     # R10626: at this process's start (and after a share switch, cooperate_switch_done)
         self.head_steps.clear()
         for name, _trig in clocks.STEPS:
+            if self.split and name in clocks.EXECUTOR_STEPS:
+                continue
             if self.gated and not clocks.runs(name, self.fired, dues.get(name), self.now):
                 # a held action of a step that did not look this tick is still held (prune_held drops unseen ones)
                 pre = clocks.HOLD_PREFIX.get(name)
@@ -447,7 +463,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         if self.head_steps and not self.dry:
             self.timed('head_kick', lambda: headclock.kick(self.family_dir, self.head_steps, self.head_view()))
         self.reg.prune_held(self.held_seen)
-        self.reg.data['not_started'] = self.unstarted
+        if not self.split:      # R14783: else the owner executor's starts write why work waits
+            self.reg.data['not_started'] = self.unstarted
         self.reg.data['last_tick'] = self.now
         if self.wants(clocks.NOTE_STATUSES):
             self.timed('instance_status', self.note_statuses)
@@ -460,7 +477,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             clocks.record(self.family_dir, self.now, seq0, turn0, self.items, self.fired, clocks.due_moments(self))
             # R14207: an instance process that ends (crash included) advances the turn token at once, so the
             # next tick checks it instead of the hourly sweep finding it
-            if getattr(self.rt, 'watch_processes', False):
+            if getattr(self.rt, 'watch_processes', False) and not self.split:   # R14783: else the executor's
                 tp = os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE)
                 self.timed('procwatch', lambda: procwatch.watch(procwatch.instance_pids(self.reg.active()),
                                                                 lambda: write_turn_poke(tp)))
@@ -503,6 +520,8 @@ def tick(family_dir, runtime, now=None, dry_run=False, policy=None, lock_timeout
         with FileLock(os.path.join(runtime_dir(family_dir), 'daemon.lock'), timeout=lock_timeout):
             if startup:
                 _retire_manual_note(family_dir)
+            # R14783: read the registry under the lock: the owner executor's ticks write the same file (ownerexec)
+            t.reg = Registry(family_dir, dry_run)
             return t.run()
     except LockTimeout:
         raise Busy(f'another daemon tick is running for {family_dir}') from None

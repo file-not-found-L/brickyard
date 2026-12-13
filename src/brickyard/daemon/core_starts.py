@@ -55,7 +55,7 @@ class StartSteps:
         pred = predecessor or (self.reg.instances.get(inst) or {}).get('predecessor')
         if pred:    # R4571: `handoff show/reclaim --latest` reads this one's hand-off, not the newest of all
             env[PRED_ENV] = pred
-        if self.executor:   # R14555: a member instance's `ab` and hooks go to the host (core_executor.remote_file)
+        if self.member_exec:   # R14555: a member instance's `ab` and hooks go to the host (core_executor.remote_file)
             env['AB_REMOTE'] = self.remote_file(inst, wt, kh, pred)
         return env
 
@@ -348,6 +348,8 @@ class StartSteps:
                     self.hold(pid, f'{CLASS_OF_KIND.get(p["kind"], p["kind"])}: the daemon does not act on '
                               f'`{p["kind"]}` proposals', p['summary'], p.get('workload'))
                 continue
+            if self.split and p['kind'] in ('start', 'scale'):
+                continue    # R14783: the owner executor starts the owner's cards (core_executor.executor_starts)
             by_user = p['state'] == 'approved' and p.get('decided_by') != 'policy'
             if not by_user and p['state'] == 'open' and p['kind'] in ('start', 'scale'):
                 by_user = self.carry_approval(p)
@@ -653,7 +655,7 @@ class StartSteps:
         # R3556: an item the user did not authorize (`modify: no`) gets no worktree
         ro = None if fix else self.unauthorized_start(wl, pred, will_pre)
         # R14569: on a member's executor a fresh instance's worktree is its card's (ab/<id>): made once it is claimed
-        per_card = bool(self.executor) and src is None
+        per_card = self.member_exec and src is None
         if not self.dry and not ro and not per_card:
             try:
                 wt = self.take_worktree(wl, inst, src)
@@ -713,7 +715,7 @@ class StartSteps:
             kh = self.knowledge_worktree(plan_dir, kcard, wl, inst)
             if kh:
                 env[kn.CARD_HOME_ENV] = kh
-                if self.executor:      # R14569: what the remote `ab done` pushes it from (knowledge_delivery)
+                if self.member_exec:      # R14569: what the remote `ab done` pushes it from (knowledge_delivery)
                     from .knowtrees import MEMBER_BRANCH, member_base
                     kinfo = {'path': kh, 'branch': MEMBER_BRANCH + kcard,
                              'base': member_base(kn.knowledge_repo(plan_dir))}
@@ -748,7 +750,7 @@ class StartSteps:
                             f'{pre["id"] if pre else predecessor} was worked on before), not the selected '
                             f'{self.account() or DEFAULT_ACCOUNT}')
         cli = False
-        if self.executor:   # R14570: a member's executor: this machine's own model and effort, never the card's
+        if self.member_exec:   # R14570: a member's executor: this machine's own model and effort, never the card's
             mdl, cli, eff, note = self.own_picks(acct, wl, inst)
             if note:        # the instance says the fallback in explain
                 first, brief = first + '\n\n' + note, brief + '\n\n' + note
@@ -877,7 +879,7 @@ class StartSteps:
         knowledge repository, or when git refuses (logged; the instance then reads and writes the main checkout)."""
         from . import knowtrees
         try:     # R14569: a member's executor names the branch ab/<id>, as the host takes it
-            return knowtrees.ensure(plan_dir, iid, run=self.git, member=bool(self.executor)) if plan_dir else ''
+            return knowtrees.ensure(plan_dir, iid, run=self.git, member=self.member_exec) if plan_dir else ''
         except RuntimeError as e:
             self.log('knowledge_worktree_failed', workload=wl, instance=inst, item=iid, error=str(e)[:300])
             return ''

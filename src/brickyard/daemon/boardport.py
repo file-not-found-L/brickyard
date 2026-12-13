@@ -61,8 +61,12 @@ class RemoteBoard:
     raising remote.RemoteError (tests pass a fake host); `local_ids()` -> the registry's instance ids."""
 
     def __init__(self, cfg, clock, call=None, local_ids=None):
+        from ..members import OWNER
         self.cfg = dict(cfg)
-        self.member = self.cfg['member']
+        # R14783: the owner's executor (owner token, ownerexec.owner_config): whole board, its instances keep their
+        # own names (no m.<member>. prefix, no wire()), and whose cards it starts is the unassigned ones (member None)
+        self.owner = self.cfg['member'] == OWNER
+        self.member = None if self.owner else self.cfg['member']
         self.clock = clock
         self._call = call
         self.local_ids = local_ids or (lambda: ())
@@ -81,15 +85,39 @@ class RemoteBoard:
         try:
             if self._call is not None:
                 return self._call(path, dict(body or {}))
-            return call(self.cfg, path, body)
+            try:
+                return call(self.cfg, path, body)
+            except RemoteError as e:
+                # R14783: the owner's board service got a new port when it restarted: read its record once more
+                if not (self.owner and self.cfg.get('fdir') and getattr(e, 'code', 4) == 5):
+                    raise
+                from .ownerexec import owner_config
+                try:
+                    self.cfg.update(owner_config(self.cfg['fdir']))
+                except ValueError:
+                    raise e from None
+                return call(self.cfg, path, body)
         except RemoteError as e:
             if getattr(e, 'code', 4) == 3:
                 raise Conflict(str(e)) from None
             raise BoardError(str(e)) from None
 
+    def owner_call(self, method, *args, **kwargs):
+        """R14783: one Board method on the host's board (/api/member/call, memberwork.OWNER_CALLS): the owner only."""
+        if not self.owner:
+            self._host_only(method)
+        return self.call('/api/member/call', {'method': method, 'args': list(args), 'kwargs': kwargs}).get('value')
+
     # ---------- instance names
+    def w(self, inst):
+        """-> the host's name part of local instance `inst`: the owner's as it is, a member's wire()."""
+        return str(inst) if self.owner else wire(inst)
+
     def _ours(self):
-        return {f'm.{self.member}.{wire(i)}': i for i in set(self.local_ids()) | self._mine}
+        ids = set(self.local_ids()) | self._mine
+        if self.owner:
+            return {i: i for i in ids}
+        return {f'm.{self.member}.{wire(i)}': i for i in ids}
 
     @staticmethod
     def _loc(name, ours):
@@ -114,12 +142,11 @@ class RemoteBoard:
                          for r in d['runs']]
         return d
 
-    @staticmethod
-    def _inst(inst):
-        """-> the `instance` field of a call: ours by its wire name, None for the executor itself."""
+    def _inst(self, inst):
+        """-> the `instance` field of a call: ours by its host name, None for the executor itself."""
         if not inst or inst in ('daemon', 'auto') or str(inst).startswith('m.'):
             return None
-        return wire(inst)
+        return self.w(inst)
 
     # ---------- reading
     def load(self, now=None):
@@ -145,19 +172,23 @@ class RemoteBoard:
         return self.seq
 
     def alive(self):
-        return {}
+        """The owner's executor: the board's alive/ marks (last_activity, member_live); a member's: none."""
+        return dict(self.owner_call('alive') or {}) if self.owner else {}
 
     def exists(self):
         return True
 
     # ---------- the calls of the executor's steps
     def claim(self, item_id, by, instance, lease_s=None, expect='open', extra=None):
-        got = self.call('/api/member/claim', {'id': item_id, 'instance': wire(instance)})
+        body = {'id': item_id, 'instance': self.w(instance)}
+        if self.owner:      # R14783: Board.claim's own arguments (memberwork.owner_claim)
+            body.update({'as': by, 'lease_s': lease_s, 'steal': expect == 'claimed', 'extra': extra})
+        got = self.call('/api/member/claim', body)
         self._mine.add(instance)
         return got
 
     def release(self, item_id, instance):
-        return self.call('/api/member/release', {'id': item_id, 'instance': wire(instance)})
+        return self.call('/api/member/release', {'id': item_id, 'instance': self.w(instance)})
 
     def touch(self, instance):
         try:
@@ -166,7 +197,7 @@ class RemoteBoard:
             pass
 
     def heartbeat(self, instances):
-        ids = [wire(i) for i in instances if i]
+        ids = [self.w(i) for i in instances if i]
         return self.call('/api/member/heartbeat', {'instances': ids}) if ids else {}
 
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None,
@@ -187,7 +218,7 @@ class RemoteBoard:
         """= Board.hand_over: -> True when the answer to `qid` is (now) `to`'s."""
         def w(x):
             if isinstance(x, str) and x.startswith('instance:'):
-                return 'instance:' + wire(x[9:])
+                return 'instance:' + self.w(x[9:])
             return x
         return bool(self.call('/api/member/deliver', {'id': qid, 'to': w(to), 'via': w(via)}).get('handed'))
 
@@ -195,14 +226,18 @@ class RemoteBoard:
         """R14733: every card instance `src` holds becomes `dst`'s in one host write each (/api/member/hand_over,
         Board.claim expect='claimed'): a rotation successor takes its predecessor's cards without them going back
         to the queue. -> the ids moved."""
-        got = self.call('/api/member/hand_over', {'from_instance': wire(src), 'to_instance': wire(dst)})
+        got = self.call('/api/member/hand_over', {'from_instance': self.w(src), 'to_instance': self.w(dst)})
         return list(got.get('moved') or [])
 
     def proc_gates(self):
+        """As Board.proc_gates: a pid means nothing across machines, so each machine's executor meets only its own
+        instances' proc: waits (the owner's: no member's m.* ones; a member's host rows are theirs already)."""
         out = {}
         for it in self.fold().values():
             w = it.get('waiting')
             if it['state'] != 'claimed' or not w:
+                continue
+            if self.owner and str(w.get('instance') or '').startswith('m.'):
                 continue
             for on in w.get('on') or ():
                 if on.startswith('proc:') and on not in (w.get('resolved') or ()):
@@ -214,11 +249,16 @@ class RemoteBoard:
 
     def resolve_restart(self, item_id, head):
         """R14600: this executor runs the code of `head`: the host meets card `item_id`'s restart:daemon when that
-        code has the card's change (memberwork.resolve_restart) -> its reply {id, met, state, why?}."""
+        code has the card's change (memberwork.resolve_restart) -> its reply {id, met, state, why?}. The owner's
+        restart waits are the host daemon's own (core_waits), never asked here."""
+        if self.owner:
+            self._host_only('resolve_restart')
         return self.call('/api/member/resolve_restart', {'id': item_id, 'head': head})
 
     def ran(self, item_id, instance, model, effort):
-        return None     # R14213's model record: the host has no call for it yet (a record only)
+        """R14213's model record: the owner's goes on the board as on the daemon's; a member's none (each person's
+        own setting)."""
+        return self.owner_call('ran', item_id, instance, model, effort) if self.owner else None
 
     def _host_only(self, name):
         raise NotImplementedError(f'{name}: the host daemon\'s work, not part of the executor protocol')

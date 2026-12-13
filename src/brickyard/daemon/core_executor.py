@@ -82,9 +82,14 @@ class ExecutorSteps:
         self.timed('statuses', self.write_statuses)
         for name in clocks.EXECUTOR_STEPS:
             self.timed(name, getattr(self, name))
+        if not self.member_exec:
+            # R14783: the owner's registry is the daemon's too: its held actions (proposals, merges ...) are not
+            # this tick's to drop, and `last_tick` stays the daemon's (memberwork.merge_state reads it)
+            pre = tuple(clocks.HOLD_PREFIX.values())
+            self.held_seen.update(k for k in self.reg.data['held'] if not k.startswith(pre))
         self.reg.prune_held(self.held_seen)
         self.reg.data['not_started'] = self.unstarted
-        self.reg.data['last_tick'] = self.now
+        self.reg.data['executor_tick' if not self.member_exec else 'last_tick'] = self.now
         self.timed('remote_files', self.sweep_remote_files)
         self.timed('instance_status', self.note_statuses)
         self.timed('statuses', self.write_statuses)
@@ -114,7 +119,7 @@ class ExecutorSteps:
         return instance_file(path, self.board.cfg, wire(inst), **extra)
 
     def drop_remote(self, inst):
-        if not self.executor or self.dry:
+        if not self.member_exec or self.dry:
             return
         try:
             os.remove(self.remote_path(inst))
@@ -156,8 +161,10 @@ class ExecutorSteps:
         """Claim this member's ready cards for fresh instances while this machine's policy allows (module doc)."""
         if not self.executor:
             return
+        # R14783: a card to the user is unassigned too (the owner's executor's assignee is None): never claimed
         wls = sorted({i['to'] for i in self.items.values() if i['kind'] in CLAIMABLE and i['state'] == 'open'
-                      and (i.get('assignee') or None) == self.assignee and deps_done(i, self.items)})
+                      and i['to'] in self.wls and (i.get('assignee') or None) == self.assignee
+                      and deps_done(i, self.items)})
         for wl in wls:
             for _ in range(len(self.ready(wl))):
                 if not self.ready(wl):
@@ -184,7 +191,7 @@ class ExecutorSteps:
         asked about with this head and refused is not asked again until the executor runs other code (a restart
         on a newer master, which a member's runner / launcher does)."""
         head = getattr(self.board, 'code_head', None)
-        if not self.executor or self.dry or not head or not hasattr(self.board, 'resolve_restart'):
+        if not self.member_exec or self.dry or not head or not hasattr(self.board, 'resolve_restart'):
             return
         asked = self.reg.data.setdefault('restart_asked', {})
         live = set()
@@ -290,7 +297,7 @@ class ExecutorSteps:
         """The card worktrees (code and knowledge) that stayed at an instance's end, or whose removal failed (a
         folder Windows held open), go once their card is done or cancelled and no live instance works in them.
         A failure is logged once per folder and message."""
-        if not self.executor or self.dry:
+        if not self.member_exec or self.dry:
             return
         from . import knowtrees
         paths, kcards = self._busy()
