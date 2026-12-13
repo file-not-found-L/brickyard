@@ -701,6 +701,30 @@ class PreclaimTests(Base):   # R240: the daemon claims the item for the instance
         self.tick()
         self.assertEqual(len(self.rt.started()), 2)    # not left to the stopped one as a 'free' slot
 
+    def test_console_attach_to_idle_unclaimed_saves_its_stop(self):   # R15193 (R15183/R15188's false alarm)
+        """The console's attach runs observe, which ends the idle instance with no claim, then refuses it as not
+        active and saves nothing: the stop was logged and its worktree dropped, but the registry kept `active`,
+        so the next health check recorded it failed "resident process gone". finish() saves its own change."""
+        from brickyard.ui import actions
+        x, inst = self._holder()
+        self.board.done(x, inst, result='settled by the board')
+        self.now += M
+        with self.assertRaises(Exception) as cm:
+            actions.attach(self.fam, self.rt, inst, 'hello', now=self.now)
+        self.assertIn('only active instances', str(cm.exception))
+        self.assertEqual(self.reg().data['instances'][inst]['state'], 'stopped')
+
+    def test_tick_step_raising_after_observe_keeps_its_stop(self):   # R15193
+        """A step after observe raising skips the tick's end-of-tick save: an instance observe ended stays stopped."""
+        x, inst = self._holder()
+        self.board.done(x, inst, result='settled by the board')
+        with mock.patch('brickyard.daemon.core.Tick.write_statuses', side_effect=RuntimeError('boom')):
+            try:
+                self.tick()
+            except RuntimeError:
+                pass
+        self.assertEqual(self.reg().data['instances'][inst]['state'], 'stopped')
+
     def test_no_item_to_claim_starts_no_instance(self):
         """R7216: with nothing to claim (here Desired asks for warm instances and the queue is empty) no instance
         starts: it used to start and look in the inbox itself, and found nothing there either. A `preclaim` key

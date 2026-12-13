@@ -293,6 +293,11 @@ class LifecycleSteps:
         self.drop_worktree(rec)
         self.clear_pointers(rec)
         self.drop_remote(rec['id'])     # R14555: a member instance's AB_REMOTE file (it holds the token)
+        # R15193: the stop above cannot be undone (process stopped, logged, worktree gone), so its state is saved
+        # here, not left to a caller's later save: the console's attach refuses a no-longer-active instance and a
+        # tick step raising after observe both skip that save, and the next health check then read `active` with
+        # no process and recorded it failed "resident process gone" (R15183). Registry.save is a no-op in dry run.
+        self.reg.save()
 
     def clear_pointers(self, rec):
         """R1169: remove the pln registry/pointer files the instance armed (only ones naming its plan)."""
