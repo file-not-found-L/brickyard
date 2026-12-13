@@ -129,49 +129,55 @@ def sessions(snap, runtime=None):
             continue
         reg_by_wl.setdefault(r['workload'], []).append(r)
     daemon = _daemon(snap)
+
+    def inst_row(r):
+        """One daemon instance as the column shows it (a workload in the spec or not: R14736, a member's executor
+        folder has no spec, its workloads are the host's)."""
+        st = snap.status_by.get(r['id']) or {}
+        turn = dict(r.get('turn') or {})
+        if turn.get('running') and runtime is not None:
+            try:
+                if not runtime.alive(r['handle']):   # ended; the daemon records it at its next tick
+                    turn.update(running=False, unrecorded=True)
+            except Exception:
+                pass
+        return {
+            'id': r['id'], 'name': r.get('name'), 'source': 'daemon', 'state': r['state'], 'kind': r.get('kind'),
+            'turn': turn, 'context_pct': r.get('context_pct'), 'tokens': r.get('tokens'),
+            'cost_usd': r.get('cost_usd'), 'usd_today': _usd_today(snap, r['id']), 'last_error': r.get('last_error'),
+            'stop_reason': r.get('stop_reason'), 'last_t': max(x for x in (turn.get('ended_t'), turn.get('started_t'),
+                                                                           st.get('t'), 0) if x is not None),
+            # R5606: the daemon's own `daemon: <state>` note repeats the state badge: not shown (the status
+            # file keeps it, reconcile reads that prefix); a note the instance wrote itself still shows
+            'claims': _claims_of(snap, r['id']),
+            'note': None if str(st.get('note') or '').startswith('daemon:') else st.get('note'),
+            'status': st.get('state'),
+            # R5607: what it runs on: its own model (picked on its card), else the account default (flagged)
+            'model': r.get('model') or daemon.get('model'), 'model_default': not r.get('model'),
+            'effort': r.get('effort'),
+            'stale': st.get('stale'), 'attachable': r['state'] == 'active' and runtime is not None,
+            'history': runtime is not None,
+            'processes': procs_of(r['id']), 'actions': acts_of(r['id']),
+            'port': (r.get('handle') or {}).get('port') or r.get('port'),
+            'mode': (r.get('handle') or {}).get('mode'),
+            # R343: Stop (any live one) / Clear (a failed one); what it held and when it last answered
+            'stoppable': r['state'] not in ('stopping', 'stopped', 'failed'),
+            'clearable': r['state'] == 'failed', 'stop_by': r.get('stop_by'), 'gone': r.get('gone'),
+            'health_ok_t': r.get('health_ok_t'),
+            # R8254: working / background / waiting / idle / ended, worked out by the daemon only
+            'activity': r.get('status'),
+            'asking': _asking_of(snap, r['id'], turn, now) if r['state'] == 'active' else [],
+        }
+
+    def regs_of(wl):
+        return sorted(reg_by_wl.get(wl, []), key=lambda r: (r.get('started_t') or 0, r['id']))
     wls = []
     seen_wl = set()
     for w in snap.view['workloads']:
         seen_wl.add(w['name'])
         if w['name'] in snap.human:
             continue   # people are not sessions; what waits on them is in the waiting column
-        insts = []
-        for r in sorted(reg_by_wl.get(w['name'], []), key=lambda r: (r.get('started_t') or 0, r['id'])):
-            st = snap.status_by.get(r['id']) or {}
-            turn = dict(r.get('turn') or {})
-            if turn.get('running') and runtime is not None:
-                try:
-                    if not runtime.alive(r['handle']):   # ended; the daemon records it at its next tick
-                        turn.update(running=False, unrecorded=True)
-                except Exception:
-                    pass
-            insts.append({
-                'id': r['id'], 'name': r.get('name'), 'source': 'daemon', 'state': r['state'], 'kind': r.get('kind'),
-                'turn': turn, 'context_pct': r.get('context_pct'), 'tokens': r.get('tokens'),
-                'cost_usd': r.get('cost_usd'), 'usd_today': _usd_today(snap, r['id']), 'last_error': r.get('last_error'),
-                'stop_reason': r.get('stop_reason'), 'last_t': max(x for x in (turn.get('ended_t'), turn.get('started_t'),
-                                                                               st.get('t'), 0) if x is not None),
-                # R5606: the daemon's own `daemon: <state>` note repeats the state badge: not shown (the status
-                # file keeps it, reconcile reads that prefix); a note the instance wrote itself still shows
-                'claims': _claims_of(snap, r['id']),
-                'note': None if str(st.get('note') or '').startswith('daemon:') else st.get('note'),
-                'status': st.get('state'),
-                # R5607: what it runs on: its own model (picked on its card), else the account default (flagged)
-                'model': r.get('model') or daemon.get('model'), 'model_default': not r.get('model'),
-                'effort': r.get('effort'),
-                'stale': st.get('stale'), 'attachable': r['state'] == 'active' and runtime is not None,
-                'history': runtime is not None,
-                'processes': procs_of(r['id']), 'actions': acts_of(r['id']),
-                'port': (r.get('handle') or {}).get('port') or r.get('port'),
-                'mode': (r.get('handle') or {}).get('mode'),
-                # R343: Stop (any live one) / Clear (a failed one); what it held and when it last answered
-                'stoppable': r['state'] not in ('stopping', 'stopped', 'failed'),
-                'clearable': r['state'] == 'failed', 'stop_by': r.get('stop_by'), 'gone': r.get('gone'),
-                'health_ok_t': r.get('health_ok_t'),
-                # R8254: working / background / waiting / idle / ended, worked out by the daemon only
-                'activity': r.get('status'),
-                'asking': _asking_of(snap, r['id'], turn, now) if r['state'] == 'active' else [],
-            })
+        insts = [inst_row(r) for r in regs_of(w['name'])]
         reg_ids = {i['id'] for i in insts}
         for s in w['instances']:
             dr = snap.reg.instances.get(s['instance'], {})
@@ -198,11 +204,9 @@ def sessions(snap, runtime=None):
             'kept': [_proc_out(p) for p in own.get('kept', {}).get(w['name'], [])],
         })
     extra = set(own['orphans']) | set(own['procs_only']) | set(own.get('kept', {}))
-    extra |= {wl for wl, recs in reg_by_wl.items() if any(r['state'] not in ('stopped', 'failed') for r in recs)}
+    extra |= set(reg_by_wl)   # R14736: an instance of a workload not in the spec shows as one that is
     for wl in sorted(extra - seen_wl):
-        insts = [{'id': r['id'], 'name': r.get('name'), 'source': 'daemon', 'state': r['state'], 'turn': r.get('turn'),
-                  'claims': [], 'attachable': False, 'processes': procs_of(r['id']), 'actions': acts_of(r['id'])}
-                 for r in reg_by_wl.get(wl, []) if r['state'] not in ('stopped', 'failed')]
+        insts = [inst_row(r) for r in regs_of(wl)]
         insts += [_procs_only_inst(snap, i, procs_of(i)) for i in own['procs_only'].get(wl, [])]
         wls.append({'name': wl, 'in_spec': False, 'kind': None, 'executor': None, 'desired': None, 'max': None,
                     'live': 0, 'context_pct': None, 'last_activity': None, 'ready': [], 'waiting': [],

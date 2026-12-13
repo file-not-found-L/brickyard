@@ -716,6 +716,18 @@ def console_status(config=None, clock=time.time):
             'age_s': round(age)}
 
 
+def console_family_dir(status):
+    """R14736 (R14532-2): the executor's family folder (home/<family>: its registry, briefs and turn records) that
+    console_status `status` names, for the member's own console to show its instances; None before the executor
+    wrote a status there or when the folder is gone."""
+    st = (status or {}).get('status') or {}
+    fam, home = st.get('family'), (status or {}).get('home')
+    if not isinstance(fam, str) or not fam or not home or '/' in fam or '\\' in fam or fam in ('.', '..'):
+        return None
+    d = os.path.join(home, fam)
+    return d if os.path.isdir(d) else None
+
+
 def show_status(home, out=print):
     try:
         with open(os.path.join(home, 'status.json'), encoding='utf-8') as fh:

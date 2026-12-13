@@ -256,6 +256,55 @@ class MemberHostTest(ServerBase):
         self.assertFalse(memberhome.console_status()['running'])
         self.assertEqual(self.c.get('/api/runner', headers={'X-Forwarded-For': '203.0.113.9'})[0], 403)
 
+    def test_console_shows_the_executors_instances_and_their_turns(self):
+        """R14736 (R14532-2): the member's own console lists the instances of its executor's family folder
+        (home/<family>/_runtime) as the owner's sessions, with their turns and the steps of the one in flight;
+        a member token over the host's address gets none of it."""
+        from brickyard.runtime import FakeRuntime
+        from brickyard.ui.server import App
+        cfgfile = os.path.join(self.tmp.name, 'runner.json')
+        mock.patch.object(memberhome, 'CONFIG', cfgfile).start()
+        mock.patch.dict(memberhome.DEFAULTS, home=os.path.join(self.tmp.name, 'no-runner-home')).start()
+        self.addCleanup(mock.patch.stopall)
+        code, none, _ = self.c.get('/api/runner/sessions')
+        self.assertEqual((code, none['family_dir'], none['sessions']), (200, None, None))
+        self.assertEqual(self.c.get('/api/runner/attach?instance=x')[0], 404)
+        with open(cfgfile, 'w', encoding='utf-8') as fh:
+            json.dump({'home': self.home}, fh)
+        h = memberhome.Home(memberhome.load_config(cfgfile, dict(self.hcfg)), out=lambda s: None)
+        os.makedirs(h.fdir)
+        rt = FakeRuntime()   # the runtime the executor's policy names (Families.factory loads it from the policy)
+        self.srv.families.factory = lambda d: App(d, rt)
+        inst = 'alice-pc-scripts-1'
+        handle = rt.start(inst, 'scripts', 'work R1 for the host', h.fdir, {})
+        rt.history[inst][-1]['steps'] = [{'kind': 'text', 'text': 'reading the card'}]
+        reg = Registry(h.fdir)
+        reg.instances[inst] = {'id': inst, 'workload': 'scripts', 'state': 'active', 'handle': handle,
+                               'started_t': time.time(), 'turn': {'n': 1, 'running': True, 'started_t': time.time()},
+                               'kcard': 'R1'}
+        reg.save()
+        h.after_tick(None, every_s=30)
+        code, res, _ = self.c.get('/api/runner/sessions')
+        self.assertEqual(code, 200, res)
+        self.assertEqual(os.path.normcase(res['family_dir']), os.path.normcase(h.fdir))
+        rows = [i for w in res['sessions']['workloads'] for i in w['instances']]
+        self.assertEqual([(i['id'], i['source'], i['attachable']) for i in rows], [(inst, 'daemon', True)])
+        self.assertEqual([i['id'] for i in res['attach']['instances']], [inst])
+        code, v, _ = self.c.get(f'/api/runner/attach?instance={inst}')
+        self.assertEqual(code, 200, v)
+        self.assertEqual([(t['n'], t['sent'], t['running']) for t in v['turns']], [(1, 'work R1 for the host', True)])
+        self.assertFalse(v['can_send'])   # read only: the executor sends its turns
+        code, st, _ = self.c.get(f'/api/runner/steps?instance={inst}&n=1')
+        self.assertEqual((code, st['steps']), (200, [{'kind': 'text', 'text': 'reading the card'}]))
+        rt.finish(inst, result='handed in R1')
+        self.assertEqual(self.c.get(f'/api/runner/attach?instance={inst}')[1]['turns'][0]['reply'], 'handed in R1')
+        # the host's console: a member token over the shared address is refused, the owner's own sessions stay apart
+        far = {'X-Forwarded-For': '203.0.113.9', 'Authorization': f'Bearer {self.tok}'}
+        for path in ('/api/runner/sessions', f'/api/runner/attach?instance={inst}',
+                     f'/api/runner/steps?instance={inst}&n=1'):
+            self.assertEqual(self.c.get(path + ('&' if '?' in path else '?') + 'family=fam', headers=far)[0], 403, path)
+        self.assertEqual(self.c.get('/api/sessions?family=fam', headers=far)[0], 403)
+
 
 class SelfUpdateTest(unittest.TestCase):
     """R14574 (R10306-1 / R10306-3 / R14214): the executor runs the clone's brickyard and restarts on new code the

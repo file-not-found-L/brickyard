@@ -126,6 +126,11 @@ POST /api/assign           {id, member|null}          owner only: whose runner w
 
 R10582 (R10564-5): GET /api/runner, owner only, no family: this machine's member runner (memberhome.console_status:
 running?, cards in hand, the last call to the host), shown in the Sessions column beside a shared board.
+R14736 (R14532-2): GET /api/runner/sessions | /api/runner/attach?instance= | /api/runner/steps?instance=&n=, owner
+only, no family: the instances of that executor's family folder (memberhome.console_family_dir: home/<family>) as
+/api/sessions, /api/attach and /api/steps show the owner's own (views.sessions / attach_view / turn_steps), read
+only. Answered by this machine's console from this machine's files; nothing goes to the host, and the host's console
+refuses every remote caller (a member token too) these routes, as /api/runner.
 """
 import hashlib
 import json
@@ -168,7 +173,8 @@ MEMBER_RUNNER = set(memberwork.ROUTES) | {memberwork.VERSION_PATH}
 # and the owner's Cooperate controls, refused to any remote caller (403) even with a member token
 JOIN_PUBLIC = {'/api/join/apply', '/api/join/claim'}
 JOIN_MAX_BODY = 4096
-OWNER_ONLY = {'/api/cooperate', '/api/runner'}
+RUNNER_VIEWS = {'/api/runner/sessions', '/api/runner/attach', '/api/runner/steps'}   # R14736
+OWNER_ONLY = {'/api/cooperate', '/api/runner'} | RUNNER_VIEWS
 MAX_BODY = 48 << 20   # headroom for base64 image attachments on /api/submit & /api/quote (R2820, R2855); plain actions are tiny
 CODE_HTTP = {2: 400, 3: 409, 4: 404}
 CTYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}   # not the OS registry
@@ -573,6 +579,19 @@ class Families:
         raise actions.ControlError(f'no board family {name!r} (home {self.home.fdir}, siblings, or '
                                    f'a registered family_root)')
 
+    def runner_app(self, d):
+        """R14736: the App of this machine's member executor folder `d` (None: none), built once by `factory` as a
+        sibling's (its runtime from the policy, as the executor ticks with); not a family the picker lists."""
+        if not d:
+            return None
+        key = os.path.normcase(os.path.abspath(d))
+        with self.lock:
+            if key not in self.apps:
+                a = self.factory(d)
+                a.proc_table = self.home.proc_table
+                self.apps[key] = a
+            return self.apps[key]
+
     _LAST_USED = {}   # board.jsonl path -> ((mtime_ns, size), t), see last_used
 
     @staticmethod
@@ -853,6 +872,8 @@ def make_handler(fams):
                 return self._err(403, 'bad Host header')
             if u.path in STATIC_FILES:
                 return self._static(STATIC_FILES[u.path])
+            if u.path in RUNNER_VIEWS:   # R14736: this machine's executor folder, never a family's or the host's
+                return self._guard(lambda: self._send(200, self._runner_view(u.path, q)))
             if u.path == '/api/events':   # R14211: before the shared forward: a shared board's stream is relayed
                 return self._events(q.get('family'), u.query, member)
             if not member and sharedproxy.local_of(q.get('family')):   # R10564-2: the joined host's board
@@ -1060,6 +1081,24 @@ def make_handler(fams):
                 got = views.card_titles(snap, [c for _, c in pairs])['titles']
                 out.update({raw: got[c] for raw, c in pairs if c in got})
             return {'titles': out}
+
+        def _runner_view(self, path, q):
+            """R14736: GET /api/runner/* (module doc) on the App of this machine's executor folder (fams.runner_app);
+            no folder yet: sessions answer {family_dir: None}, attach / steps 404."""
+            app = fams.runner_app(memberhome.console_family_dir(memberhome.console_status()))
+            if path == '/api/runner/sessions':
+                if app is None:
+                    return {'family_dir': None, 'sessions': None, 'attach': None}
+                snap = app.snap()
+                return {'family_dir': app.fdir, 'sessions': views.sessions(snap, app.runtime),
+                        'attach': dict(app.attach_status(), instances=views.attachable(snap, app.runtime))}
+            if app is None:
+                raise actions.ControlError('no executor on this machine has run yet')
+            if path == '/api/runner/steps':
+                return self._steps(app, q)
+            v = self._attach_view(app, q)
+            v['can_send'] = False   # read only: the executor sends its instances' turns, not this console
+            return v
 
         def _steps(self, app, q):
             inst, n = q.get('instance'), q.get('n')

@@ -2020,8 +2020,10 @@ class MemberSeesNoPlanFilesTest(ServerBase):
     def test_page_copes_without_owner_parts(self):
         with open(os.path.join(SRC, 'brickyard', 'ui', 'static', 'app.js'), encoding='utf-8') as fh:
             js = fh.read()
-        for s in ('if (st.member) return memberSessions();', "const list = (st.attach && st.attach.instances) || [];",
-                  'if (!st || !st.attach) return;'):
+        # R14736: a member's attach drawer lists only this machine's executor instances (S.runnerSess), never st.attach
+        for s in ('if (st.member) return memberSessions();', "const list = (attachOf(st) || {}).instances || [];",
+                  "return st && st.member ? ((S.runnerSess || {}).attach || null) : (st && st.attach) || null;",
+                  'if (!at) return;'):
             self.assertIn(s, js)
 
 

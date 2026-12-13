@@ -1433,14 +1433,26 @@ const HOW = {
 // R10582 (R10564-5): above that, the member's own runner on this machine: GET /api/runner, answered by the console
 // the page came from, never forwarded (no ?family=); the host's console answers a member 403, so a page opened on
 // the host shows no runner card. Only the local console can answer this.
+// R14736 (R14532-2): with it, that executor's instances (GET /api/runner/sessions: its family folder read the way
+// the owner's sessions are, views_sessions) and a read-only attach drawer on /api/runner/attach and /api/runner/steps
+// (S.attachLocal). Fetched without ?family= and without a token: the local console answers, nothing goes to the host.
+async function localApi(path) {
+  const r = await fetch(path);
+  let data = null;
+  try { data = await r.json(); } catch (e) { data = { error: 'bad response (' + r.status + ')' }; }
+  if (!r.ok) throw new Error(data && data.error || ('HTTP ' + r.status));
+  return data;
+}
 async function runnerPoll() {
   if (TOKEN) return;
-  let r = null;
+  let r = null, rs = null;
   try { const res = await fetch('/api/runner'); r = res.ok ? await res.json() : null; } catch (e) { r = null; }
-  const sig = JSON.stringify(r);
+  if (r && r.status) { try { rs = await localApi('/api/runner/sessions'); } catch (e) { rs = null; } }
+  if (S.attachLocal && !$('#attach').hidden && S.attachInst) loadAttach();   // its turns move on each executor tick
+  const sig = JSON.stringify([r, rs]);
   if (sig === S.runnerSig) return;
-  S.runner = r; S.runnerSig = sig;
-  if (S.state && S.state.member) memberSessions();
+  S.runner = r; S.runnerSess = rs; S.runnerSig = sig;
+  if (S.state && S.state.member) { memberSessions(); attachOptions(S.state); }
 }
 function runnerCard(r) {
   if (!r) return '';
@@ -1463,10 +1475,23 @@ function runnerCard(r) {
     (r.running ? '' : `<div class="muted small">${st.stopped ? 'It was stopped.' : 'Its status file is stale: it is not running.'} Start it with <code>python -m brickyard.runner run</code></div>`) +
     '</div>';
 }
+// R14736: the executor's instances, one card per workload, each row the owner's session row (instBlock) without
+// Stop / Clear (those act on the owner's daemon)
+function runnerSessionsCard(rs) {
+  const s = rs && rs.sessions;
+  if (!s) return '';
+  const wls = s.workloads.filter(w => w.instances.length);
+  const n = wls.reduce((k, w) => k + w.instances.length, 0);
+  const head = `<div class="card"><div class="head"><span class="title">Your instances</span><span class="pill">${n}</span>` +
+    `<span class="muted small" title="${esc(rs.family_dir || '')}">on this machine · not sent to the host</span></div>`;
+  if (!n) return head + '<div class="inst muted">no instance running</div></div>';
+  return head + wls.map(w => (wls.length > 1 ? `<div class="sub">${esc(w.name)}</div>` : '') +
+    w.instances.map(i => instBlock(Object.assign({}, i, { stoppable: false, clearable: false, history: true }), {})).join('')).join('') + '</div>';
+}
 function memberSessions() {
   if (S.runner === undefined) { S.runner = null; runnerPoll(); }
-  rerender($('#sessions'), runnerCard(S.runner) + `<div class="card"><div class="head"><span class="title">Daemon</span></div>` +
-    `<div class="muted small">Sessions, workloads and the daemon are the board owner's; a member sees the board only.</div></div>`);
+  rerender($('#sessions'), runnerCard(S.runner) + runnerSessionsCard(S.runnerSess) + `<div class="card"><div class="head"><span class="title">Daemon</span></div>` +
+    `<div class="muted small">The board's sessions, workloads and daemon are the board owner's; a member sees the board only.</div></div>`);
 }
 function renderSessions(st) {
   if (st.member) return memberSessions();
@@ -1754,9 +1779,12 @@ function procRow(p, orphan) {
 }
 
 // ------------------------------------------------------------------ attach drawer
+function attachOf(st) {   // R14736: a member's drawer shows this machine's executor instances (runnerPoll)
+  return st && st.member ? ((S.runnerSess || {}).attach || null) : (st && st.attach) || null;
+}
 function attachOptions(st) {
   const sel = $('#attach-inst');
-  const list = (st.attach && st.attach.instances) || [];
+  const list = (attachOf(st) || {}).instances || [];
   const want = list.map(i => i.id + (i.busy ? '*' : '') + i.state).join('|');
   if (sel.dataset.opts !== want) {
     const cur = S.attachInst;
@@ -1767,11 +1795,12 @@ function attachOptions(st) {
   }
 }
 function openAttach(inst) {
-  const st = S.state;
-  if (!st || !st.attach) return;   // R9539: a member has no attach
+  const st = S.state, at = attachOf(st);
+  if (!at) return;   // R9539: a member has no attach to the owner's instances; R14736: only to its own executor's
+  S.attachLocal = !!st.member;
   closeSkill(); closeSettings(); closeCard();
   $('#attach').hidden = false;
-  S.attachInst = inst || $('#attach-inst').value || (st.attach.instances[0] || {}).id || null;
+  S.attachInst = inst || $('#attach-inst').value || (at.instances[0] || {}).id || null;
   if (S.attachInst) $('#attach-inst').value = S.attachInst;
   S.attachSig = '';
   loadAttach();
@@ -2422,10 +2451,11 @@ async function selectAdapter() {
 }
 
 async function loadAttach() {
-  const st = S.state, log = $('#attach-log'), note = $('#attach-note'), send = $('#attach-send'), ta = $('#attach-text');
-  if (!st.attach) return;
-  if (!st.attach.enabled) {
-    log.innerHTML = `<div class="msg sys">Attach is disabled.\n${esc(st.attach.reason)}</div>`;
+  const log = $('#attach-log'), note = $('#attach-note'), send = $('#attach-send'), ta = $('#attach-text');
+  const local = S.attachLocal, at = attachOf(S.state);
+  if (!at) return;
+  if (!at.enabled && !local) {   // R14736: without a runtime the executor's turn records still read
+    log.innerHTML = `<div class="msg sys">Attach is disabled.\n${esc(at.reason)}</div>`;
     $('#attach-meta').textContent = ''; send.disabled = true; ta.disabled = true; note.textContent = ''; return;
   }
   if (!S.attachInst) {
@@ -2433,7 +2463,8 @@ async function loadAttach() {
     send.disabled = true; ta.disabled = true; return;
   }
   try {
-    const v = await api('/api/attach?instance=' + encodeURIComponent(S.attachInst));
+    const q = '?instance=' + encodeURIComponent(S.attachInst);
+    const v = local ? await localApi('/api/runner/attach' + q) : await api('/api/attach' + q);
     morph($('#attach-meta'), `${esc(v.name || v.id)} · ${esc(v.workload)} · ${badge(v.running ? 'running' : v.state === 'active' ? 'idle' : v.state)} · ctx ${pct(v.context_pct)} · total ${usd(v.cost_usd)} · runtime ${esc(v.attach.runtime || '')}`);
     const sig = JSON.stringify(v.turns) + v.running;
     if (sig !== S.attachSig) {
@@ -2454,8 +2485,9 @@ async function loadAttach() {
       if (atBottom) log.scrollTop = log.scrollHeight;
       log.querySelectorAll('details[data-steps][open]').forEach(d => { if (!S.steps[d.dataset.steps]) loadSteps(d); });
     }
-    send.disabled = !v.can_send; ta.disabled = v.state !== 'active';
-    note.textContent = v.can_send ? 'Runs one turn through the runtime adapter; the daemon records its cost.' :
+    send.disabled = !v.can_send; ta.disabled = local || v.state !== 'active';
+    note.textContent = local ? 'Your executor on this machine runs this instance: read only here, nothing of it goes to the host.'
+      : v.can_send ? 'Runs one turn through the runtime adapter; the daemon records its cost.' :
       v.running ? 'A turn is in flight; send when it ends.' : `Instance is ${v.state}: history only.`;
   } catch (e) { note.textContent = e.message; send.disabled = true; }
 }
@@ -2491,7 +2523,8 @@ async function loadSteps(det, force) {
   const key = det.dataset.steps, [inst, n] = [key.slice(0, key.lastIndexOf('|')), key.slice(key.lastIndexOf('|') + 1)];
   if (S.steps[key] && !force) { det.innerHTML = det.querySelector('summary').outerHTML + stepsHtml(S.steps[key]); return; }
   try {
-    const r = await api(`/api/steps?instance=${encodeURIComponent(inst)}&n=${encodeURIComponent(n)}`);
+    const q = `?instance=${encodeURIComponent(inst)}&n=${encodeURIComponent(n)}`;
+    const r = S.attachLocal ? await localApi('/api/runner/steps' + q) : await api('/api/steps' + q);
     S.steps[key] = r.steps;
     if (det.isConnected) det.innerHTML = `<summary>steps (${r.steps.length})</summary>` + stepsHtml(r.steps);
   } catch (e) { if (det.isConnected) det.innerHTML = det.querySelector('summary').outerHTML + `<div class="muted small">${esc(e.message)}</div>`; }
