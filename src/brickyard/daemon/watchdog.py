@@ -301,6 +301,14 @@ def ensure(fdir, now=None, first_argv=None, console_argv=None, handover_wait=HAN
     else:
         out.append({'proc': 'console', 'action': 'none', 'ok': True,
                     'message': 'no _runtime/console.json (never started): pass --console-port to start one'})
+    if crec and os.environ.get('AB_BOARDSVC') != 'off':   # R14782: the board service beside the console
+        from .. import boardsvc
+        try:
+            action, msg = boardsvc.ensure(fdir, spawn=spawn)
+            out.append({'proc': 'boardsvc', 'action': action, 'ok': True, 'message': msg})
+        except OSError as e:
+            out.append({'proc': 'boardsvc', 'action': 'start', 'ok': False, 'why': 'its process is gone',
+                        'message': f'starting the board service failed: {e}'})
     return out
 
 

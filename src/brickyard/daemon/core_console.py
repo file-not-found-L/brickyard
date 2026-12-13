@@ -37,6 +37,7 @@ class ConsoleSteps:
                 self.board.post('notice', asker, 'daemon', f'{it["id"]}: {msg}'[:200], msg, refs=[it['id']])
         if self.dry:
             return
+        self.board_service()
         if self.pol.get('auto_restart'):
             return self.auto_console()
         (self.reg.data.get('restart_hold') or {}).pop('console', None)
@@ -63,6 +64,24 @@ class ConsoleSteps:
                              type=console.TYPE, options=console.OPTIONS, recommend='approve')
         self.log('console_restart_proposed', id=ev['id'], reason=f'console pid {rec["pid"]} older than its code')
 
+
+    def board_service(self):
+        """R14782: keep the board service (brickyard.boardsvc) of the running console's home up: started when it is
+        not running (its launcher restarts it on new code by itself). Only beside a live console: it is the
+        console's /api/member/* (and the owner's `ab` next), so a machine with no console runs none.
+        $AB_BOARDSVC=off (tests): never."""
+        if os.environ.get('AB_BOARDSVC') == 'off':
+            return
+        from .. import boardsvc
+        rec = console.find_record(self.family_dir)
+        if not rec or not console.is_running(rec):
+            return
+        try:
+            action, msg = boardsvc.ensure(console.home_of(self.family_dir, rec))
+        except OSError as e:
+            action, msg = 'failed', f'starting the board service failed: {e}'
+        if action != 'ok':
+            self.log('boardsvc', ok=action == 'start', reason=msg)
 
     def auto_console(self):
         """policy auto_restart (R397): restart a stale console without asking, once merges settled; a notice says

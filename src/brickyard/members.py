@@ -130,6 +130,55 @@ def check(fdir, token):
     return found
 
 
+# R14782 (R14508-1): the owner's own token, the same kind of identity as a member's (a Bearer token checked here),
+# but its scope is the whole board and nothing is cut (memberwork's owner mode). One per family, in the family's
+# _runtime/ (the owner's own profile; 0600 where the OS has modes); the owner's executor and `ab` read it from there.
+# Taken only from a loopback caller: the board service refuses it on a request the console forwarded from outside.
+OWNER = '@owner'             # the `member` value of an owner-token call (NAME_RE never matches '@')
+OWNER_PREFIX = 'abo_'
+
+
+def owner_token_path(fdir):
+    return os.path.join(fdir, '_runtime', 'owner.token')
+
+
+def _read_owner(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            tok = f.read().strip()
+    except OSError:
+        return None
+    return tok if tok.startswith(OWNER_PREFIX) else None
+
+
+def owner_token(fdir, create=True):
+    """-> this family's owner token, made (once) when there is none and `create`; None when missing and not made."""
+    path = owner_token_path(fdir)
+    tok = _read_owner(path)
+    if tok or not create:
+        return tok
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with FileLock(path + '.lock'):
+        tok = _read_owner(path)
+        if tok:
+            return tok
+        tok = OWNER_PREFIX + secrets.token_urlsafe(32)
+        tmp = path + '.tmp'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(tok + '\n')
+        os.replace(tmp, path)
+    return tok
+
+
+def is_owner_token(fdir, token):
+    """-> True when `token` is this family's owner token (constant-time; never makes one)."""
+    if not token or not token.startswith(OWNER_PREFIX):
+        return False
+    have = owner_token(fdir, create=False)
+    return bool(have) and hmac.compare_digest(have, token)
+
+
 def bearer(header):
     """`Authorization` header value -> the token, or None."""
     parts = (header or '').strip().split(None, 1)

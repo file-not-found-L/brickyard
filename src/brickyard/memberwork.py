@@ -35,8 +35,14 @@ notes; `wait`, `hand_over` (claims from one of the member's instances to another
 `ab` commands, held to the member's own instances (m.<member>.*) and the cards in their scope. R14595 fits the
 executor's port (daemon.boardport.RemoteBoard) to these: `items` also sends the raw events, `deliver` and
 `resolve_proc` are Board.hand_over / Board.resolve_proc on the member's own cards, post / note / read without an
-instance are the executor's own (m.<member>.executor), and a member's proc: wait is theirs to meet. The owner's token
-(R14507 step two) is not taken here yet: these calls are member-only, as all of /api/member/*.
+instance are the executor's own (m.<member>.executor), and a member's proc: wait is theirs to meet.
+
+The owner's token (R14782, R14508-1; members.OWNER_PREFIX): the same calls with member = OWNER. Its scope is the
+whole board and nothing is cut (no path replaced, full rows); its instances keep their own names; claim needs no
+cooperate and no assignee (Board.claim still refuses a member's card); done / wait take the owner's own `extra`
+(its gittrack merge record) instead of a member delivery. `list` (both) and `call` (owner only: the Board methods
+cli.py calls, OWNER_CALLS) complete what the owner's `ab` needs. The calls are served by the board service
+(brickyard.boardsvc), its own process; the console forwards /api/member/* to it.
 
 Host status (R9179, R9045-3): `cards` also answers `host` {cooperate, merge: {state, why}} so the member's runner
 can tell its member why nothing moves: cooperate off, or the merge queue not landing branches (the owner
@@ -94,7 +100,19 @@ def check_api(body):
                              f'machine that calls it (server version {version()["version"]})', 409)
 
 
+OWNER = members.OWNER         # R14782: the owner's token: whole board, nothing cut, its own instance names
+OWNER_INST_RE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,79}')
+
+
+def is_owner(member):
+    return member == OWNER
+
+
 def instance_of(member, inst):
+    if is_owner(member):     # R14782: the owner's instances keep their own names (never a member's m.<name>.*)
+        if not isinstance(inst, str) or not OWNER_INST_RE.fullmatch(inst) or inst.startswith('m.'):
+            raise MemberApiError('instance: the name of the owner\'s instance (not m.<member>.*)', 400)
+        return inst
     if not isinstance(inst, str) or not INST_RE.fullmatch(inst):
         raise MemberApiError('instance: letters, digits, _ - (1..32), named by the runner', 400)
     return f'm.{_safe(member)}.{inst}'
@@ -204,6 +222,24 @@ def held_cards(fdir, member, body, lock, clock=None, nap=None, family=None):
             nap(HOLD_POLL_S)
 
 
+def owner_claim(fdir, body):
+    """R14782: the owner's `ab claim` over the service: Board.claim as cli.py calls it (workload `as`, default the
+    card's `to`; lease_s default the board's; `steal` = expect claimed; `extra` the claim's git record). Board.claim
+    itself refuses a member's card (it needs that member)."""
+    instance = instance_of(OWNER, body.get('instance'))
+    lease = body.get('lease_s') or DEFAULT_LEASE_S
+    if not isinstance(lease, int) or isinstance(lease, bool) or lease <= 0:
+        raise MemberApiError('lease_s: whole seconds > 0', 400)
+    b = _board(fdir)
+    it = _item(b.fold(), body.get('id'))
+    extra = body.get('extra')
+    ev = b.claim(it['id'], body.get('as') or it['to'], instance, lease,
+                 'claimed' if body.get('steal') else 'open', extra if isinstance(extra, dict) else None)
+    got = b.fold()[it['id']]
+    return {'id': it['id'], 'instance': instance, 'lease_s': lease, 'lease_until': got.get('lease_until'),
+            'card': _row(got), 'seq': ev['seq']}
+
+
 def claim(fdir, member, item_id, inst, lease_s=None):
     if not members.cooperate_brief(fdir).get('enabled'):
         raise MemberApiError('cooperate is off on this board: the owner has to switch it on before you claim', 403)
@@ -295,8 +331,12 @@ def done(fdir, member, body):
         if bad:
             raise MemberApiError(f'basis {bad}', 400)
         extra = {'conclusion': conclusion, 'basis': basis}
-    extra.update(delivery_of(fdir, member, it, body.get('branch'), body.get('commit')))
-    know = body.get('knowledge_delivery')       # not `knowledge`: that is the result field of the same name
+    if is_owner(member):    # R14782: the owner's merge record is its own `ab done`'s (gittrack), sent in `extra`
+        more = body.get('extra')
+        extra.update({k: v for k, v in (more if isinstance(more, dict) else {}).items() if k not in extra})
+    else:
+        extra.update(delivery_of(fdir, member, it, body.get('branch'), body.get('commit')))
+    know = body.get('knowledge_delivery') if not is_owner(member) else None       # not `knowledge`: that is the result field of the same name
     if know is not None:
         if not (isinstance(know, dict) and know.get('branch') == f'ab/{it["id"]}'
                 and isinstance(know.get('commit'), str) and SHA_RE.fullmatch(know['commit'].lower())):
@@ -317,7 +357,7 @@ def done(fdir, member, body):
             b.post('request', it['to'], 'daemon', f'[knowledge] 成员交卡 {it["id"]} 的知识和主机原有的冲突',
                    knowtrees.member_conflict_body(it['id'], ns), refs=[it['id']], modify=False)
     if fields is not None:
-        ev = b.done(it['id'], instance, None, extra=extra)
+        ev = b.done(it['id'], instance, None, bool(body.get('force')) and is_owner(member), extra=extra)
         return dict(out, seq=ev['seq'], delivery=extra.get('delivery'))
     result = compose_fields(str(body.get('result') or ''), {k: body.get(k) or '' for k in FIELDS}, conclusion)
     ev = b.done(it['id'], instance, result, extra=extra)
@@ -346,6 +386,8 @@ def show(fdir, member, item_id):
     from .itemview import item_lines
     items = _board(fdir).fold()
     it = _item(items, item_id)
+    if is_owner(member):     # R14782: the owner reads the whole card, paths and all
+        return {'id': it['id'], 'text': '\n'.join(item_lines(it, items)), 'item': it}
     out = {}
     for k in SHOW_KEYS:
         v = it.get(k)
@@ -410,6 +452,8 @@ def post(fdir, member, body):
     _post_from; -> {id, to, assignee, seq, ts} (handoff.write_handoff reads seq and ts)."""
     b = _board(fdir)
     items = b.fold()
+    if is_owner(member):
+        return owner_post(b, body)
     typ = body.get('type') or None
     if typ is not None and typ not in POST_TYPES:
         raise MemberApiError(f'type: one of {", ".join(POST_TYPES)} (or none)', 400)
@@ -443,6 +487,26 @@ def post(fdir, member, body):
                 lists['after'], lists['refs'], instance, False, typ, False, opts, body.get('recommend'),
                 body.get('parent') or None, trigger={'member': member},
                 assignee=member if to not in HUMAN else None)
+    return {'id': ev['id'], 'to': to, 'assignee': ev.get('assignee'), 'seq': ev['seq'], 'ts': ev.get('ts')}
+
+
+OWNER_POST_KEYS = ('urgent', 'type', 'wait', 'options', 'recommend', 'parent', 'origin', 'modify', 'cross_family',
+                   'discuss', 'touches', 'needs_changes', 'hands_over')
+
+
+def owner_post(b, body):
+    """R14782: the owner's `ab post` over the service: Board.post as cli.py calls it (`from` = the poster workload,
+    `instance` optional), no assignee and no member trigger."""
+    kind, to, frm = body.get('kind') or 'request', str(body.get('to') or '').strip(), body.get('from')
+    if kind not in KINDS:
+        raise MemberApiError(f'kind: one of {", ".join(KINDS)}', 400)
+    if not to or not isinstance(frm, str) or not frm.strip():
+        raise MemberApiError('to and from: the workloads (or user) it goes to and comes from', 400)
+    inst = body.get('instance')
+    kw = {k: body[k] for k in OWNER_POST_KEYS if body.get(k) is not None}
+    ev = b.post(kind, to, frm.strip(), str(body.get('title') or ''), str(body.get('body') or ''),
+                list(body.get('after') or ()), list(body.get('refs') or ()),
+                instance_of(OWNER, inst) if inst is not None else None, **kw)
     return {'id': ev['id'], 'to': to, 'assignee': ev.get('assignee'), 'seq': ev['seq'], 'ts': ev.get('ts')}
 
 
@@ -480,6 +544,8 @@ def in_scope(items, member):
     """R14518: -> the ids a member's executor sees and may note / read: the cards assigned to them, claimed by their
     runner, or posted / held / waited on by one of their instances (m.<member>.*; their questions to the user and
     the answers on them included), and the children of those cards."""
+    if is_owner(member):     # R14782: the owner's scope is the whole board
+        return set(items)
     own = {i for i, it in items.items() if _own_card(it, member)}
     return own | {i for i, it in items.items() if it.get('parent') in own}
 
@@ -529,6 +595,9 @@ def items_view(fdir, member, body):
     rows = [items[i] for i in scope if (items[i].get('updated') or items[i]['seq']) > since]
     rows.sort(key=lambda it: it.get('updated') or it['seq'])
     events = [event_view(e) for e in evs if e.get('seq', 0) > since and e.get('id') in scope]
+    if is_owner(member):     # R14782: nothing cut for the owner
+        return {'seq': b.last_seq(evs), 'items': rows,
+                'events': [e for e in evs if e.get('seq', 0) > since and e.get('id') in scope]}
     return {'seq': b.last_seq(evs), 'items': [item_view(it) for it in rows], 'events': events}
 
 
@@ -611,7 +680,8 @@ def wait(fdir, member, body):
     on = [x.strip() for x in on if x.strip()]
     restarts = [x for x in on if x.startswith('restart:')]
     dlv = body.get('delivery')
-    if restarts and not (isinstance(dlv, dict) and dlv.get('branch') and dlv.get('commit')):
+    owner = is_owner(member)     # R14782: the owner's change lands by its own train record, not a delivery
+    if restarts and not owner and not (isinstance(dlv, dict) and dlv.get('branch') and dlv.get('commit')):
         # R14600: what a restart is to load is the card's branch, and only the host's merge train puts it on master
         raise MemberApiError(f'on: {", ".join(restarts)} waits for your change to be live, so the wait hands the '
                              f'change in: delivery {{branch: ab/{it["id"]} pushed to the host, commit: its full sha}} '
@@ -630,13 +700,15 @@ def wait(fdir, member, body):
         if bad:
             raise MemberApiError(f'fields: {bad[0][0]} {bad[0][1]}', 400)
         extra['fields'] = norm_fields(fields)
-    if restarts:    # R14600: as done: the merge train takes it while the card waits (core_merges.delivery_candidates)
+    if owner and isinstance(body.get('extra'), dict):
+        extra.update({k: v for k, v in body['extra'].items() if k not in extra})
+    if restarts and not owner:    # R14600: as done: the merge train takes it while the card waits (core_merges.delivery_candidates)
         extra.update(delivery_of(fdir, member, it, dlv['branch'], dlv['commit']))
     deadline = body.get('deadline_s')
     if deadline is not None and (not isinstance(deadline, int) or isinstance(deadline, bool) or deadline <= 0):
         raise MemberApiError('deadline_s: whole seconds > 0', 400)
     # the change the restart loads; the train rebases it, and the wait is judged by the commit it landed as
-    commit = body.get('commit') or (extra['delivery']['commit'] if restarts else None)
+    commit = body.get('commit') or (extra['delivery']['commit'] if restarts and not owner else None)
     if commit is not None and not (isinstance(commit, str) and SHA_RE.fullmatch(commit.lower())):
         raise MemberApiError('commit: a full 40-character sha', 400)
     from .cli import dependency_waits      # R601: a children / child: / after: wait always resumes, as `ab wait`
@@ -675,7 +747,7 @@ def hand_over(fdir, member, body):
             continue
         try:
             b.claim(it['id'], it['to'], dst, it.get('lease_s') or MEMBER_LEASE_S, expect='claimed',
-                    extra={'member': member})
+                    extra=None if is_owner(member) else {'member': member})
             moved.append(it['id'])
         except Conflict as e:
             skipped[it['id']] = str(e)
@@ -726,6 +798,8 @@ def resolve_proc(fdir, member, body):
         raise MemberApiError('pid: the process id that ended (a whole number > 0)', 400)
     note = body.get('note')
     b = _board(fdir)
+    if is_owner(member):     # R14782: the owner's machine: only waits of non-member instances
+        return {'ids': b.resolve_proc(pid, str(note) if note else None, member=None)}
     return {'ids': b.resolve_proc(pid, no_paths(str(note)) if note else None, member=member)}
 
 
@@ -798,6 +872,8 @@ def resolve_restart(fdir, member, body, run=None):
     newer code)."""
     from .board import AUTO
     from .daemon import loaded
+    if is_owner(member):
+        raise MemberApiError('the owner\'s restart: waits are met by the host daemon\'s own restart settling', 400)
     head = str(body.get('head') or '').lower()
     if not SHA_RE.fullmatch(head):
         raise MemberApiError('head: the full sha of the code your executor started on', 400)
@@ -830,6 +906,39 @@ def resolve_restart(fdir, member, body, run=None):
     return {'id': it['id'], 'met': True, 'state': b.fold()[it['id']]['state']}
 
 
+def list_view(fdir, member, body):
+    """R14782: `ab list` over the service: {states?: [..], to?} -> {seq, items}: the cards in the caller's scope
+    (the owner: all; a member: in_scope, cut as `items` cuts them), oldest first, filtered by state and addressee."""
+    states, to = body.get('states'), body.get('to')
+    if states is not None and not (isinstance(states, list) and all(isinstance(x, str) for x in states)):
+        raise MemberApiError('states: a list of card states (open, claimed, done, cancelled)', 400)
+    b = _board(fdir)
+    evs = b.events()
+    items = b.fold(evs)
+    rows = sorted((items[i] for i in in_scope(items, member)), key=lambda it: it['seq'])
+    rows = [it for it in rows if (states is None or it['state'] in states) and (not to or it['to'] == to)]
+    return {'seq': b.last_seq(evs), 'items': rows if is_owner(member) else [item_view(it) for it in rows]}
+
+
+# R14782: the Board methods the subcommands of cli.py call (its `ab` on the owner's machine goes through the service
+# in the next step); owner token only. fold = list / show / inbox read the folded board, touch = any write's lease.
+OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadline', 'note', 'record_cause',
+               'cancel_recheck', 'drop_merge', 'cancel', 'read', 'touch', 'fold', 'last_seq', 'hand_over')
+
+
+def owner_call(fdir, member, body):
+    """R14782: {method, args?, kwargs?} -> {value}: one Board method of OWNER_CALLS on this family's board, as the
+    owner's local `ab` calls it (its own checks before the call stay on the caller's side, as today)."""
+    if not is_owner(member):
+        raise MemberApiError('the board call is the owner\'s (owner token on this machine only)', 403)
+    m, args, kw = body.get('method'), body.get('args') or [], body.get('kwargs') or {}
+    if m not in OWNER_CALLS:
+        raise MemberApiError(f'method: one of {", ".join(OWNER_CALLS)}', 400)
+    if not isinstance(args, list) or not isinstance(kw, dict):
+        raise MemberApiError('args: a list, kwargs: an object', 400)
+    return {'value': getattr(_board(fdir), m)(*args, **kw)}
+
+
 def assign(fdir, item_id, member, now=None):
     """The owner's POST /api/assign: name a current member (None/'' = back to the owner's daemon)."""
     member = (member or '').strip() or None
@@ -843,8 +952,8 @@ def assign(fdir, item_id, member, now=None):
 
 ROUTES = {
     '/api/member/cards': lambda fdir, m, body: cards(fdir, m),
-    '/api/member/claim': lambda fdir, m, body: claim(fdir, m, body.get('id'), body.get('instance'),
-                                                     body.get('lease_s')),
+    '/api/member/claim': lambda fdir, m, body: owner_claim(fdir, body) if is_owner(m) else claim(
+        fdir, m, body.get('id'), body.get('instance'), body.get('lease_s')),
     '/api/member/heartbeat': heartbeat,
     '/api/member/release': lambda fdir, m, body: release(fdir, m, body.get('id'), body.get('instance')),
     '/api/member/done': done,
@@ -860,6 +969,8 @@ ROUTES = {
     '/api/member/cause': cause,            # R14520
     '/api/member/guard': guard,            # R14520: the instance's file-write hooks
     '/api/member/resolve_restart': resolve_restart,    # R14600: the executor runs a card's change
+    '/api/member/list': list_view,         # R14782: `ab list` (member: in scope, cut; owner: all)
+    '/api/member/call': owner_call,        # R14782: owner only, the Board methods cli.py calls
 }
 VERSION_PATH = '/api/member/version'
 

@@ -91,7 +91,11 @@ R10564-2 (ui/sharedproxy.py): ?family=shared:<local family> (owner only) = the b
                       MEMBER_GET / MEMBER_POST route is forwarded to the host with the member token kept here and
                       its reply returned as is (502 when the host cannot be reached); any other route: 403
 
-R9163 (R9045-1, brickyard.memberwork; member token only, every body carries `api` = memberwork.API_VERSION):
+R9163 (R9045-1, brickyard.memberwork; every body carries `api` = memberwork.API_VERSION). R14782: these go to the
+board service (brickyard.boardsvc) as is; a member token, or the family's owner token at loopback (whole board):
+POST /api/member/list      {api, states?, to?}        -> {seq, items} in the caller's scope (R14782)
+POST /api/member/call      {api, method, args?, kwargs?} -> {value}: owner only, one Board method of cli.py's
+                           (memberwork.OWNER_CALLS)
 POST /api/member/version   {}                         -> {api, version} (no api check)
 POST /api/member/cards     {api, hold_s?}             -> {ready, held}: the cards assigned to this member
                            (R10318: with hold_s, held until one is ready or hold_s ran out; reply echoes hold_s)
@@ -141,7 +145,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import gitserve, identity, members, memberhome, memberwork, wakeup
+from .. import boardsvc, gitserve, identity, members, memberhome, memberwork, wakeup
 from ..board import ITEM_ID_RE, Board, BoardError, reader_of, split_family_id
 from ..control.common import paths
 from ..daemon.registry import runtime_dir
@@ -166,8 +170,9 @@ PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'X-Real-IP'
 MEMBER_GET = {'/api/state', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
               '/api/workloads', '/api/events'}
 MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
-# R9163 (R9045-1): a member's runner works its cards here (brickyard.memberwork): member token only; the owner
-# at loopback gets 403 (it has no member name). The owner assigns a card with POST /api/assign {id, member}.
+# R9163 (R9045-1): a member's runner works its cards here (brickyard.memberwork). R14782: forwarded to the board
+# service (brickyard.boardsvc, answered here while it is down); a member token, or the owner token at loopback (the
+# owner without a token still gets 403). The owner assigns a card with POST /api/assign {id, member}.
 MEMBER_RUNNER = set(memberwork.ROUTES) | {memberwork.VERSION_PATH}
 # R8635-1: the two Cooperate calls anyone may make without a token (the join code / credential is the check),
 # and the owner's Cooperate controls, refused to any remote caller (403) even with a member token
@@ -1153,6 +1158,46 @@ def make_handler(fams):
                 return dict(res, family=n, url=members.PUBLIC_URL)
             return {'state': 'unknown', 'url': members.PUBLIC_URL}
 
+        def _board_call(self, u, remote):
+            """R14782: /api/member/* goes to the board service (brickyard.boardsvc, its own process) as is, with
+            X-AB-Forwarded naming a caller from outside; when no service is recorded or it cannot be reached, the
+            same code answers here, under this console's family lock (Board's file lock keeps both apart). The
+            caller needs a token: a member's (remote, as before) or the family's owner token (loopback only)."""
+            token = members.bearer(self.headers.get('Authorization'))
+            if not remote and not self._host_ok():
+                return self._refuse('bad Host header')
+            if not token:
+                if remote:
+                    return self._refuse('a remote request needs Authorization: Bearer <member token>', 401)
+                return self._refuse('a board call: it needs a member token over the shared address, or the '
+                                    'owner token (_runtime/owner.token) on this machine')
+            if self.headers.get('X-AB-UI') != '1':
+                return self._refuse('missing X-AB-UI header')
+            n = int(self.headers.get('Content-Length') or 0)
+            if n > MAX_BODY:
+                return self._refuse('body too large', 413)
+            raw = self.rfile.read(n) if n else b''
+            got = boardsvc.forward(fams.home.fdir, u.path, u.query, self.headers, raw, remote)
+            if got is not None:
+                return self._send(got[0], got[1])
+
+            def here():
+                try:
+                    body = json.loads(raw.decode('utf-8') or '{}')
+                    if not isinstance(body, dict):
+                        raise ValueError
+                except ValueError:
+                    return self._err(400, 'body must be a JSON object')
+                family = body.get('family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family')
+                try:
+                    app = fams.get(family)
+                except BoardError:
+                    raise members.MemberError('not a member of that board', 401)
+                member = boardsvc.who(app.fdir, token, remote)
+                res = boardsvc.answer(u.path, app.fdir, member, body, app.lock, family=family)
+                self._send(200, dict(boardsvc.jsonable(res), ok=True))
+            return self._guard(here)
+
         def do_POST(self):
             remote = self._is_remote()   # R8369
             member = None
@@ -1174,17 +1219,17 @@ def make_handler(fams):
                 except ValueError:
                     return self._err(400, 'body must be a JSON object')
                 return self._guard(lambda: self._send(200, dict(self._join(u.path, body), ok=True)))
+            if u.path in MEMBER_RUNNER:   # R14782: the board service's calls
+                return self._board_call(u, remote)
             if remote and u.path in OWNER_ONLY:
                 return self._refuse('not open to members (the board owner only)')
             if remote:
                 if not members.bearer(self.headers.get('Authorization')):
                     return self._refuse('a remote request needs Authorization: Bearer <member token>', 401)
-                if u.path not in MEMBER_POST and u.path not in MEMBER_RUNNER:
+                if u.path not in MEMBER_POST:
                     return self._refuse('not open to members (the board owner only)')
             elif not self._host_ok():
                 return self._refuse('bad Host header')
-            elif u.path in MEMBER_RUNNER:
-                return self._refuse('a member runner call: it needs a member token over the shared address')
             if self.headers.get('X-AB-UI') != '1':
                 return self._refuse('missing X-AB-UI header')
             n = int(self.headers.get('Content-Length') or 0)
@@ -1202,20 +1247,6 @@ def make_handler(fams):
                                            {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
                 if err:
                     return self._err(*err)
-                if u.path in MEMBER_RUNNER:   # R9163: under the family's lock, like every board write here
-                    def runner():
-                        mapp = fams.get(body.get('family') or
-                                        {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
-                        if u.path == '/api/member/cards':   # R10318: may hold; takes the lock per look
-                            res = memberwork.held_cards(mapp.fdir, member, body, mapp.lock, family=body.get(
-                                'family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
-                        elif u.path == '/api/member/items':   # R14518: may hold, as cards
-                            res = memberwork.held_items(mapp.fdir, member, body, mapp.lock)
-                        else:
-                            with mapp.lock:
-                                res = memberwork.handle(u.path, mapp.fdir, member, body)
-                        self._send(200, dict(res, ok=True))
-                    return self._guard(runner)
                 tr = body.get('trigger')   # R8369: who sent it, kept on the board event (actions.TRIGGER_KEYS)
                 body['trigger'] = dict(tr if isinstance(tr, dict) else {}, member=member)
             else:
