@@ -405,7 +405,9 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   below-normal CPU priority, `winproc.quiet_kw(low_priority=True)`, nice 10 on POSIX). No failed test is rerun
   (R11189: the tests hold no time limits, so a failure is not load; a test that still races time gets a fix
   item and is fixed itself). Failing -> first those tests on base alone (R8890, `base_probe`: a detached checkout
-  `<repo>-basecheck`, removed after; without parsed names the full suite there, once). Failing on base too:
+  `<repo>-basecheck`, removed after; without parsed names the full suite there, once; a test pytest reports
+  `not found` there, one a branch added, does not fail there and the rest are asked again without it, R14830,
+  the same in each bisection step). Failing on base too:
   base or the environment is broken, no branch is blamed: each is `base_broken` (log `merge_base_broken`),
   stays queued as it was, and ONE `[merge] <base> 本身测试不过` item goes to the workload (reused while open
   for the same tests, registry `base_broken`); the branches are tried again once base moves or that item

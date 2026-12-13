@@ -430,14 +430,40 @@ def _ff(run, repo, base, tip):
 
 def probe(info, path, tests, names, timeout):
     """R2219: only the tests `names` (node ids) in `path`, serially, once: seconds, not a full suite.
-    -> dict like suite()'s; failed_names are those of `names` that failed (all of them when none could be read)."""
-    cmd = test_cmd(info)
-    rc, out = tests(rerun_cmd(cmd, names), path, timeout)
-    pr = pytest_run(str(cmd), out) or {}
-    ok = rc == 0 and bool(pr) and not pr.get('failed') and not pr.get('errors')
-    left = [] if ok else ([n for n in (pr.get('failed_names') or []) if n in names] or list(names))
-    return {'ok': ok, 'tests': _counts(pr), 'returncode': rc, 'failed_names': left,
+    -> dict like suite()'s; failed_names are those of `names` that failed (all of them when none could be read).
+    R14830: a name that does not exist in `path` (pytest: `ERROR: not found`; base, or a stack prefix before the
+    branch that added the test) cannot fail there: it is left out (`missing`) and the rest asked again, since
+    pytest runs none of the names when one is not found. All missing: ok."""
+    cmd, missing = test_cmd(info), []
+    while True:
+        ask = [n for n in names if n not in missing]
+        if not ask:
+            return {'ok': True, 'tests': None, 'returncode': 0, 'failed_names': [], 'missing': missing,
+                    'output': ''}
+        rc, out = tests(rerun_cmd(cmd, ask), path, timeout)
+        pr = pytest_run(str(cmd), out) or {}
+        ok = rc == 0 and bool(pr) and not pr.get('failed') and not pr.get('errors')
+        gone = [] if ok else not_found(out, path, ask)
+        if not gone:
+            break
+        missing += gone
+    left = [] if ok else ([n for n in (pr.get('failed_names') or []) if n in ask] or ask)
+    return {'ok': ok, 'tests': _counts(pr), 'returncode': rc, 'failed_names': left, 'missing': missing,
             'output': '' if ok else failure_text(out)}
+
+
+_NOT_FOUND_RE = re.compile(r'^ERROR: not found: (.+?)\s*$', re.M)
+
+
+def not_found(out, path, names):
+    """R14830: those of `names` pytest reports as `ERROR: not found:` (absolute, or relative to `path`): tests
+    that do not exist in that checkout (a branch added them). pytest then runs none of the names (exit 4)."""
+    root = os.path.abspath(path).replace('\\', '/').rstrip('/').lower() + '/'
+    seen = set()
+    for m in _NOT_FOUND_RE.finditer(out or ''):
+        s = m.group(1).replace('\\', '/')
+        seen.add(s[len(root):] if s.lower().startswith(root) else s)
+    return [n for n in names if n.replace('\\', '/') in seen]
 
 
 def base_path(repo):
@@ -460,8 +486,9 @@ def base_probe(info, run, tests, names, timeout):
     if rc != 0:
         return None
     try:
-        r = probe(info, path, tests, names, timeout) if names else suite(info, path, tests, timeout)
-        return dict(r, base_sha=_sha(run, path, 'HEAD'))
+        if not names:
+            return dict(suite(info, path, tests, timeout), base_sha=_sha(run, path, 'HEAD'))
+        return dict(probe(info, path, tests, names, timeout), base_sha=_sha(run, path, 'HEAD'))
     finally:
         run(['-C', repo, 'worktree', 'remove', '--force', path])
         if os.path.isdir(path):

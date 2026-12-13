@@ -444,6 +444,13 @@ class Suite:
         rerun = any('::' in str(c) for c in cmd)
         fails = [n for f, n in (('FAIL', 'tests/test_x.py::test_y'), ('FAIL2', 'tests/test_x.py::test_z'))
                  if os.path.exists(os.path.join(cwd, f)) and (not rerun or n in cmd)]
+        # R14830: NEWFAIL = a branch added test_new, failing; where it is absent pytest reports it not found
+        new = 'tests/test_x.py::test_new'
+        if rerun and new in cmd and not os.path.exists(os.path.join(cwd, 'NEWFAIL')):
+            return 4, (f'no tests ran in 0.1s\nERROR: not found: {os.path.join(cwd, "tests", "test_x.py")}'
+                       f'::test_new\n(no match in any of [<Module test_x.py>])\n')
+        if os.path.exists(os.path.join(cwd, 'NEWFAIL')) and (not rerun or new in cmd):
+            fails.append(new)
         if fails:
             return 1, ''.join(f'FAILED {n} - boom\n' for n in fails) + f'{len(fails)} failed, 1 passed in 0.1s\n'
         if os.path.exists(os.path.join(cwd, 'FLAKY')) and not self.flaked and not rerun:
@@ -611,6 +618,26 @@ class MergeTrainTest(unittest.TestCase):
         res = self.train(2)
         self.assertEqual([r['status'] for r in res], ['merged', 'tests_failed'], res)
         self.assertIn(mergequeue.base_path(self.repo), [c[1] for c in self.suite.calls])
+
+    def test_new_test_failing_on_branch_is_not_base_broken(self):
+        """R14830: a branch adds a test that fails; on base it does not exist (pytest: `ERROR: not found`, nothing
+        ran): that is not base failing it, so the branch is bisected and handed back, the rest land."""
+        commit(self.infos[0]['path'], 'f0.txt', '0\n')
+        commit(self.infos[1]['path'], 'NEWFAIL', 'x\n')
+        res = self.train(2)
+        self.assertEqual([r['status'] for r in res], ['merged', 'tests_failed'], res)
+        self.assertEqual(res[1]['failed_names'], ['tests/test_x.py::test_new'])
+
+    def test_not_found_on_base_alongside_a_base_failure(self):
+        """R14830: base fails test_y, the branch also fails its new test_new (absent on base): asked together,
+        pytest runs nothing; test_y is still found to fail on base, test_new is the branch's own."""
+        commit(self.repo, 'FAIL', 'x\n', msg='breaks the suite on master')
+        commit(self.infos[0]['path'], 'NEWFAIL', 'x\n')
+        commit(self.infos[1]['path'], 'f1.txt', '1\n')
+        res = self.train(2)
+        self.assertEqual([r['status'] for r in res], ['tests_failed', 'base_broken'], res)
+        self.assertEqual(res[0]['failed_names'], ['tests/test_x.py::test_new'])
+        self.assertEqual(res[1]['failed_names'], ['tests/test_x.py::test_y'])
 
     def test_base_and_branch_both_broken(self):
         """R8890: base fails test_y, a branch also fails test_z: that branch is bisected and handed back for
