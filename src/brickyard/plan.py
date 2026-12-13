@@ -1064,7 +1064,7 @@ def knowledge_main(argv):
                 print(f'  {sc:.2f}\tknowledge/{c["name"]}\t{c["title"]}\t({" ".join(shared[:6])})')
         return 0
     if a.cmd == 'near':      # R6636: merge / new / none, before writing (Mem0's UPDATE / ADD / NOOP)
-        from .board import Board
+        from .boardclient import open_board     # R14784: the card through the board service
         from . import knowhints, remote
         if a.id and os.environ.get(remote.ENV):     # R9045-4: a member's machine reads the card over the API
             try:
@@ -1076,7 +1076,7 @@ def knowledge_main(argv):
             items = {got['id']: got}
             a.id = got['id']
         else:
-            items = Board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold() if a.id else {}
+            items = open_board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold() if a.id else {}
         it = items.get(a.id) if a.id else None
         if a.id and not it:
             print(f'{a.id}: no such item', file=sys.stderr)
@@ -1087,9 +1087,9 @@ def knowledge_main(argv):
         print(knowhints.nearest_text(a.plan_dir, it, a.text, items=items) or 'this plan has no knowledge/')
         return 0
     if a.cmd == 'hints':     # R576: what a start brief would list for these items (to check the matching)
-        from .board import Board
+        from .boardclient import open_board
         from . import knowhints
-        items = Board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold()
+        items = open_board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold()
         for i in a.ids:
             it = items.get(i)
             if not it:

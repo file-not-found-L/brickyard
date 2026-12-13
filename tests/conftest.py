@@ -44,6 +44,10 @@ os.environ['AB_ACCOUNTS'] = 'off'        # R478: nor the user's ~/.config/bricky
 os.environ['AB_RELEASE'] = 'off'         # R8698-2: nor its [release] run copy (processes start from this checkout)
 os.environ['AB_FUNNEL_AUTO'] = 'off'     # R10169: no daemon tick turns the machine's real Tailscale Funnel on / off
 os.environ['AB_BOARDSVC'] = 'off'        # R14782: no daemon tick / watchdog starts a real board service process
+# R14784: the owner's `ab` goes through the board service; a test's board calls are answered in its own process
+# (boardclient: same calls, through JSON, memberwork.board_call), so a bare test board and AB_NOW still work. The
+# tests of the real service process (test_boardsvc) clear it for their `ab`.
+os.environ['AB_BOARD_TRANSPORT'] = 'inproc'
 # R12076: a clean machine (CI) has no git user.name / user.email, so a test's `git commit` failed there with
 # "Author identity unknown" while passing here; every test commits under a test identity (one already set wins).
 for _k, _v in (('GIT_AUTHOR_NAME', 'ab-test'), ('GIT_AUTHOR_EMAIL', 'ab@test.invalid'),

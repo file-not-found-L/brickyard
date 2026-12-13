@@ -92,7 +92,14 @@ def write_handoff(board, workload, instance, doing, next_step, threads=(), notes
 
 def _retire_alive(board, instance):
     """A session that handed off is no longer a live instance of its workload: drop its liveness mark so
-    leases and instance counts stop treating it as online (bug 2026-11-18). Best effort."""
+    leases and instance counts stop treating it as online (bug 2026-11-18). Best effort. R14784: the board
+    service's board (boardclient.SvcBoard) drops it there."""
+    if hasattr(board, 'drop_alive'):
+        try:
+            board.drop_alive(instance)
+        except BoardError:
+            pass
+        return
     try:
         from .board import _safe
         p = os.path.join(board.root, 'alive', _safe(instance))
@@ -393,7 +400,8 @@ def main(argv=None):
     if not who['board'] or not who['workload']:
         print('handoff: need a board and a workload (--board/--as, or an armed plan)', file=sys.stderr)
         return 2
-    b = Board(who['board'])
+    from .boardclient import open_board
+    b = open_board(who['board'])     # R14784: through the board service, as `ab`
     wl, inst = who['workload'], who['instance']
     try:
         if a.cmd == 'brief':

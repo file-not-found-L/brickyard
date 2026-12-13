@@ -56,6 +56,17 @@ def unauthorized_items(board_dir, instance, remote=None):
                 return []
     if not board_dir or not instance:
         return []
+    from . import boardclient     # R14784: the owner's board too is asked through its board service
+    try:
+        return list(boardclient.guard(board_dir, instance).get('unauthorized') or [])
+    except boardclient.BoardError:    # no service, or it cannot answer: let the write through (as for no board)
+        return []
+
+
+def board_unauthorized(board_dir, instance):
+    """unauthorized_items read from the board files themselves (the board service's side: memberwork.guard_rows)."""
+    if not board_dir or not instance:
+        return []
     b = Board(board_dir)
     if not b.exists():
         return []

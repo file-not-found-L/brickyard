@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -138,6 +139,115 @@ class BoardServiceTest(ServerBase):
         code, res = self.console('/api/member/claim', {'id': cid, 'instance': 'r'}, self.alice)
         self.assertEqual(code, 200, res)
         self.assertEqual(self.items()[cid]['instance'], 'm.alice.r')
+
+
+NOBOARD = os.path.join(HERE, 'noboard_ab.py')
+
+
+class OwnerAbTest(ServerBase):
+    """R14784 (R14508-4): the owner's `ab` goes through the board service: with its board folder unreadable
+    (tests/noboard_ab.py refuses every open / listdir under it) the everyday commands still work against a real
+    service process, print what the in-process path prints, and with no service they fail clearly (exit 5)."""
+    runtime = False
+
+    def setUp(self):
+        super().setUp()
+        self.bdir = os.path.join(self.fdir, '_board')
+        self.env = {k: v for k, v in os.environ.items() if k != 'AB_BOARD_TRANSPORT'}   # the real path
+        env = dict(self.env, PYTHONPATH=SRC, **{launcher.ENV: '0'})
+        self.proc = subprocess.Popen([sys.executable, '-m', 'brickyard.boardsvc', '--family-dir', self.fdir],
+                                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end, rec = time.time() + 30, None
+        while time.time() < end:
+            rec = boardsvc.read_record(self.fdir)
+            if rec and rec['pid'] == self.proc.pid:
+                break
+            time.sleep(0.1)
+        self.assertTrue(rec and rec['pid'] == self.proc.pid, 'the board service wrote no record')
+
+    def tearDown(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait(10)
+        super().tearDown()
+
+    def ab(self, *argv, inst='scripts-1', inproc=False):
+        """-> (exit code, stdout, stderr) of `ab --board <board> --as scripts --instance <inst> ...`, the board
+        folder unreadable unless `inproc` (then the files are read in that process, as before R14784)."""
+        env = dict(self.env, PYTHONPATH=SRC, PYTHONIOENCODING='utf-8')
+        base = ['--board', self.bdir, '--as', 'scripts', '--instance', inst] + list(argv)
+        cmd = [sys.executable, '-m', 'brickyard'] + base if inproc else [sys.executable, NOBOARD, self.bdir] + base
+        if inproc:
+            env['AB_BOARD_TRANSPORT'] = 'inproc'
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', env=env, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout.strip(), r.stderr
+
+    def fields(self, name, conclusion):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump({'conclusion': conclusion, 'explain': '做完了。', 'basis': [
+                {'fact': 'none (a test)', 'from': 'none'}], 'knowledge': 'none'}, fh, ensure_ascii=False)
+        return path
+
+    def ok(self, *argv, **kw):
+        code, out, err = self.ab(*argv, **kw)
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn('NOBOARD', err)
+        return out
+
+    def test_everyday_commands_with_the_board_folder_unreadable(self):
+        a = self.ok('post', '--to', 'scripts', '--title', 'first card', '--touches', '-').split()[0]
+        b = self.ok('post', '--to', 'scripts', '--title', 'second card', '--touches', '-').split()[0]
+        self.assertIn('first card', self.ok('claim', a))
+        self.ok('claim', b)
+        self.assertEqual(self.ok('show', a), self.ok('show', a, inproc=True))    # the same lines as before
+        self.assertEqual(json.loads(self.ok('--json', 'show', a))['id'], a)
+        listed = self.ok('list', '--state', 'claimed')
+        self.assertIn(a, listed)
+        self.assertEqual(listed, self.ok('list', '--state', 'claimed', inproc=True))
+        self.ok('note', a, '--text', 'a fact')
+        self.ok('renew', a)
+        self.ok('inbox', '--peek')
+        later = self.board.post('request', 'female', 'user', 'still open')['id']
+        out = self.ok('wait', b, '--on', f'after:{later}', '--fields-file', self.fields('w.json', '等它'))
+        self.assertIn(f'waits on after:{later}', out)
+        self.assertIn(f'done {a}', self.ok('done', a, '--no-autocommit', '--fields-file',
+                                           self.fields('d.json', '完成')))
+        c = self.ok('post', '--to', 'scripts', '--title', 'third', '--touches', '-').split()[0]
+        self.ok('cancel', c, '--reason', 'not needed')
+        items = self.items()
+        self.assertEqual((items[a]['state'], items[b]['state'], items[c]['state']), ('done', 'claimed', 'cancelled'))
+        self.assertEqual(items[a]['instance'], 'scripts-1')
+        # a refusal keeps the board's own message and exit code
+        code, out, err = self.ab('claim', a)
+        self.assertEqual(code, 3, err)
+        code, out, err = self.ab('show', 'R99999')
+        self.assertEqual((code, err.strip()), (4, 'ab: no item R99999'))
+
+    def test_guards_ask_the_service(self):
+        from brickyard import boardclient, causegate, modifyguard
+        a = self.board.post('request', 'scripts', 'user', 'no modify')['id']
+        self.board.claim(a, 'scripts', 'scripts-1')
+        with unittest.mock.patch.dict(os.environ, {'AB_BOARD_TRANSPORT': ''}):
+            boardclient._GUARD_MEMO.clear()
+            self.assertEqual(modifyguard.unauthorized_items(self.bdir, 'scripts-1'),
+                             modifyguard.board_unauthorized(self.bdir, 'scripts-1'))
+            self.assertEqual(causegate.held_facts(self.bdir, 'scripts-1'),
+                             causegate.board_held_facts(self.bdir, 'scripts-1'))
+            self.assertEqual([h['id'] for h in causegate.held_facts(self.bdir, 'scripts-1')], [a])
+
+    def test_no_service_is_a_clear_error_not_a_local_read(self):
+        self.board.post('request', 'scripts', 'user', 'x')
+        self.proc.kill()
+        self.proc.wait(10)
+        code, out, err = self.ab('list')
+        self.assertEqual(code, 5, out + err)
+        self.assertIn('board service', err)
+        self.assertNotIn('NOBOARD', err)          # it did not try the files
+        os.remove(boardsvc.record_path(self.fdir))
+        code, out, err = self.ab('show', 'R1')
+        self.assertEqual(code, 5, out + err)
+        self.assertIn('no board service recorded', err)
 
 
 class EnsureTest(unittest.TestCase):

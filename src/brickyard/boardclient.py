@@ -1,0 +1,217 @@
+"""The owner's `ab` and file-write guards reach the board through the board service (R14784, R14508-4; Q17 a, R14464).
+
+On the owner's machine `ab` (cli.py, handoff.py, publish.py, `ab plan knowledge near|hints`) and the instances'
+file-write guards (modifyguard, causegate) no longer open `<family>/_board`: they hold an SvcBoard, which has the
+Board methods they call and sends each one to the family's board service (boardsvc, R14782) with the family's owner
+token (members.owner_token): POST /api/member/call {family, method, args, kwargs} -> {value}. The service runs the
+same method on its Board (memberwork.board_call), so what `ab` checks before a call, prints after it and the exit
+codes stay as they were (a refusal comes back with the board's own message: 409 -> exit 3, 404 -> 4, 400 -> 2).
+
+Which service: the record `_runtime/boardsvc.json` of the board's family, else of a sibling family in the same
+folder (one console, and its service, serves every family beside it: ui.server.board_families). No record, or the
+service does not answer: ServiceError (exit 5) saying so and how to start it; never a silent fall back to reading the
+board files (a guard alone lets the write through then, as it does when a board cannot be read).
+
+AB_BOARD_TRANSPORT=inproc (tests only, tests/conftest.py): the same calls, the arguments and values put through
+JSON as over the wire, answered in this process by memberwork.board_call on Board(root); a test board need not be a
+family's `_board` and AB_NOW (the test clock) still holds.
+
+Still opening the board files themselves until step three (R14508): `ab init` (makes a board, before any service can
+serve it), `ab compact` (board upkeep, a global transaction), the daemon's global work (reconcile, plan upkeep,
+knowstale, spechook, plan.py's upkeep, loaded, selfrestart, the merge train) and the console (ui/*).
+"""
+import json
+import os
+import time
+
+from .board_base import BoardError, Conflict
+
+TRANSPORT_ENV = 'AB_BOARD_TRANSPORT'
+TIMEOUT_S = 120
+READS = frozenset(('fold', 'view', 'select', 'last_seq', 'exists', 'guard'))     # the rest may write: drop the memo
+GUARD_TTL_S = 3.0      # one Edit asks twice (modify guard, cause gate): one call serves both (as remote.GUARD_TTL_S)
+
+
+class ServiceError(BoardError):
+    """The board service is not recorded or does not answer (exit 5, as remote mode's unreachable host)."""
+    code = 5
+
+
+def inproc():
+    return (os.environ.get(TRANSPORT_ENV) or '').strip().lower() == 'inproc'
+
+
+def family_dir(root):
+    return os.path.dirname(os.path.abspath(root))
+
+
+def find_service(fdir):
+    """-> (record, the family dir whose record it is) of the board service that serves family `fdir`: its own
+    record, else a sibling family's (the console of that folder serves them all). None when none is recorded."""
+    from . import boardsvc
+    rec = boardsvc.read_record(fdir)
+    if rec:
+        return rec, fdir
+    parent = os.path.dirname(os.path.abspath(fdir))
+    try:
+        names = sorted(os.listdir(parent))
+    except OSError:
+        return None
+    for n in names:
+        d = os.path.join(parent, n)
+        if os.path.normcase(d) == os.path.normcase(os.path.abspath(fdir)) or '--' in n:
+            continue
+        if os.path.isfile(boardsvc.record_path(d)):
+            rec = boardsvc.read_record(d)
+            if rec:
+                return rec, d
+    return None
+
+
+def _start_hint(fdir):
+    return ('start it: `python -m brickyard.boardsvc --family-dir <the family whose console serves this one>` '
+            '(the daemon\'s tick and watchdog start it while the console runs)')
+
+
+def post(fdir, path, body, timeout=TIMEOUT_S):
+    """POST one board-service call for family `fdir` with its owner token -> the reply dict. A refusal raises the
+    board's error (Conflict on 409, BoardError with the matching exit code otherwise); no service: ServiceError."""
+    import http.client
+    from . import members
+    from .control.common import paths
+    from .memberwork import API_VERSION
+    found = find_service(fdir)
+    name = paths(fdir)['name']
+    if not found:
+        raise ServiceError(f'no board service recorded for family {name} (no _runtime/boardsvc.json in it or '
+                             f'beside it): `ab` on this machine goes through it and does not read the board '
+                             f'files itself (R14784); {_start_hint(fdir)}')
+    rec, home = found
+    data = json.dumps(dict(body, api=API_VERSION, family=name), ensure_ascii=False).encode('utf-8')
+    headers = {'Content-Type': 'application/json', 'X-AB-UI': '1',
+               'Authorization': 'Bearer ' + members.owner_token(fdir)}
+    conn = http.client.HTTPConnection('127.0.0.1', int(rec['port']), timeout=timeout)
+    try:
+        conn.request('POST', path, body=data, headers=headers)
+        r = conn.getresponse()
+        status, raw = r.status, r.read()
+    except (OSError, http.client.HTTPException) as e:
+        raise ServiceError(f'the board service of {os.path.basename(home)} (port {rec["port"]}, pid {rec.get("pid")}) '
+                             f'does not answer ({e}): `ab` on this machine goes through it and does not read the '
+                             f'board files itself (R14784); {_start_hint(fdir)}') from None
+    finally:
+        conn.close()
+    try:
+        reply = json.loads(raw or b'{}')
+    except ValueError:
+        reply = {'error': raw[:300].decode('utf-8', 'replace')}
+    if status == 200:
+        return reply
+    msg = reply.get('error') or f'http {status}'
+    if status == 409:
+        raise Conflict(msg)
+    e = BoardError(msg)
+    e.code = {400: 2}.get(status, 4)
+    raise e
+
+
+def _wire(v):
+    """A value as it comes out of JSON (what the HTTP transport gives)."""
+    from .boardsvc import jsonable
+    return json.loads(json.dumps(jsonable(v), ensure_ascii=False))
+
+
+def call(root, method, *args, **kwargs):
+    """One owner call on the board at `root` -> its value (memberwork.board_call on the service's Board)."""
+    if inproc():
+        from . import memberwork
+        from .board import Board
+        return _wire(memberwork.board_call(Board(root), method, _wire(list(args)), _wire(kwargs)))
+    return post(family_dir(root), '/api/member/call',
+                {'method': method, 'args': _wire(list(args)), 'kwargs': _wire(kwargs)}).get('value')
+
+
+class SvcBoard:
+    """The Board of `root` as the owner's `ab` uses it, every call answered by the board service. fold() is kept
+    until this object writes (one `ab` command reads the board several times between its writes)."""
+
+    def __init__(self, root):
+        from .board_base import _clock
+        self.root = os.path.abspath(root)
+        self.clock = _clock
+        self._items = None
+
+    def _call(self, method, *args, **kwargs):
+        if method not in READS:
+            self._items = None
+        return call(self.root, method, *args, **kwargs)
+
+    # ---- reads
+    def fold(self, events=None, now=None):
+        if events is not None:
+            raise TypeError('SvcBoard.fold reads the board on the service (no events here)')
+        if now is not None:
+            return self._call('fold', now=now)
+        if self._items is None:
+            self._items = self._call('fold')
+        return self._items
+
+    def exists(self):
+        return bool(self._call('exists'))
+
+    def last_seq(self):
+        return self._call('last_seq')
+
+    def view(self, item_id):
+        """-> {'id', 'text' (`ab show` lines), 'item'} of one card, or None when there is none."""
+        return self._call('view', item_id)
+
+    def select(self, **filters):
+        """-> the cards `ab list` prints, oldest first (memberwork.select_items)."""
+        return self._call('select', **filters)
+
+    def inbox(self, workload, instance, advance=True, max_lines=12, max_chars=1500):
+        got = self._call('inbox', workload, instance, advance=advance, max_lines=max_lines, max_chars=max_chars)
+        return got['lines'], got['stats']
+
+    def check_restarts(self):
+        """loaded.check_now on the service (board R331: a restart wait already met at `ab wait`)."""
+        return self._call('check_restarts')
+
+    # ---- writes (Board's signatures)
+    def touch(self, instance):
+        """Renew this instance's leases; never makes a board (memberwork: touch only where one exists)."""
+        if instance:
+            self._call('touch', instance)
+
+    def drop_alive(self, instance):
+        """A handed-off instance is no longer live: its mark under alive/ goes (handoff._retire_alive)."""
+        self._call('drop_alive', instance)
+
+    def __getattr__(self, name):
+        from .memberwork import OWNER_CALLS
+        if name in OWNER_CALLS:
+            return lambda *args, **kwargs: self._call(name, *args, **kwargs)
+        raise AttributeError(name)
+
+
+def open_board(root):
+    """The owner's board handle for `ab` (R14784): always the service's."""
+    return SvcBoard(root)
+
+
+_GUARD_MEMO = {}
+
+
+def guard(board_dir, instance, clock=time.monotonic):
+    """-> {'unauthorized': [ids], 'held': [rows]} of `instance` on the board at `board_dir` (memberwork.guard_rows on
+    the service), kept GUARD_TTL_S. Raises BoardError (ServiceError: no service) when it cannot be answered."""
+    if inproc():
+        return call(board_dir, 'guard', instance)
+    key = (os.path.normcase(os.path.abspath(board_dir)), instance)
+    hit = _GUARD_MEMO.get(key)
+    if hit and clock() - hit[0] < GUARD_TTL_S:
+        return hit[1]
+    got = call(board_dir, 'guard', instance)
+    _GUARD_MEMO[key] = (clock(), got)
+    return got

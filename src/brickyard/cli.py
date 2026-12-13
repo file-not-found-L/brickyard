@@ -3,7 +3,12 @@
 `ab proc add|rm|list` registers background processes the calling instance started
 (`<family>/_status/<workload>/<instance>.procs.json`, see brickyard/procs.py).
 
-Exit codes: 0 ok, 2 usage / identity missing, 3 conflict (CAS lost), 4 not found / not allowed.
+R14784: on the owner's machine every board read and write goes through the board service (boardclient.SvcBoard,
+the owner token); `ab` opens no board file itself except `init` and `compact`. On a member's machine (AB_REMOTE)
+remote.py answers instead.
+
+Exit codes: 0 ok, 2 usage / identity missing, 3 conflict (CAS lost), 4 not found / not allowed, 5 the board service
+(or a member's host) cannot be reached.
 """
 import argparse
 import hashlib
@@ -13,14 +18,13 @@ import re
 import sys
 
 from . import gittrack, identity
+from .boardclient import open_board
 from .board_overlap import overlap_hint, parse_touches
 from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError, answer_left_in_note, delete_words, knowledge_missing, late_user_notes,
                     bundled_options, claim_questions, full_answer, parse_option,
                     conclusion_problem, family_board, records_in_answer, split_family_id,
                     fields_text,
                     is_discuss, waiting_on)
-from .inbox import compute
-from .itemview import item_lines
 from .thread_context import checklist_missing
 
 REWRITE_HELP = ('R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); '
@@ -400,7 +404,7 @@ def cross_family_origin(board_root, wl, inst, given=None):
         if given:
             raise BoardError(f'--origin {given}: no board of `{wl}` at {own}')
         return None
-    items = Board(own).fold()
+    items = open_board(own).fold()
     if given:
         if given not in items:
             raise BoardError(f'--origin {given}: no such card on {own}')
@@ -472,7 +476,9 @@ def main(argv=None):
     if not who['board']:
         print('ab: no board (pass --board, set AB_BOARD, or arm a plan)', file=sys.stderr)
         return 2
-    b = Board(who['board'])
+    # R14784: every board read and write of `ab` goes through the board service (boardclient); only `init` (makes a
+    # board no service serves yet) and `compact` (board upkeep, a global transaction: step three) open the files
+    b = Board(who['board']) if a.cmd in ('init', 'compact') else open_board(who['board'])
     wl, inst = who['workload'], who['instance']
     if a.cmd == 'proc':
         return _proc(a, who)
@@ -501,8 +507,8 @@ def main(argv=None):
             res = b.compact(keep_s, keep_n=keep_n)
             return _out(a, res, f'folded {res["items"]} item(s), moved {res["events"]} event(s) to archive/; '
                                 f'{res["kept"]} event(s) left in board.jsonl')
-        if a.cmd not in ('show', 'list', 'inbox') and b.exists():
-            b.touch(inst)   # any write by an instance renews its leases; never creates a board
+        if a.cmd not in ('show', 'list', 'inbox'):
+            b.touch(inst)   # any write by an instance renews its leases; never creates a board (SvcBoard.touch)
         if a.cmd == 'post':
             body = a.body
             if a.body_file:
@@ -541,9 +547,9 @@ def main(argv=None):
             ev = b.claim(a.id, wl, inst, _dur(a.lease), 'claimed' if a.steal else 'open', gittrack.at_claim())
             head = f'claimed {a.id}' + (f' (git: {ev["git_error"]})' if ev.get('git_error') else '')
             if not a.json:   # R240: the item itself, so no `ab show` is needed after a claim
-                items = b.fold()
-                if a.id in items:
-                    head += '\n' + '\n'.join(item_lines(items[a.id], items))
+                got = b.view(a.id)
+                if got:
+                    head += '\n' + got['text']
             return _out(a, ev, head)
         if a.cmd == 'renew':
             return _out(a, b.renew(a.id, inst), f'renewed {a.id}')
@@ -731,34 +737,17 @@ def main(argv=None):
             return _out(a, b.read(a.id, wl, inst), f'read {a.id}')
         if a.cmd == 'show':
             fam, cid = split_family_id(a.id)   # R13077: `<family>:R12` is a card on that family's board
-            sb = b if fam is None else Board(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(b.root))),
-                                                          fam, '_board'))
-            if fam is not None and not sb.exists():
-                raise BoardError(f'no board for family {fam} at {sb.root}')
-            items = sb.fold()
-            it = items.get(cid)
-            if not it:
+            other = None if fam is None else os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(b.root))), fam, '_board')
+            if other is not None and not os.path.isdir(other):
+                raise BoardError(f'no board for family {fam} at {other}')
+            got = (b if other is None else open_board(other)).view(cid)
+            if not got:
                 raise BoardError(f'no item {a.id}')
-            if a.json:
-                print(json.dumps(it, ensure_ascii=False))
-            else:
-                print('\n'.join(item_lines(it, items)))
+            print(json.dumps(got['item'], ensure_ascii=False) if a.json else got['text'])
             return 0
         if a.cmd == 'list':
-            items = sorted(b.fold().values(), key=lambda i: i['seq'])
-            sel = []
-            for it in items:
-                if a.mine and it['to'] not in (wl, '*'):
-                    continue
-                if a.kind and it['kind'] != OLD_KINDS.get(a.kind, a.kind):
-                    continue
-                if a.type and it.get('type') != a.type:
-                    continue
-                if a.state == 'live' and it['state'] not in ('open', 'claimed'):
-                    continue
-                if a.state not in ('live', 'all') and it['state'] != a.state:
-                    continue
-                sel.append(it)
+            sel = b.select(to=wl if a.mine else None, kind=a.kind, type=a.type, state=a.state)
             if a.json:
                 print(json.dumps(sel, ensure_ascii=False))
             else:
@@ -769,7 +758,7 @@ def main(argv=None):
                     print(f'{it["id"]:>6} {it["kind"]:<8} {it["from"]}->{it["to"]} {it["state"]}{holder}: {it["title"]}')
             return 0
         if a.cmd == 'inbox':
-            lines, stats = compute(b, wl, inst, advance=not a.peek, max_lines=10 ** 6 if a.all else 12,
+            lines, stats = b.inbox(wl, inst, advance=not a.peek, max_lines=10 ** 6 if a.all else 12,
                                    max_chars=10 ** 9 if a.all else 1500)
             if a.json:
                 print(json.dumps({'lines': lines, 'stats': stats}, ensure_ascii=False))
@@ -791,7 +780,7 @@ def _proc_wait(who, inst, a):
     """R11199 (R11172): `ab proc add --keep` by an instance holding exactly one card that waits on nothing puts
     that card on `proc:<pid>` (a resume wait): the process ending gives the card back, not a new card next to it
     nobody can close (R630). -> the card id, or None (no such card: the old card on exit stays)."""
-    b = Board(who['board'])
+    b = open_board(who['board'])
     mine = [it for it in b.fold().values()
             if it['state'] == 'claimed' and it.get('instance') == inst and not it.get('waiting')]
     if len(mine) != 1:
@@ -1004,8 +993,7 @@ def _restart_waits_now(b, a):
     if not a.commit or os.path.basename(b.root) != '_board':
         return
     try:
-        from .daemon.loaded import check_now
-        check_now(os.path.dirname(b.root), board=b)
+        b.check_restarts()      # R14784: loaded.check_now on the board service
     except Exception as e:
         print(f'(could not check running processes: {e!r})', file=sys.stderr)
 

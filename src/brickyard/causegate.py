@@ -158,6 +158,17 @@ def held_facts(board_dir, instance, remote=None):
                 return list(rm.guard_facts(cfg).get('held') or [])
             except rm.RemoteError:
                 return []
+    if not (board_dir and instance):
+        return []
+    from . import boardclient     # R14784: the owner's board too is asked through its board service
+    try:
+        return list(boardclient.guard(board_dir, instance).get('held') or [])
+    except boardclient.BoardError:    # no service, or it cannot answer: let the write through (as for no board)
+        return []
+
+
+def board_held_facts(board_dir, instance):
+    """held_facts read from the board files themselves (the board service's side: memberwork.guard_rows)."""
     from .board import Board
     from .board_base import may_modify
     if not (board_dir and instance):

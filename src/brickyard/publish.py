@@ -277,7 +277,8 @@ def publish(plan_dir, items, wl, inst, name, item_id, remote=None, branch=None, 
 
 def main(a, who):
     """`ab publish` from cli.main: a.repo, a.item, a.remote, a.branch, a.dry_run."""
-    b = Board(who['board'])
+    from .boardclient import open_board
+    b = open_board(who['board'])     # R14784: through the board service, as `ab`
     plan_dir = os.path.dirname(os.path.abspath(b.root))
     try:
         print(publish(plan_dir, b.fold(), who['workload'], who['instance'], a.repo, a.item, a.remote, a.branch, a.dry_run,

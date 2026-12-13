@@ -13,7 +13,10 @@ and prints, per command, the median and p90 (nearest rank) of the wall time in m
 the board size (event lines in board.jsonl, snapshot.json bytes). Every command's exit code is checked: a failing
 command stops the run (a fast refusal is no measurement). Only the first post and claim of a round are timed.
 
---via local   (default) the board is read and written directly, the owner's way before step 2.
+--via local   (default) the board files are read and written in each `ab` process itself, the owner's way before
+              step 2 (R14784: since then only with AB_BOARD_TRANSPORT=inproc, which the bench sets).
+--via owner   R14784: the owner's `ab` today: the bench starts a board service (python -m brickyard.boardsvc) on
+              the copy, every command goes through it with the copy's owner token; stopped after the run.
 --via service each command runs with AB_REMOTE=<--remote-file> (the settings file `ab` uses to reach a board
               service, remote.py): the after-step-2 measurement. The service must serve a board copy (make one
               with --via local --keep-dir DIR --reps 0). Commands remote `ab` does not offer
@@ -87,7 +90,29 @@ def board_size(bdir):
             'snapshot_bytes': os.path.getsize(snap) if os.path.exists(snap) else 0}
 
 
-def child_env(family_dir, instance, remote_file=None):
+def start_service(family_dir, timeout_s=60):
+    """--via owner: a board service on the copy (served in that child, no launcher) -> the process, once its record
+    names it."""
+    rec_path = os.path.join(family_dir, '_runtime', 'boardsvc.json')
+    env = dict(child_env(family_dir, 'ab-bench-svc'), PYTHONPATH=os.path.join(REPO, 'src'), BRICKYARD_LAUNCHER='0')
+    proc = subprocess.Popen([sys.executable, '-m', 'brickyard.boardsvc', '--family-dir', family_dir], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    end = time.time() + timeout_s
+    while time.time() < end:
+        try:
+            with open(rec_path, encoding='utf-8') as fh:
+                if json.load(fh).get('pid') == proc.pid:
+                    return proc
+        except (OSError, ValueError):
+            pass
+        if proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    proc.kill()
+    raise SystemExit('the board service on the copy did not start')
+
+
+def child_env(family_dir, instance, remote_file=None, transport=None):
     """The environment of one `ab` process: none of the caller's AB_* (a daemon worker's own card, repos and
     knowledge must not leak in), no user-wide policy / accounts, the bench's own instance and family folder."""
     env = {k: v for k, v in os.environ.items() if not k.startswith('AB_') and k != 'PYTHONPATH'}
@@ -98,6 +123,8 @@ def child_env(family_dir, instance, remote_file=None):
                 'AB_RUNTIME_DIR': os.path.join(family_dir, '_runtime')})
     if remote_file:
         env['AB_REMOTE'] = remote_file
+    if transport:
+        env['AB_BOARD_TRANSPORT'] = transport
     return env
 
 
@@ -174,9 +201,11 @@ def run(source, reps, via='local', remote_file=None, keep_dir=None, family='bric
     scratch = os.path.join(base, '_scratch')
     os.makedirs(scratch, exist_ok=True)
     size = board_size(bdir)
-    supported = COMMANDS if via == 'local' else REMOTE_COMMANDS
-    env = child_env(family_dir, f'ab-bench-{os.getpid()}', remote_file if via == 'service' else None)
+    supported = REMOTE_COMMANDS if via == 'service' else COMMANDS
+    env = child_env(family_dir, f'ab-bench-{os.getpid()}', remote_file if via == 'service' else None,
+                    'inproc' if via == 'local' else None)
     r = Runner(bdir, family, env, supported)
+    svc = start_service(family_dir) if via == 'owner' else None
     try:
         for n in range(warmup if reps else 0):      # OS file cache, .pyc writes: not a worker's typical call
             one_round(r, f'w{n}', scratch)
@@ -184,6 +213,9 @@ def run(source, reps, via='local', remote_file=None, keep_dir=None, family='bric
         for n in range(reps):
             one_round(r, n, scratch)
     finally:
+        if svc:
+            svc.kill()
+            svc.wait(10)
         if not keep_dir:
             shutil.rmtree(base, ignore_errors=True)
     return {'via': via, 'reps': reps, 'when': time.strftime('%Y-%m-%d %H:%M'), 'machine': machine(),
@@ -195,7 +227,7 @@ def main(argv=None):
     p.add_argument('--source', default=DEFAULT_SOURCE, help='the board folder to copy (read only)')
     p.add_argument('--reps', type=int, default=15)
     p.add_argument('--warmup', type=int, default=1)
-    p.add_argument('--via', choices=('local', 'service'), default='local')
+    p.add_argument('--via', choices=('local', 'owner', 'service'), default='local')
     p.add_argument('--remote-file', help='with --via service: the AB_REMOTE settings file')
     p.add_argument('--keep-dir', help='make / reuse the board copy here (default: a temp dir, removed after)')
     p.add_argument('--family', default='brickyard')

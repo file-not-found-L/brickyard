@@ -856,11 +856,17 @@ def guard(fdir, member, body):
     'held': [{id, modify, cause, plan, planned}] the cards it works on now (causegate.held_items, with whether a
     cause is on record and the plan item's cause it inherits)}. Paths stay on the member's machine: only these
     facts cross."""
-    from . import causegate, modifyguard
     instance = instance_of(member, body.get('instance'))
-    root = _board(fdir).root
-    return {'instance': instance, 'unauthorized': modifyguard.unauthorized_items(root, instance),
-            'held': _clean(causegate.held_facts(root, instance))}
+    rows = guard_rows(_board(fdir), instance)
+    return {'instance': instance, 'unauthorized': rows['unauthorized'], 'held': _clean(rows['held'])}
+
+
+def guard_rows(b, instance):
+    """The guards' facts of `instance` read from Board `b` itself (the service's side; the hooks call
+    modifyguard.unauthorized_items / causegate.held_facts, which ask the service)."""
+    from . import causegate, modifyguard
+    return {'unauthorized': modifyguard.board_unauthorized(b.root, instance),
+            'held': causegate.board_held_facts(b.root, instance)}
 
 
 def resolve_restart(fdir, member, body, run=None):
@@ -920,25 +926,95 @@ def list_view(fdir, member, body):
     return {'seq': b.last_seq(evs), 'items': rows if is_owner(member) else [item_view(it) for it in rows]}
 
 
-# R14782: the Board methods the subcommands of cli.py call (its `ab` on the owner's machine goes through the service
-# in the next step); owner token only. fold = list / show / inbox read the folded board, touch = any write's lease.
+# R14782: the Board methods the subcommands of cli.py call; owner token only. fold = the folded board (what `ab post`
+# / `ab done` check against), touch = any write's lease (R14784: only where a board exists, as cli did).
 OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadline', 'note', 'record_cause',
                'cancel_recheck', 'drop_merge', 'cancel', 'read', 'touch', 'fold', 'last_seq', 'hand_over',
                # R14783: the owner's executor (boardport.RemoteBoard owner mode): alive/ marks, the model record
                'alive', 'ran')
 
 
-def owner_call(fdir, member, body):
-    """R14782: {method, args?, kwargs?} -> {value}: one Board method of OWNER_CALLS on this family's board, as the
-    owner's local `ab` calls it (its own checks before the call stay on the caller's side, as today)."""
-    if not is_owner(member):
-        raise MemberApiError('the board call is the owner\'s (owner token on this machine only)', 403)
-    m, args, kw = body.get('method'), body.get('args') or [], body.get('kwargs') or {}
-    if m not in OWNER_CALLS:
-        raise MemberApiError(f'method: one of {", ".join(OWNER_CALLS)}', 400)
+def select_items(items, to=None, kind=None, type=None, state='live'):
+    """`ab list`'s filter -> the cards oldest first: addressed to `to` (or '*'), of `kind` (an old kind word maps to
+    its new one), of `type`, in `state` (live = open or claimed; all = any)."""
+    from .board import OLD_KINDS
+    out = []
+    for it in sorted(items.values(), key=lambda i: i['seq']):
+        if to and it['to'] not in (to, '*'):
+            continue
+        if kind and it['kind'] != OLD_KINDS.get(kind, kind):
+            continue
+        if type and it.get('type') != type:
+            continue
+        if state == 'live' and it['state'] not in ('open', 'claimed'):
+            continue
+        if state not in ('live', 'all') and it['state'] != state:
+            continue
+        out.append(it)
+    return out
+
+
+def _owner_view(b, item_id):
+    from .itemview import item_lines
+    items = b.fold()
+    it = items.get(item_id)
+    return {'id': it['id'], 'text': '\n'.join(item_lines(it, items)), 'item': it} if it else None
+
+
+def _owner_inbox(b, workload, instance, advance=True, max_lines=12, max_chars=1500):
+    from .inbox import compute
+    lines, stats = compute(b, workload, instance, advance=advance, max_lines=max_lines, max_chars=max_chars)
+    return {'lines': lines, 'stats': stats}
+
+
+def _owner_restarts(b):
+    if os.path.basename(b.root) != '_board':
+        return {}
+    from .daemon.loaded import check_now
+    return check_now(os.path.dirname(b.root), board=b)
+
+
+def _owner_touch(b, instance):
+    if b.exists():           # never makes a board (cli touched only an existing one)
+        b.touch(instance)
+
+
+# R14784: what the owner's `ab` and guards need beyond the Board methods, answered on the service's Board.
+OWNER_EXTRA = {
+    'exists': lambda b: b.exists(),
+    'touch': _owner_touch,
+    'view': _owner_view,                                     # `ab show` / the card `ab claim` prints
+    'select': lambda b, **f: select_items(b.fold(), **f),    # `ab list`
+    'inbox': _owner_inbox,                                   # `ab inbox` (its cursors are in the board folder)
+    'check_restarts': _owner_restarts,                       # `ab wait --commit`: board R331
+    'guard': guard_rows,                                     # the instances' file-write hooks
+    'drop_alive': lambda b, instance: _drop_alive(b, instance),     # `handoff write`
+}
+
+
+def _drop_alive(b, instance):
+    from .handoff import _retire_alive
+    _retire_alive(b, instance)
+
+
+def board_call(b, m, args, kw):
+    """R14784: one owner call on Board `b` -> its value: a Board method of OWNER_CALLS or an OWNER_EXTRA. The
+    service runs it (owner_call); boardclient's in-process transport (tests) runs the same."""
+    if m not in OWNER_CALLS and m not in OWNER_EXTRA:
+        raise MemberApiError(f'method: one of {", ".join(OWNER_CALLS + tuple(OWNER_EXTRA))}', 400)
     if not isinstance(args, list) or not isinstance(kw, dict):
         raise MemberApiError('args: a list, kwargs: an object', 400)
-    return {'value': getattr(_board(fdir), m)(*args, **kw)}
+    if m in OWNER_EXTRA:
+        return OWNER_EXTRA[m](b, *args, **kw)
+    return getattr(b, m)(*args, **kw)
+
+
+def owner_call(fdir, member, body):
+    """R14782: {method, args?, kwargs?} -> {value}: one owner call (board_call) on this family's board, as the
+    owner's `ab` makes it (its own checks before the call stay on the caller's side, boardclient)."""
+    if not is_owner(member):
+        raise MemberApiError('the board call is the owner\'s (owner token on this machine only)', 403)
+    return {'value': board_call(_board(fdir), body.get('method'), body.get('args') or [], body.get('kwargs') or {})}
 
 
 def assign(fdir, item_id, member, now=None):
