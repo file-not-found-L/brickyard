@@ -314,8 +314,13 @@ def plan_merge_landings(t):
                 marks.append(('merged', it['id'], m.get('branch'), landed))
             continue
         # R11095-4: the one rule: merging its commits into base would change nothing (however they got there)
+        fixm = (items.get(m.get('fix')) or {}).get('merge') or {}
         if not m.get('shas') or mergequeue.card_merged(m['repo'], m.get('base') or 'HEAD', m['shas'], run=t.git):
             marks.append(('merged', it['id'], m.get('branch'), landed))
+        elif m.get('state') == 'failed' and fixm.get('state') == 'merged':
+            # R15023 (R14954 cause 1): the repair card exists to land this branch; it landed (rewritten in another
+            # worktree, so these commits never reach base as they are): this card is landed as the repair's commit
+            marks.append(('merged', it['id'], m.get('branch'), fixm.get('landed')))
         elif m.get('state') == 'failed' and (items.get(m.get('fix')) or {}).get('state') == 'cancelled':
             # R8746 B (game-family R1691/R1695): the repair was called off, so nothing will land this branch
             marks.append(('dropped', it['id'], m.get('branch'), m.get('fix')))

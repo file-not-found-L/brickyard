@@ -319,6 +319,37 @@ class DaemonMergeLandingTest(Base):
         self.assertEqual(it['merge']['state'], 'dropped')
         self.assertIn(fix, it['merge']['reason'])
 
+    def test_merged_repair_redone_elsewhere_lands_the_card_and_frees_its_parent(self):
+        # R15023 (R14954 cause 1): the repair card rewrote the change in another worktree and merged it under its
+        # own name; the original commits never land as they are, yet the card is landed (as the repair's commit)
+        a, wt = self.started()
+        commit(self.repo, 'b.txt', 'master side\n')
+        par = self.board.post('request', 'scripts', 'user', 'sum up', modify=True)['id']
+        self.board.claim(par, 'scripts', 'p1')
+        rid = self.board.post('request', 'scripts', 'scripts', 'change b', parent=par, modify=True)['id']
+        self.board.wait(par, 'p1', [f'child:{rid}'], 'waiting for the change')
+        self.board.claim(rid, 'scripts', a)
+        sha = commit(wt, 'b.txt', 'branch side\n', msg=f'{rid}: edit b.txt')
+        self.board.done(rid, a, 'changed b', extra={'merge': {
+            'repo': self.repo, 'base': 'master', 'branch': self.inst(a)['worktree']['branch'], 'path': wt,
+            'shas': [sha]}})
+        self.rt.finish(a)
+        self.acts(4)
+        fix = self.board.fold()[rid]['merge']['fix']
+        self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'failed')
+        self.assertEqual(self.board.fold()[par]['waiting']['pending'], [f'child:{rid} (merge failed)'])
+        redo =commit(self.repo, 'b.txt', 'redone on master\n', msg=f'{fix}: redo the change')
+        f2 = self.board.fold()[fix]['instance']         # the instance the daemon started on the repair card
+        self.board.done(fix, f2, 'redone in another worktree', extra={'merge': {
+            'repo': self.repo, 'base': 'master', 'branch': 'brickyard/other', 'path': 'elsewhere', 'shas': [redo]}})
+        self.board.mark_merge(fix, 'merged', landed=redo)
+        self.acts(1)
+        items = self.board.fold()
+        self.assertIsNone(awaiting_merge(items[rid]))
+        self.assertEqual((items[rid]['merge']['state'], items[rid]['merge']['landed']), ('merged', redo))
+        self.board.settle()
+        self.assertFalse(self.board.fold()[par].get('waiting'))      # the parent no longer waits on child:rid
+
     # ---- R9806 (R9754-1): stale awaiting-merge records settle by themselves; given-up branches go
     def side_card(self, msg_of=lambda rid: f'{rid}: change c', branch='stale'):
         """A card done on branch `branch` (one commit on c.txt) that no instance holds or merges."""
