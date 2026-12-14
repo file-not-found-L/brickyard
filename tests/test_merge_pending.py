@@ -439,6 +439,33 @@ class DaemonMergeLandingTest(Base):
         self.assertNotEqual(git('-C', self.repo, 'branch', '--list', 'keep'), '')  # an unrecorded commit on it
         self.assertTrue(os.path.isdir(side2))
 
+    def test_stale_branch_leaves_an_empty_shell_unreleased(self):
+        """R15942 (R15920 A): Windows' Permission denied left the merged instance's worktree an empty folder git no
+        longer lists, still in use while release_retries tries; _stale_branches then deletes the branch only.
+        The record stays unreleased while the folder is there, so the retries (drop_shell) take it later."""
+        from unittest import mock
+        from brickyard.daemon import worktrees
+        a, wt = self.started()
+        rid = self.done_on_branch(a, wt)
+        br = self.inst(a)['worktree']['branch']
+        git('-C', self.repo, 'merge', '-q', '--no-edit', br)              # its content is in master
+        git('-C', self.repo, 'worktree', 'remove', '--force', wt)
+        os.mkdir(wt)                                                       # the empty shell
+        busy = mock.patch.object(worktrees.os, 'rmdir', side_effect=PermissionError(32, 'in use'))
+        with busy:
+            self.rt.finish(a)
+            acts = self.acts(2) + self.stale_tick(1300)
+        self.assertIn('stale_branch', self.kinds(acts))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', br), '')   # the branch went
+        self.assertTrue(os.path.isdir(wt))
+        rec = self.inst(a)
+        self.assertIs(rec['worktree_released'], False, rec)
+        self.assertLess((rec.get('release_retry') or {}).get('n', 0), 5, rec)
+        self.stale_tick(70)                                                # the folder is free now: the retry
+        self.assertFalse(os.path.isdir(wt))
+        self.assertIs(self.inst(a)['worktree_released'], True)
+        self.assertEqual(self.board.fold()[rid]['state'], 'done')
+
     # ---- R12496: a worktree the daemon made but whose instance record a failed tick never saved
     def orphan(self, short, name=None):
         """A worktree named as the daemon names one for `scripts` (repo-wt-<short>, scripts/<short>), no record."""

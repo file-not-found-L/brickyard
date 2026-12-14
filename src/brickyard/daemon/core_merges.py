@@ -333,7 +333,11 @@ class MergeSteps:
             ok, msg = mergequeue.drop_branch(repo, br, run=self.git, dirty_ok=landed and merged[(repo, br)])
             if ok:
                 for r in recs:
-                    r['worktree_released'] = True
+                    # R15942 (R15920 A): drop_branch only sees worktrees git lists; an empty shell a Windows
+                    # Permission denied left is not one, so it deleted just the branch. Released only when the
+                    # folder is gone: else release_retries keeps at it (drop_shell) and Leftover lists it.
+                    path = (r.get('worktree') or {}).get('path')
+                    r['worktree_released'] = not (path and os.path.isdir(path))
                 self.changed = True
             self.log('stale_branch', repo=repo, branch=br, ok=ok, reason=msg)
 
