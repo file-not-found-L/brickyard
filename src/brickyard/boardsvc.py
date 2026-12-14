@@ -39,7 +39,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import members, memberwork
 from .board_base import BoardError
 
-from .boardview import VIEW_PATH, Views   # noqa: E402  R14993: the console's board views
+from .boardview import TOOK_HEADER, VIEW_PATH, Views   # noqa: E402  R14993: the console's board views
 
 ROUTES = frozenset(memberwork.ROUTES) | {memberwork.VERSION_PATH, VIEW_PATH}
 FORWARDED = 'X-AB-Forwarded'        # the console's mark: 'remote' (from outside) or 'local'
@@ -185,7 +185,7 @@ class Service:
             if path == VIEW_PATH:
                 res = self.views.answer(fdir, member, body)
                 if res.get('unchanged'):
-                    return 304, {'etag': res['etag']}
+                    return 304, {'etag': res['etag'], 'took': res.get('took')}
                 return 200, dict(jsonable(res), ok=True)
             res = answer(path, fdir, member, body, self.lock(fdir), family=family)
             return 200, dict(jsonable(res), ok=True)
@@ -212,6 +212,8 @@ def make_handler(svc):
             if code == 304:          # R14993: a view still as the caller has it: no body, its ETag
                 self.send_response(304)
                 self.send_header('ETag', obj.get('etag') or '')
+                if obj.get('took'):  # R15779: the state build's parts also when the result did not change
+                    self.send_header(TOOK_HEADER, json.dumps(obj['took']))
                 self.send_header('Cache-Control', 'no-store')
                 self.end_headers()
                 return

@@ -121,13 +121,16 @@ class Conn:
         try:
             conn.request('POST', path, body=data, headers=headers)
             r = conn.getresponse()
-            status, raw = r.status, r.read()
+            status, raw, took = r.status, r.read(), r.getheader(boardview.TOOK_HEADER)
         except (OSError, http.client.HTTPException) as e:
             raise ConnError(f"{MESSAGES['service_off']} (port {rec['port']}: {e})", 503, 'service_off') from None
         finally:
             conn.close()
-        if status == 304:
-            return 304, {}
+        if status == 304:     # R15779: the state build's parts ride in a header (no body)
+            try:
+                return 304, {'took': json.loads(took)} if took else {}
+            except ValueError:
+                return 304, {}
         try:
             reply = json.loads(raw or b'{}')
         except ValueError:

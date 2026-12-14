@@ -170,6 +170,14 @@ class BoardServiceTest(ServerBase):
             code, st, _ = self.c.get('/api/state')
             self.assertEqual(code, 200, st)
             self.assertIn(cid, {t['id'] for t in st['tasks']['tasks']})
+            # R15779: a 304 state view still says what the service's look took (X-AB-Took), for Server-Timing
+            from brickyard.ui import boardconn
+            conn = boardconn.Conn(boardconn._Alone(self.fdir))
+            tag, value, _ = conn.view('state')
+            self.assertIn('sig', conn.took)
+            conn.took = {}
+            self.assertEqual(conn.view('state', etag=tag)[:2], (tag, None))
+            self.assertIn('sig', conn.took)
             self.proc.kill()
             self.proc.wait(10)
             code, st, _ = self.c.get('/api/state')

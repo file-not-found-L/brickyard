@@ -38,6 +38,7 @@ import time
 from . import members
 
 VIEW_PATH = '/api/member/view'
+TOOK_HEADER = 'X-AB-Took'   # R15779: a 304 state reply's build parts (JSON {part: seconds}), as `took` in a 200 body
 WHATS = ('state', 'tasks', 'waiting', 'card', 'titles', 'route', 'workloads', 'summary')
 STATE_MAX_AGE = 5.0
 
@@ -402,9 +403,7 @@ class Views:
         """-> the reply dict of POST /api/member/view: {etag, now, value} or {etag, unchanged: True} (304)."""
         fam = self.family(fdir)
         tag, value, now = fam.view(member, body)
-        if value is None:
-            return {'etag': tag, 'unchanged': True}
-        out = {'etag': tag, 'now': now, 'value': value}
+        out = {'etag': tag, 'unchanged': True} if value is None else {'etag': tag, 'now': now, 'value': value}
         if body.get('what') == 'state':
-            out['took'] = dict(fam.took)    # R15779: the last build's parts (the console's Server-Timing)
+            out['took'] = dict(fam.took)    # R15779: the last build's parts (the console's Server-Timing), 304 too
         return out
