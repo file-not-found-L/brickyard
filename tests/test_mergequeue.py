@@ -37,6 +37,32 @@ def commit(cwd, name, text, msg=None):
     write(os.path.join(cwd, name), text)
     git('-C', cwd, 'add', name)
     git('-C', cwd, 'commit', '-q', '-m', msg or f'edit {name}')
+    return head_sha(cwd)
+
+
+def _read(path):
+    try:
+        with open(path, encoding='utf-8') as fh:
+            return fh.read().strip()
+    except OSError:
+        return ''
+
+
+def head_sha(cwd):
+    """`git rev-parse HEAD` read from the files a commit just wrote (R15513: one git process less per commit, each
+    0.2-1 s on a loaded machine): HEAD -> its branch's loose ref, in the common dir for a worktree. Anything else
+    (detached HEAD, a packed ref) asks git."""
+    gitdir = os.path.join(cwd, '.git')
+    if os.path.isfile(gitdir):
+        line = _read(gitdir)
+        gitdir = os.path.join(cwd, line[len('gitdir:'):].strip()) if line.startswith('gitdir:') else ''
+    head = _read(os.path.join(gitdir, 'HEAD')) if gitdir else ''
+    if head.startswith('ref: refs/heads/'):
+        common = _read(os.path.join(gitdir, 'commondir'))
+        ref = head[len('ref: '):]
+        sha = _read(os.path.join(gitdir, common, ref) if common else os.path.join(gitdir, ref))
+        if len(sha) == 40 and all(c in '0123456789abcdef' for c in sha):
+            return sha
     return git('-C', cwd, 'rev-parse', 'HEAD')
 
 
@@ -124,11 +150,7 @@ class MergeBranchTest(unittest.TestCase):
         self.wt = self.info['path']
 
     def tearDown(self):
-        try:
-            git('-C', self.repo, 'worktree', 'prune')
-        except Exception:
-            pass
-        self.tmp.cleanup()
+        self.tmp.cleanup()      # R15513: repo and worktrees are all inside it, no `worktree prune` first
 
     def master(self):
         return git('-C', self.repo, 'rev-parse', 'master')
@@ -347,11 +369,7 @@ class RegenerateTest(unittest.TestCase):
         self.repo, self.infos = s['repo'], s['infos']
 
     def tearDown(self):
-        try:
-            git('-C', self.repo, 'worktree', 'prune')
-        except Exception:
-            pass
-        self.tmp.cleanup()
+        self.tmp.cleanup()      # R15513: repo and worktrees are all inside it, no `worktree prune` first
 
     def gen(self, cwd):
         import subprocess
@@ -481,11 +499,7 @@ class MergeTrainTest(unittest.TestCase):
         self.suite = Suite()
 
     def tearDown(self):
-        try:
-            git('-C', self.repo, 'worktree', 'prune')
-        except Exception:
-            pass
-        self.tmp.cleanup()
+        self.tmp.cleanup()      # R15513: repo and worktrees are all inside it, no `worktree prune` first
 
     def train(self, k=3):
         return mergequeue.merge_train(self.infos[:k], tests=self.suite)
@@ -944,11 +958,7 @@ class SyncTest(unittest.TestCase):
         self.wt = self.info['path']
 
     def tearDown(self):
-        try:
-            git('-C', self.repo, 'worktree', 'prune')
-        except Exception:
-            pass
-        self.tmp.cleanup()
+        self.tmp.cleanup()      # R15513: repo and worktrees are all inside it, no `worktree prune` first
 
     def theirs(self, name, text):
         commit(self.other, name, text, msg=f'other: {name}')
@@ -1328,11 +1338,7 @@ class DaemonMergeQueueTest(Base):
 
     def tearDown(self):
         mergequeue.RUNNER = self._runner
-        try:
-            git('-C', self.repo, 'worktree', 'prune')
-        except Exception:
-            pass
-        super().tearDown()
+        super().tearDown()      # R15513: repo and worktrees are all inside self.tmp, no `worktree prune` first
 
     def inst(self, i):
         return self.reg().data['instances'][i]
@@ -1536,20 +1542,32 @@ class DaemonMergeQueueTest(Base):
         self.assertIn('未提交的改动', notes[0]['body'])
 
     # ---- R9045-2: a member's card branch, pushed to a real bare remote and handed in over memberwork
+    @staticmethod
+    def _member_build(root):
+        """The repo pushed to a bare remote, and alice's clone of it."""
+        repo = make_repo(os.path.join(root, 'repo'))
+        remote = os.path.join(root, 'remote.git')
+        git('init', '-q', '--bare', '-b', 'master', remote)
+        git('-C', repo, 'remote', 'add', 'origin', remote)
+        git('-C', repo, 'push', '-q', 'origin', 'master')
+        clone = os.path.join(root, 'alice')
+        git('clone', '-q', remote, clone)
+        for k, v in (('user.email', 'a@example.invalid'), ('user.name', 'a'), ('core.hooksPath', '/dev/null-hooks')):
+            git('-C', clone, 'config', k, v)
+        return {'repo': repo, 'remote': remote, 'clone': clone}
+
     def member_setup(self):
         from brickyard import members
-        self.remote = os.path.join(self.tmp.name, 'remote.git')
-        git('init', '-q', '--bare', '-b', 'master', self.remote)
-        git('-C', self.repo, 'remote', 'add', 'origin', self.remote)
-        git('-C', self.repo, 'push', '-q', 'origin', 'master')
+        # R15513: the template's repo, remote and clone in its place (moved aside: Windows refuses to delete git's
+        # read-only objects; self.tmp's cleanup does)
+        os.rename(self.repo, self.repo + '-unused')
+        s = MEMBER_TEMPLATE.copy(self.tmp.name)
+        self.assertEqual(os.path.normcase(s['repo']), os.path.normcase(self.repo))
+        self.remote, self.clone = s['remote'], s['clone']
         members.add(self.fam, 'alice')
         members.cooperate_op(self.fam, 'enable')
         self.acts(2)
         self.assertTrue(members.cooperate_brief(self.fam)['enabled'])
-        self.clone = os.path.join(self.tmp.name, 'alice')
-        git('clone', '-q', self.remote, self.clone)
-        for k, v in (('user.email', 'a@example.invalid'), ('user.name', 'a'), ('core.hooksPath', '/dev/null-hooks')):
-            git('-C', self.clone, 'config', k, v)
 
     def member_card(self, name, text, push=True, sha=None, onto='origin/master'):
         """alice's runner: claim, commit on ab/<id> in her clone, push it, hand the card in. -> card id."""
@@ -2125,6 +2143,9 @@ class DaemonMergeQueueTest(Base):
         st = mergequeue.load_wait_state(self.fam)
         self.assertEqual((st['merged'], st['unmerged']), ({r: [x[:9]]}, {}))
         self.assertEqual(_waiting(Snapshot(self.fam, now=self.now), self.board.fold()[r])['merge'], 'merged')
+
+
+MEMBER_TEMPLATE = Template(DaemonMergeQueueTest._member_build)
 
 
 if __name__ == '__main__':
