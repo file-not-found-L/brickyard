@@ -41,6 +41,7 @@ from .board_base import (  # noqa: F401
     _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
     _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, has_read, is_discuss,
     is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX, member_wait)
+from . import board_cycle
 from . import board_overlap as overlap
 
 
@@ -562,7 +563,12 @@ class Board:
 
         def place(items):
             """R13205 (R13176/R13183): a card that changes the same file as a live card of this workload is
-            merged into it while that one has not started, else waits after it (board_overlap.placement)."""
+            merged into it while that one has not started, else waits after it (board_overlap.placement).
+            R15489: then the card is refused when its waits close a cycle (board_cycle)."""
+            _place(items)
+            board_cycle.refuse_post(items, ev, BoardError)
+
+        def _place(items):
             if not compare:
                 return
             into, more, files = overlap.placement(items, ev, instance, SYSTEM_POSTERS)
@@ -702,6 +708,8 @@ class Board:
                                    f'it in Active until they are done (next time post them with --parent {item_id})')
             if op == 'wait' and it['state'] != 'claimed':
                 raise Conflict(f'{item_id} is {it["state"]}; claim it before `ab wait`')
+            if op == 'wait':
+                board_cycle.refuse_wait(items, it, (extra or {}).get('on'), BoardError)
             if it.get('waiting') and op in ('done', 'wait'):
                 pass            # whoever holds the workload finishes a waiting item; its claimant may be gone
             elif not force and it['kind'] in CLAIMABLE and op != 'cancel':

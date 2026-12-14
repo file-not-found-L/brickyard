@@ -13,11 +13,13 @@ this family's live cards of the same workload, whatever posted it (a split, a pl
   that card has landed (dep_met waits for the merge, R9554). The user's R13183.
 
 Never compared: the poster's own items and their ancestors (a part must not wait on the card that waits on its
-parts), cards whose after chain reaches those (R15225: they wait on that ancestor too), cards parked in a wait (their own change is delivered or not started; their children are compared),
+parts), cards that cannot finish before those (R15225, R15489: board_cycle's walk), cards parked in a wait (their own change is delivered or not started; their children are compared),
 and the daemon's / reconcile's own cards and typed cards as fold targets (merge repairs and the like run alone).
 """
 import json
 import re
+
+from . import board_cycle
 
 CODE_EXT = ('py', 'js', 'mjs', 'ts', 'tsx', 'css', 'html', 'json', 'toml', 'yml', 'yaml', 'ps1', 'sh', 'bat')
 # a path or a file name with a code extension; `<repo>:` prefixes and `:line` suffixes fall outside the match
@@ -100,25 +102,6 @@ def _lineage(items, parent, instance):
     return out
 
 
-def _waits_on(items, it, ids, cap=2000):
-    """R15225: card `it` cannot finish before one of `ids` does: one of them is in its after chain, or a child
-    (any depth) of a card in that chain, since a card is done only when its after cards and its parts are. Such
-    a card waits on the new card's ancestor, which waits on the new card: folding the new card into it or putting
-    it --after it closes a cycle (R15007/R15008 merged into R14498, which is --after their grandparent R14488)."""
-    todo, seen = list(it.get('after') or []), set()
-    while todo and len(seen) < cap:
-        s = todo.pop()
-        if s in seen or s not in items:
-            continue
-        if s in ids:
-            return True
-        seen.add(s)
-        if items[s].get('state') in ('done', 'cancelled'):     # met: what it waited on no longer holds anyone
-            continue
-        todo += list(items[s].get('after') or []) + list(items[s].get('children') or [])
-    return False
-
-
 def placement(items, ev, instance, system_posters=('daemon', 'reconcile')):
     """-> (fold_into, after_ids, files): where the new card `ev` (a post event, its `touches` already set)
     goes. fold_into: the earliest open card of the same workload it shares a file with and may be merged into
@@ -128,6 +111,10 @@ def placement(items, ev, instance, system_posters=('daemon', 'reconcile')):
     if not mine:
         return None, [], []
     skip = _lineage(items, ev.get('parent'), instance)
+    # R15225 -> R15489: a card that cannot finish before one of `skip` (it holds on it, board_cycle.holds) is no
+    # target: those hold the new card (its ancestors through their children, the poster's held cards through
+    # their follow-ups), so folding it in or putting it --after closes a cycle (R15007/R15008 into R14498)
+    held = {s: [board_cycle.NEW] for s in skip}
     fold, after, files = None, [], []
     for it in sorted(items.values(), key=lambda i: i.get('seq') or 0):
         if it['id'] in skip or it.get('to') != ev['to'] or it.get('kind') not in ('request', 'incident'):
@@ -135,7 +122,7 @@ def placement(items, ev, instance, system_posters=('daemon', 'reconcile')):
         if it.get('state') not in ('open', 'claimed') or it.get('waiting') or it.get('folded_into'):
             continue
         both = shared(mine, touches_of(it))
-        if not both or _waits_on(items, it, skip):
+        if not both or board_cycle.cycle(items, board_cycle.NEW, [it['id']], held):
             continue
         if it['state'] == 'claimed':
             after.append(it['id'])

@@ -231,7 +231,8 @@ class BoardTests(unittest.TestCase):
         top = b.post('request', 'bk', 'user', 'refactor', instance='ui')['id']
         b.claim(top, 'bk', 'p0')
         step = b.post('request', 'bk', 'bk', 'step 3', instance='p0', parent=top, touches=[])['id']
-        later = b.post('request', 'bk', 'bk', 'after the refactor', instance='p0', parent=top, after=[top],
+        # (not a child of top: a child --after its own parent is a cycle, refused since R15489)
+        later = b.post('request', 'bk', 'user', 'after the refactor', instance='ui', after=[top],
                        touches=['src/brickyard/ui/server.py'])['id']
         sib = b.post('request', 'bk', 'user', 'after a sibling of the refactor', instance='ui', after=[step],
                      touches=['src/brickyard/runner.py'])['id']
@@ -249,6 +250,43 @@ class BoardTests(unittest.TestCase):
         free = b.post('request', 'bk', 'user', 'unrelated', instance='ui', touches=['src/brickyard/x.py'])['id']
         part3 = b.post('request', 'bk', 'bk', 'part D', instance='p1', parent=step, touches=['src/brickyard/x.py'])
         self.assertEqual(part3.get('folded_into'), free)
+
+    def test_wait_cycle_refused_on_every_path(self):
+        """R15489 (R15470-2): a wait that closes a cycle is refused on every path that adds one, the cycle named;
+        before, only the overlap placement avoided one (R15225) and A --after B, then B `ab wait --on after:A`
+        were both taken without a word."""
+        b = Board(self.dir)
+        x = b.post('request', 'bk', 'user', 'B', instance='ui', touches=[])['id']
+        a = b.post('request', 'bk', 'user', 'A', instance='ui', after=[x], touches=[])['id']   # A waits on B
+        b.claim(x, 'bk', 'w1')
+        with self.assertRaises(BoardError) as e:                                            # B waits on A
+            b.wait(x, 'w1', [f'after:{a}'], 'n')
+        self.assertIn(f'{x} -> {a} -> {x}', str(e.exception))
+        self.assertIsNone(b.fold()[x].get('waiting'))
+        # a new child of B --after A: B holds its child, the child holds on A, A on B
+        with self.assertRaises(BoardError) as e:
+            b.post('request', 'bk', 'bk', 'part', instance='w1', parent=x, after=[a], touches=[])
+        self.assertIn(f'(new card) -> {a} -> {x} -> (new card)', str(e.exception))
+        # a child --after its own parent, and a wait on a child that waits on the card (child:)
+        with self.assertRaises(BoardError):
+            b.post('request', 'bk', 'bk', 'next', instance='w1', parent=x, after=[x], touches=[])
+        c = b.post('request', 'bk', 'bk', 'part', instance='w1', parent=x, touches=[])['id']
+        b.claim(c, 'bk', 'w2')
+        with self.assertRaises(BoardError) as e:               # c on A, A on B, B on its child c
+            b.wait(c, 'w2', [f'after:{a}'], 'n')
+        self.assertIn(f'{c} -> {a} -> {x} -> {c}', str(e.exception))
+
+    def test_wait_without_cycle_still_taken(self):
+        """R15489: what does not close a cycle is taken as before (after:/child:/children on unrelated cards)."""
+        b = Board(self.dir)
+        x = b.post('request', 'bk', 'user', 'B', instance='ui', touches=[])['id']
+        a = b.post('request', 'bk', 'user', 'A', instance='ui', after=[x], touches=[])['id']
+        b.claim(a, 'bk', 'w1', expect='open')
+        b.wait(a, 'w1', [f'after:{x}'], 'n')                    # A on B twice over: no cycle
+        b.claim(x, 'bk', 'w2')
+        c = b.post('request', 'bk', 'bk', 'part', instance='w2', parent=x, touches=[])['id']
+        b.wait(x, 'w2', ['children', f'child:{c}'], 'n')
+        self.assertEqual(b.fold()[x]['waiting']['on'], ['children', f'child:{c}'])
 
     def test_merged_card_goes_back_when_its_target_is_cancelled(self):
         """R13205: the card it was merged into is cancelled, so its ask was never done: it is open again."""
