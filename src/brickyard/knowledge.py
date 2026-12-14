@@ -437,15 +437,19 @@ def lint_then(plan_dir, lint_cmd=None):
     return f'`{lint_cmd} "{plan_dir}"` until clean, then ' if lint_cmd else ''
 
 
-def write_pointer(plan_dir, lint_cmd=None, card=None):
+def write_pointer(plan_dir, lint_cmd=None, card=None, hooks=False):
     """R531: what the start brief, the knowledge refusal of `ab done` and the flush step say about recording
     knowledge: what to record, where it goes and where the rules are (the skill `value-knowledge`, in this
     plan's layout: knowledge/ or findings.md). R7219: the one short text; the steps themselves (find, rewrite,
     front matter, stamp, commit with the path) are only in the skill `knowledge` (`write_rules`), which reaches
-    the instance when it writes an entry (the runtime's hook) or asks (`ab plan knowledge rules`)."""
+    the instance when it writes an entry (the runtime's hook) or asks (`ab plan knowledge rules`).
+    `hooks` (R16035): the runtime's hook shows those steps, so the `knowledge rules` command is not named."""
     from . import actionrules
     know = bool(knowledge_dir(plan_dir))
-    return actionrules.render('value-knowledge', {'knowledge': know, 'findings': not know},
+    # `{if}` takes one condition and does not nest: `hooks` is set for findings.md too, so `no hooks` means
+    # "knowledge/ and no hook"
+    return actionrules.render('value-knowledge', {'knowledge': know, 'findings': not know,
+                                                  'hooks': bool(hooks) or not know},
                               {'plan': plan_dir, 'khome': home(plan_dir, card),
                                'knowledge-cmd': find_cmd(lint_cmd),
                                'knowledge-brief': actionrules.RULES['knowledge']['brief']})[0]

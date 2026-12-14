@@ -174,7 +174,8 @@ class PolicyTests(Base):
                          os.path.normcase(os.path.join(self.root, '.planning', 'fam--scripts')))
         self.assertEqual(os.path.normcase(call['workdir']), os.path.normcase(self.root))
         self.assertIn('instance of the workload `scripts`', call['brief'])
-        self.assertIn('for one card: you end when it is handed in', call['brief'])   # R13880
+        self.assertIn('started by the brickyard daemon for one card.', call['brief'])   # R13880
+        self.assertIn('One item per instance', call['brief'])   # R16035: when it ends is said once, there
         self.assertIn('Never start, stop, resume or message other sessions', call['brief'])
         # R585: the policy's class and the user's list say it once (R6228: the short bracket)
         self.assertIn('is irreversible (merging to a shared main branch, and what your system prompt', call['brief'])

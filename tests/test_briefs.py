@@ -153,7 +153,12 @@ class HeadlessMustTests(unittest.TestCase):
         # R16030 (the user, R16025's proposal): these limits are a fixed budget now, no longer raised with each new
         # rule. A sentence added to a start brief is paid for by deleting as long a sentence elsewhere (a duplicate,
         # or one only needed at a later moment, moved there); raising a limit needs the user's yes on a card.
-        limits = {'authorized': 7680, 'none': 7900, 'unknown': 8010, 'unauthorized': 7860}
+        # R16035 (R16025/R16030: the limits are a fixed budget now): sentences said twice (the head's "you end when
+        # it is handed in", "`ab post` prints how to wait", the split step's "its output says how to go on", the
+        # wait step's --fields-file, the done step's long pointer, "a refusal names the JSON path") were cut.
+        # Measured before -> after: authorized 7629 -> 7394, none 7559 -> 7324, unknown 7667 -> 7432,
+        # unauthorized 7830 -> 7616; each limit is the new length plus ~50.
+        limits = {'authorized': 7450, 'none': 7380, 'unknown': 7490, 'unauthorized': 7670}
         for kind, limit in limits.items():
             pre = {'id': 'R1', 'hints': [], 'answers': False, 'lines': []}
             if kind == 'unknown':
@@ -249,8 +254,10 @@ class HeadlessMustTests(unittest.TestCase):
 
     SELF_SORT = 'Before you act, sort the item (R843)'
     LIVE = '`done` means live'
-    HOW_WAIT = '(`ab post` prints how to wait)'    # R6275 (#14): jit/ask says how, not `--on user` here
-    WAIT_ON = '`ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment'
+    # R6275 (#14): jit/ask says how, not `--on user` here; R16035: said once, on the "To ask the user" line
+    HOW_WAIT = 'its output says how to go on (R574)'
+    WAIT_ON = '`ab wait <id> --on <condition>`, the condition as the skill of that moment'   # R16035: --fields-file
+    #                                                 is said once, in "Handing in the result" (`wait` too)
     NEEDS = 'is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse)'
 
     def test_item_without_modify_counts_as_authorized(self):
@@ -348,7 +355,7 @@ class HeadlessMustTests(unittest.TestCase):
         from brickyard.cli import split_hint
         for b in (briefs.peer_brief({}, CMDS, [], 'fam', 'fam', '/b', self.plan), self.item_brief('id: R1')):
             for want in ('More than one turn of work', 'ab post --to fam --parent <id>',
-                         'its output says how to go on', 'do yours as they run (R913)'):
+                         'do yours as they run (R913)'):
                 self.assertIn(want, b)
             self.assertNotIn('--on children', b)     # R6275 (#13): `ab post` prints how to wait (jit/split)
             self.assertNotIn('`split` (', b)     # R1853: `ab post` prints it on every runtime
@@ -438,7 +445,8 @@ class FlushWordingTests(unittest.TestCase):
         # known yet gets the `yes` step (no value means allowed), not a self-sort.
         b = briefs.peer_brief({}, FLUSH_CMDS, [], 'fam', 'fam', '/b', '/plan')
         self.assertIn("Your item's `modify:` line is `yes` (no line: the same", b)
-        self.assertIn('post the options to the user (`ab post` prints how to wait)', b)   # R6275 (#14)
+        self.assertIn('post the options to the user.', b)   # R6275 (#14); R16035: how to wait is `ab post`'s output
+        self.assertNotIn('prints how to wait', b)
         # R1446: only goal/scope, permissions, irreversible or paid steps go to the user; the rest is decided
         self.assertIn('Only these go to the user first (R1446)', b)
         self.assertIn('Everything else: do it.', b)
@@ -491,6 +499,10 @@ class FlushWordingTests(unittest.TestCase):
                              'knowledge stamp'):
                     self.assertNotIn(gone, t)
             self.assertNotIn('"knowledge: none"', texts[1])      # R2425: ab done asks for it
+            # R16035: a runtime whose hook shows the knowledge rules at the first edit is not told the command too
+            hooked = briefs.start_brief({}, cmds, [], 'fam', 'fam', '/b', d, False, hooks=True)
+            self.assertIn(f'`ab plan knowledge near "{d}" <id> --text', hooked)
+            self.assertNotIn('knowledge rules', hooked)
             s = handoff.successor_brief('fam', '/b', d, 'ab', 'hb')
             self.assertIn('knowledge/', s)
             self.assertNotIn('findings.md', s)

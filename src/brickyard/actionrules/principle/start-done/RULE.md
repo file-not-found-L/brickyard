@@ -7,4 +7,4 @@ trigger: start
 if:
   - no handoff
 ---
-Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
+Do it, then hand it in with `ab done <id>` (see "Handing in the result" below).

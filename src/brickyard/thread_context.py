@@ -296,8 +296,8 @@ def thread_lines(it, items, budget=BUDGET_TOKENS):
     has_parent = rs[-1][1] == 'parent'
     note = (f'{HEADER} ({len(rs)} earlier round(s) this card builds on along its Quote chain'
             + (', and its parent' if has_parent else '') + ', oldest first: each one\'s ask; the quoted round\'s '
-            'full result, the others\' conclusion + basis (read in order, the bases are how it got here; '
-            '`ab show <id>` for the rest). Other refs: their one line above) ===')
+            'full result, the others\' conclusion + basis (read in order, the bases are how it got here). '
+            'Other refs: their one line above) ===')
     tail = []
     if makes_plan(it, rs):
         tail = [SPLIT_NOTE_LIST.format(rid=rs[0][0]['id'], src=src['id']) if checklist

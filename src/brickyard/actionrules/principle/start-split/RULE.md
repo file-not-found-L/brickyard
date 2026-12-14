@@ -7,4 +7,4 @@ trigger: start
 if:
   - no handoff
 ---
-More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to {workload} --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
+More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to {workload} --parent <id> --title … --body …`) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
