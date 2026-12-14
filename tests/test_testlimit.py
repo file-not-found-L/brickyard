@@ -86,6 +86,16 @@ class TestLimit(unittest.TestCase):
         self.assertEqual(r['failed_names'], ['test_hangs.py::test_hang'], r)
         self.assertEqual((r['tests'] or {}).get('passed'), 1, r)
 
+    @unittest.skipUnless(mergequeue.has_xdist(), 'pytest-xdist not installed')
+    def test_xdist_run_ends_at_the_stopped_worker_and_names_it(self):
+        """R15486: under the train's own xdist mode (--dist loadgroup) the first stopped worker ends the whole run,
+        named. Before, xdist put the dead worker's group, the hung test with it, back on another worker and a
+        replacement, and the run hung again until the whole-run cap (here 600 s)."""
+        r = mergequeue.suite(self.info('-n', '4', '--dist', 'loadgroup', 'test_hangs.py'), self.dir, self.tests, 600)
+        self.assertFalse(r['ok'], r)
+        self.assertNotIn('timed out', r['output'])
+        self.assertEqual(r['failed_names'], ['test_hangs.py::test_hang'], r)
+
     def test_only_pytest_commands_get_the_plugin(self):
         self.assertEqual(mergequeue.with_limit(['tox'], self.dir), ['tox'])
         self.assertIn('brickyard.testlimit', mergequeue.with_limit([sys.executable, '-m', 'pytest'], self.dir))
