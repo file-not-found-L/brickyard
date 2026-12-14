@@ -139,7 +139,7 @@ class PowerTest(ServerBase):
         power = js[js.index('function renderPower('):js.index('function render(force)')]
         self.assertNotIn('overview.shutdown', power)
         self.assertNotIn('class="shutdown', power)
-        summ = js[js.index('function daemonSummary('):js.index('function daemonNow(')]
+        summ = js[js.index('function daemonSummary('):js.index('function daemonLines(')]
         for bit in ('o.shutdown', 'no merge running', ' · next ${', 'a train takes about', 'card(s) waiting'):
             self.assertIn(bit, summ)
         # R11462: the next round once (summary only, brief form), no instance count (the workload rows list them)
@@ -153,7 +153,18 @@ class PowerTest(ServerBase):
         self.assertIn('daemonSummary(st)', sess)
         for gone in ('interval <b>', 'run loop <b>', 'turns in flight', 'cap <b>', 'idle until'):
             self.assertNotIn(gone, js)
-        self.assertIn('(starts sooner on a new card)', js)
+        # R15724: three lines in the new architecture's words -- proposer, executor, daemon only when slow / stuck /
+        # down -- and no next check or last tick of the executor and the Monitors head
+        self.assertIn('daemonSummary(st) + daemonLines(d)', sess)
+        lines = js[js.index('function daemonLines('):js.index('function daemonExtras(')]
+        for bit in ('proposals: last handed to the executor', 'executor: ', "' · idle'", 'working: <b>',
+                    "'slow step'", "'stuck'", "'daemon down'", "badge('terminated'"):
+            self.assertIn(bit, lines)
+        for gone in ('next check <b>', 'starts sooner on a new card', 'ox.last_tick', 'daemon last tick <b'):
+            self.assertNotIn(gone, js)
+        extras = js[js.index('function daemonExtras('):js.index('// ------------------------------------------------------------------ tasks column')]
+        self.assertNotIn('slow step', extras)
+        self.assertNotIn('executor: ', extras)
         css = self.c.get('/app.css')[1]
         self.assertIn('.daemon-sum .shutdown.safe', css)
         self.assertIn('.card .title.nowrap', css)

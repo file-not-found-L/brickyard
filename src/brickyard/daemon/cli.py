@@ -567,6 +567,8 @@ def cmd_executor(a, fdir):
             listener = wakeup.Listener([runtime_dir(fdir)], name=wakeup.EXECUTOR_PORT_FILE)
         except OSError as e:
             print(f'executor: no wake socket ({e!r}); ticking every {a.every:.0f}s instead', flush=True)
+    if keeper is not None:      # R15724: each step and the idle wait into executor_step.json, for the console
+        progress.enable(fdir, progress.EXECUTOR_FILE)
 
     def kept():
         """-> the exit code when the owner executor stops or restarts on new code now, else None."""
@@ -613,6 +615,7 @@ def cmd_executor(a, fdir):
                 _executor_wait(fdir, rt, max(1.0, a.every))
                 continue
             listener.add([runtime_dir(fdir)])      # self-check: its port file back if it was removed
+            progress.mark(fdir, 'idle')
             code = _owner_wait(fdir, rt, listener, since, kept)
             if code is not None:
                 return code
@@ -622,6 +625,8 @@ def cmd_executor(a, fdir):
     except KeyboardInterrupt:
         return 0
     finally:
+        if keeper is not None:
+            progress.disable(fdir)
         if listener is not None:
             listener.close()
         if outw is not None:

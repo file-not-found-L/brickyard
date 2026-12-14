@@ -196,9 +196,12 @@ name (multisession-arch, R1859) leave no "not in spec" row.
   summary from `/api/state` `overview`: the merge (stage and expected end, or `no merge running · next at 01:50
   (every 30m) · a train takes about …`); cards waiting; may the machine be shut down (green / warn). R11462: no
   instance count (the workload rows list each instance) and no separate `merge round:` line (it said the next round
-  again). Line 2: what the run
-  loop does (`idle · next check <time> (starts sooner on a new card)` or `working: <step> · for <age>`; `last tick`
-  only when late, > 3× interval), spend today, plan usage. Then alarms, the train's branches, restarts, and this
+  again). R15724: then one line per part of the system, in its own words: `proposals: last handed to the executor
+  <age> ago (N ready card(s) of <workload>)` (the proposer thread's last hand-over, `_runtime/proposer.json`);
+  `executor: running pid N · idle` / `· working: <step> for <age>` (the owner executor's run loop,
+  `_runtime/executor_step.json`), or `not running (the daemon starts instances)`; and a `daemon:` line only when it
+  is terminated, down (with its last tick), or one step is slow or stuck. No idle wake time and no last tick
+  otherwise. Then spend today, plan usage, alarms, the train's branches, restarts, and this
   console's own pid / uptime. Interval, run loop on/off, turns in flight and policy caps are not shown.
 - **Per workload** (from a read-only reconcile, `write=False`): line 1 is sessions (desired, live / max, last
   activity), line 2 is cards (with one workload: the family's open / working / waiting / done / cancelled, this

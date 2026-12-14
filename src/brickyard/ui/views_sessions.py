@@ -264,9 +264,10 @@ def _daemon(snap):
            # R46: terminated on purpose -> not late (no red badge); the card shows 'terminated' instead
            'stuck_s': stuck_s, 'terminated': terminated(snap),
            'late': not held and not terminated(snap), 'running': running,
-           # R10370-1: what its run loop does now and for how long (idle: until when); the watchdog restarts it
-           # only past stuck_s in one step, so a long step is shown here, not called down
-           'step': step and {'name': step['step'], 'since': step['since'], 'until': step['until'],
+           # R10370-1: what its run loop does now and for how long; the watchdog restarts it only past stuck_s in
+           # one step, so a long step is shown here, not called down. R15724: the card shows it only slow or stuck
+           # (no idle wake time: a new card is the proposer's, not the next tick's)
+           'step': step and {'name': step['step'], 'since': step['since'],
                              'slow': bool(step['step'] != 'idle' and step['age'] and step['age'] > SLOW_STEP_S),
                              'stuck': bool(step['age'] and step['age'] > stuck_s)},
            'has_policy': policy_configured(snap.fdir),   # R4805: the policy file exists
@@ -290,29 +291,41 @@ def _daemon(snap):
     out['merging'] = [dict(m) for m in rs['merging']]   # each carries `since`; the page counts from it (R1236)
     out['restart_why'] = {p: restart_why(snap, p, merging=False) for p in ('console', 'daemon') if rs.get(p)}
     out['owner_executor'] = owner_executor(snap)
+    out['proposals'] = proposals_handed(snap)
     return out
 
 
 def owner_executor(snap):
     """R14811: the owner executor (ownerexec) for the Daemon card: whether it runs (then it, not the daemon, starts
-    and looks after the instances) and its last tick (registry executor_tick). None when none was ever recorded."""
-    from ..daemon import ownerexec
+    and looks after the instances). R15724: and what it does now, `step` = {name, since} from its run loop's
+    executor_step.json (only when written by the running pid; 'idle' = waiting to be rung), no last tick (it ticks
+    only when rung, so an old tick says nothing). None when it never ran here."""
+    from ..daemon import ownerexec, progress
     rec = ownerexec.read_record(snap.fdir)
-    last = snap.reg.data.get('executor_tick')
-    if not rec and not last:
+    if not rec and not snap.reg.data.get('executor_tick'):
         return None
     alive = ownerexec.alive(rec) if rec else False
+    pid = (rec or {}).get('pid') if alive else None
+    cur = progress.read(snap.fdir, progress.EXECUTOR_FILE) if pid else None
+    step = {'name': cur['step'], 'since': cur['since']} if cur and cur.get('pid') == pid else None
     return {'running': bool(rec) and ownerexec.running(snap.fdir), 'restarting': bool(rec) and not alive
-            and ownerexec.running(snap.fdir), 'pid': (rec or {}).get('pid') if alive else None,
-            'started_t': (rec or {}).get('started_t') if alive else None, 'last_tick': last}
+            and ownerexec.running(snap.fdir), 'pid': pid,
+            'started_t': (rec or {}).get('started_t') if alive else None, 'step': step}
+
+
+def proposals_handed(snap):
+    """R15724: the proposer's last hand-over of start / scale proposals to the owner executor (daemon/proposer.py
+    read_handed): {t, proposals: [{kind, workload, ready}]}, or None when none was recorded."""
+    from ..daemon import proposer
+    return proposer.read_handed(snap.fdir)
 
 def monitors(snap):
     """R2889: the pure-Python conditions the daemon watches for a parked card that show nowhere else. One
     read-only row per machine-decidable wait gate (merges:/restart:/children/child:/after:) across every
     `ab wait` card, plus each ready card nobody
     has claimed yet (kept processes live only in their workload's long-running block, R3379) (kind 'ready', at most 30, with its queue line as `qline`). A row carries: which card
-    (id + title), what it waits on, current progress, since when, the deadline + what expiry does (R2885),
-    and the daemon's last tick (proof it is still checking). A row drops out the moment its gate is met and
+    (id + title), what it waits on, current progress, since when, the deadline + what expiry does (R2885)
+    (the card head says only "daemon down", R15724; no last tick). A row drops out the moment its gate is met and
     the card is released. Read-only: no buttons."""
     last = snap.reg.data.get('last_tick')
     down = daemon_down(snap)

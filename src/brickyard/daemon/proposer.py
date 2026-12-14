@@ -61,7 +61,43 @@ def hand_over(fdir, doc, ring=None):
     if ring is None:
         from .ownerexec import ring
     ring(fdir)
+    _note_handed(fdir, doc)
     return True
+
+
+HANDED_FILE = 'proposer.json'   # R15724: the last hand-over to the owner executor, for the console's Daemon card
+
+
+def _note_handed(fdir, doc):
+    """R15724: record the hand-over just rung (when, and per start / scale proposal its workload and ready cards) in
+    _runtime/proposer.json; the console's "proposals" line reads it (read_handed). Never raises."""
+    import json
+    import time
+    from .core_executor import START_KINDS
+    from .registry import runtime_dir
+    props = [{'kind': p.get('kind'), 'workload': p.get('workload'), 'ready': (p.get('detail') or {}).get('ready')}
+             for p in (doc or {}).get('proposals') or []
+             if p.get('kind') in START_KINDS and p.get('state') in ('open', 'approved')]
+    p = os.path.join(runtime_dir(fdir), HANDED_FILE)
+    tmp = f'{p}.{os.getpid()}.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump({'t': time.time(), 'proposals': props}, fh)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def read_handed(fdir):
+    """-> {t, proposals: [{kind, workload, ready}]} of the last hand-over, or None."""
+    import json
+    from .registry import runtime_dir
+    try:
+        with open(os.path.join(runtime_dir(fdir), HANDED_FILE), encoding='utf-8') as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and isinstance(d.get('t'), (int, float)) else None
 
 
 def _reconcile(fdir, overrides):

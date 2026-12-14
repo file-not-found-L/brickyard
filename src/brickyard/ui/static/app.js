@@ -744,27 +744,41 @@ function daemonSummary(st) {
   if (sd.text) sum.push(`<span class="shutdown ${sd.safe ? 'safe' : 'unsafe'}" title="Can this machine be shut down safely now?">${esc(sd.text)}</span>`);
   return `<div class="kv daemon-sum">${sum.map(b => `<span>${b}</span>`).join('')}</div>`;
 }
-// R11444: what the run loop does, in words: "idle · next check 01:50:30 (starts sooner on a new card)" or
-// "working: <step> · for 3m"; last tick only when it is late (the card then also says daemon down)
-function daemonNow(d) {
-  const bits = [];
-  if (d.late) bits.push(`<span class="tick-late">last tick <b>${d.last_tick ? age(d.last_tick) + ' ago' : 'never'}</b></span>`);
-  if (d.step && !d.late) bits.push(d.step.name === 'idle'
-    ? `<span>idle${d.step.until ? ` · next check <b>${new Date(d.step.until * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'})}</b> (starts sooner on a new card)` : ''}</span>`
-    : `<span>working: <b>${esc(d.step.name)}</b> · for ${age(d.step.since)}</span>`);
-  return bits.join('');
+// R15724: what the system does, in the words of its parts, one line each: the proposer (when it last handed the
+// start / scale proposals for new cards to the owner executor), the executor (running, and what it does now), and
+// the daemon only when something is wrong with it (terminated, down, one step slow or stuck). No next check and no
+// last tick: new cards are the proposer's, not the next tick's, and the executor ticks only when rung.
+function daemonLines(d) {
+  const lines = [];
+  const p = d.proposals;
+  if (p) {
+    const ps = p.proposals || [];
+    const ready = ps.reduce((n, x) => n + (x.ready || 0), 0);
+    const wls = [...new Set(ps.map(x => x.workload).filter(Boolean))];
+    lines.push(`proposals: last handed to the executor <b>${age(p.t)} ago</b>` +
+      (ready ? ` (${ready} ready card(s)${wls.length ? ' of ' + wls.map(esc).join(', ') : ''})` : ''));
+  }
+  const ox = d.owner_executor;
+  if (ox) {
+    const now = !ox.step ? '' : ox.step.name === 'idle' ? ' · idle'
+      : ` · working: <b>${esc(ox.step.name)}</b> for ${age(ox.step.since)}`;
+    lines.push(`executor: ${ox.running ? (ox.restarting ? badge('restarting', 'warn') : `running <b>pid ${esc(String(ox.pid))}</b>${now}`)
+      : 'not running (the daemon starts instances)'}`);
+  }
+  // R10370-1: down (red) only when no process holds run.lock; a long step is shown, not called down (the watchdog
+  // restarts it only when one step runs past stuck_s, 30m). R46: terminated on purpose is not an error: no red
+  if (d.terminated) lines.push(`daemon: ${badge('terminated', 'idle')}`);
+  else if (d.late) lines.push(`daemon: ${badge(d.last_tick ? 'daemon down' : 'never ticked', 'error')}` +
+    (d.last_tick ? ` <span class="tick-late">last tick <b>${age(d.last_tick)} ago</b></span>` : ''));
+  else if (d.step && (d.step.slow || d.step.stuck))
+    lines.push(`daemon: ${badge(d.step.stuck ? 'stuck' : 'slow step', d.step.stuck ? 'error' : 'warn')} <b>${esc(d.step.name)}</b> running for ${age(d.step.since)}`);
+  return lines.map(l => `<div class="kv daemon-line"><span>${l}</span></div>`).join('');
 }
 // the Daemon card's status lines that are not in its key/value row: alarms, merges, restarts
 function daemonExtras(st) {
   const d = st.sessions.daemon;
   const bits = [];
-  // R10370-1: down (red) only when no process holds run.lock; a long step is shown, not called down
-  // (the watchdog restarts it only when one step runs past stuck_s, 30m)
-  // R46: terminated on purpose is not an error: a plain badge, no red
-  if (d.terminated) bits.push(badge('terminated', 'idle'));
-  else if (d.late) bits.push(badge(d.last_tick ? 'daemon down' : 'never ticked', 'error'));
-  else if (d.step && (d.step.slow || d.step.stuck))
-    bits.push(`${badge(d.step.stuck ? 'stuck' : 'slow step', d.step.stuck ? 'error' : 'warn')} <b>${esc(d.step.name)}</b> running for ${age(d.step.since)}`);
+  // the daemon's own state (terminated / down / slow or stuck step) is its line in daemonLines (R15724)
   // R1575: a turn hit the plan usage limit: no start or turn until the window resets
   if (d.plan_limit) bits.push(`${badge('plan limit', 'error')} resumes <b>${new Date(d.plan_limit.until * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</b>`);
   // R610: a merge in flight / why a stale console or daemon has not restarted yet (else it looks stuck)
@@ -781,10 +795,6 @@ function daemonExtras(st) {
       (brs ? `<br>${(tr.branches || []).length} branch(es): ${brs}` : ''));
   }
   for (const [p, why] of Object.entries(d.restart_why || {})) if (why) bits.push(`${p} restart: ${esc(why)}`);
-  // R14811: the owner executor (starts and looks after the instances while it runs; else the daemon does)
-  const ox = d.owner_executor;
-  if (ox) bits.push(`executor: ${ox.running ? (ox.restarting ? badge('restarting', 'warn') : `running <b>pid ${esc(String(ox.pid))}</b>`)
-    : 'not running (the daemon starts instances)'}` + ` · last tick <b>${ox.last_tick ? age(ox.last_tick) + ' ago' : 'never'}</b>`);
   // R747: of the tasks waiting with a commit, how many are on master already and how many still wait for the merge
   const mc = {};
   for (const t of (st.tasks && st.tasks.tasks) || []) if (t.waiting && t.waiting.merge) mc[t.waiting.merge] = (mc[t.waiting.merge] || 0) + 1;
@@ -1509,8 +1519,8 @@ function renderSessions(st) {
   // in-flight turn count / caps: internal numbers the badge and the session rows already say.
   out.push(`<div class="card"><div class="head"><span class="title nowrap">Daemon</span>${d.running === true ? badge('running') : d.running === false ? badge('stopped') : ''}` +
     `<span id="power" class="power" data-keep="1" aria-label="Family power"></span></div>` +
-    daemonSummary(st) +
-    `<div class="kv">${daemonNow(d)}` +
+    daemonSummary(st) + daemonLines(d) +
+    `<div class="kv">` +
     (d.usd_per_day != null ? `<span>spent today <b>${usd(d.spent_today)}</b> / ${usd(d.usd_per_day)}</span>` : '') +
     `<span title="Plan usage of the selected worker account, each limit the CLI reports: 5h = five-hour window, week = the whole account's weekly limit, week … = a separate weekly limit (e.g. one model's)">plan${d.account ? ' (' + esc(d.account) + ')' : ''} ${(d.plan_windows || []).length ? d.plan_windows.map(w => `${esc(w[0])} <b>${pct(w[1])}</b>`).join(' · ') : `<b>${d.plan_usage ? pct(d.plan_usage.pct) : '—'}</b>`}</span></div>` +
     daemonExtras(st) +
@@ -1561,7 +1571,6 @@ function monitorsCard(s) {
   // m.qline is its queue line (queued for how long, N ahead, why not started / stuck), shown as the progress
   const ms = s.monitors || [];
   if (!ms.length) return '';
-  const tick = d.last_tick ? age(d.last_tick) + ' ago' : 'never';
   const rows = ms.map(m => {
     const who = m.card
       ? `<b>${esc(m.card.id)}</b> ${esc(m.card.title.length > 64 ? m.card.title.slice(0, 64) + '…' : m.card.title)}`
@@ -1579,7 +1588,9 @@ function monitorsCard(s) {
   }).join('');
   // R435: English only, and no explanatory paragraph under the card head.
   return `<div class="card"><div class="head"><span class="title">Monitors</span><span class="pill">${ms.length}</span>` +
-    `<span class="muted small">daemon last tick <b${d.late ? ' class="tick-late"' : ''}>${tick}</b></span></div>` +
+    // R15724: no daemon last tick here (the daemon checks a gate when it is due or an event fires, not every tick);
+    // only a down daemon is said, since then nothing below is being checked
+    (d.late ? `<span class="small tick-late">daemon down</span>` : '') + `</div>` +
     `<table class="mini mon"><tr><th>waits for</th><th>card · progress</th></tr>${rows}</table></div>`;
 }
 // R2928: long-residual instance worktrees the daemon kept but could not auto-remove (a merge redone elsewhere,

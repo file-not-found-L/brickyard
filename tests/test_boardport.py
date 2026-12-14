@@ -1335,6 +1335,12 @@ class OwnerExecutorTests(ExecutorBase):
         self.assertTrue(p.once())
         self.assertEqual(rung, [self.fam])
         self.assertIn('handed to the owner executor', said[0])
+        # R15724: the hand-over is recorded for the console's "proposals" line
+        handed = proposer.read_handed(self.fam)
+        self.assertEqual([(x['kind'], x['ready']) for x in handed['proposals']], [('start', 1)])
+        from types import SimpleNamespace
+        from brickyard.ui.views_sessions import proposals_handed
+        self.assertEqual(proposals_handed(SimpleNamespace(fdir=self.fam))['t'], handed['t'])
         self.exec_tick(0.0)
         self.assertEqual(self.host.fold()[rid]['state'], 'claimed')
         self.assertTrue(p.once())
@@ -1387,8 +1393,18 @@ class OwnerExecutorTests(ExecutorBase):
         self.exec_tick()
         snap = SimpleNamespace(fdir=self.fam, reg=self.reg())
         ox = owner_executor(snap)
-        self.assertEqual((ox['running'], ox['pid'], ox['last_tick']), (True, os.getpid(), self.now))
-        from brickyard.daemon import ownerexec
+        self.assertEqual((ox['running'], ox['pid'], ox['step']), (True, os.getpid(), None))
+        self.assertNotIn('last_tick', ox)          # R15724: it ticks only when rung; an old tick says nothing
+        # R15724: what it does now is its run loop's executor_step.json (the daemon's daemon_step.json is not it)
+        from brickyard.daemon import ownerexec, progress
+        progress.enable(self.fam, progress.EXECUTOR_FILE)
+        try:
+            progress.mark(self.fam, 'executor_starts', now=self.now)
+        finally:
+            progress.disable(self.fam)
+        self.assertIsNone(progress.read(self.fam))
+        ox = owner_executor(SimpleNamespace(fdir=self.fam, reg=self.reg()))
+        self.assertEqual(ox['step'], {'name': 'executor_starts', 'since': self.now})
         ownerexec.drop_record(self.fam)
         ox = owner_executor(SimpleNamespace(fdir=self.fam, reg=self.reg()))
         self.assertEqual((ox['running'], ox['pid']), (False, None))
