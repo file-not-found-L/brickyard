@@ -1076,6 +1076,22 @@ class OwnerExecutorTests(ExecutorBase):
         self.assertIsNone(cli._owner_wait(self.fam, rt, lis, cli._now(), lambda: 7))    # its due moment came
         self.assertLess(time.monotonic() - t0, 5.0)
 
+    def test_owner_wait_early_timeout_is_not_the_keepers_turn(self):
+        """R15668: a listener wait that times out before the time it was asked for (Windows timer granularity, a
+        loaded machine) is neither the due moment nor the Keeper's turn: the Keeper is asked only once keep_every
+        has passed."""
+        from brickyard.daemon import cli, clocks
+
+        class EarlyListener:
+            def wait(self, timeout):
+                return False                        # times out at once, long before `timeout`
+        rt = type('RT', (), {'watch_processes': False})()
+        key = clocks._key(self.fam, clocks.EXECUTOR)
+        self.addCleanup(clocks.STATE.pop, key, None)
+        since = cli._now()
+        clocks.STATE[key] = {'due': {'heartbeats': since + 0.2}}
+        self.assertIsNone(cli._owner_wait(self.fam, rt, EarlyListener(), since, lambda: 7))
+
     def test_the_two_halves_do_not_wait_for_each_others_tick(self):
         """R15612: no lock over a whole tick between the daemon and the owner executor: the executor's tick holds
         only the working half's lock, the daemon's holds it only while no executor runs."""

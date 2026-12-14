@@ -673,17 +673,20 @@ def _owner_wait(fdir, rt, listener, since, check, keep_every=KEEP_EVERY):
             print(f'executor: procwatch: {e!r}', file=sys.stderr)
     due = clocks.next_due(fdir, since, slot=clocks.EXECUTOR)
     secs = clocks.SWEEP_S if due is None else min(clocks.SWEEP_S, max(0.0, due - _now()) + DUE_MARGIN)
-    end = time.monotonic() + secs
-    while True:
-        left = end - time.monotonic()
-        if left <= 0:
+    t = time.monotonic()
+    end = t + secs
+    keep_at = t + keep_every        # R15668: the Keeper's next turn is a moment kept here, not guessed from a wait
+    while True:                     # that timed out before `end` (it can wake early: timer granularity, load)
+        t = time.monotonic()
+        if t >= end:
             return None
-        if listener.wait(min(left, keep_every)):
-            return None
-        if time.monotonic() < end:
+        if t >= keep_at:
             code = check()
             if code is not None:
                 return code
+            keep_at = t + keep_every
+        if listener.wait(max(0.0, min(end, keep_at) - time.monotonic())):
+            return None
 
 
 def cmd_status(a, fdir):
