@@ -379,6 +379,20 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual([s['workload'] for s in read_statuses(self.f.dir)], ['bot'])
         self.assertEqual(self.f.board.events(), [])
 
+    def test_read_decisions_kept_until_the_file_changes(self):
+        """R15797: read_decisions parses decisions.jsonl again only when the file changed; each caller gets its own
+        copies, and a decision written after the last read is seen at once."""
+        from brickyard.control.reconcile import read_decisions
+        self.f.run(T0)
+        self.assertEqual(read_decisions(self.f.dir), {})
+        decide(self.f.dir, 'start:scripts', 'approve', now=T0 + 1, note='go')
+        a = read_decisions(self.f.dir)
+        self.assertEqual(a['start:scripts']['decision'], 'approve')
+        a['start:scripts']['decision'] = 'changed by a caller'
+        self.assertEqual(read_decisions(self.f.dir)['start:scripts']['decision'], 'approve')
+        decide(self.f.dir, 'start:scripts', 'reject', by='alice', now=T0 + 2)
+        self.assertEqual(read_decisions(self.f.dir)['start:scripts']['decision'], 'reject')
+
     def test_unknown_or_cleared_id_is_refused(self):
         self.f.run(T0)
         with self.assertRaises(common.ControlError):
@@ -463,6 +477,11 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('| not started |', md)
         self.assertIn('| a session to claim it | ', md)                  # the ready card nobody claimed
         self.assertIn('ready, unclaimed · → stray', md)
+        # R15797: a read-only reconcile makes the markdown unless told not to (the board service's Snapshot)
+        self.assertIn('## Workloads', reconcile(f.dir, now=T0 + 600, write=False)[2])
+        doc, view, none = reconcile(f.dir, now=T0 + 600, write=False, render=False)
+        self.assertIsNone(none)
+        self.assertEqual(view['items'][self.r1]['state'], 'claimed')
         self.assertIn('120,000 tokens, $1.50', md)
         self.assertIn('| open work addressed to workloads not in spec | stray |', md)
         self.assertNotIn('`start:user`', md)                 # humans are never started

@@ -359,13 +359,28 @@ def candidates(view):
 
 
 # ---------------------------------------------------------------- persistence
+_DECISIONS = {}   # R15797: normcase(decisions.jsonl) -> ((st_ino, size, mtime_ns), {id: latest decision event})
+
+
 def read_decisions(family_dir):
-    """id -> latest decision event (later entries win)."""
-    out = {}
-    for e in read_jsonl(paths(family_dir)['decisions']):
-        if e.get('id'):
-            out[e['id']] = e
-    return out
+    """id -> latest decision event (later entries win). R15797: parsed again only when the file changed (its
+    st_ino, size and mtime: the board service's state build read it twice per build); each caller gets its own
+    copies."""
+    f = paths(family_dir)['decisions']
+    try:
+        st = os.stat(f)
+        sig = (st.st_ino, st.st_size, st.st_mtime_ns)
+    except OSError:
+        sig = None
+    key = os.path.normcase(os.path.abspath(f))
+    hit = _DECISIONS.get(key)
+    if sig is None or not hit or hit[0] != sig:
+        out = {}
+        for e in read_jsonl(f):
+            if e.get('id'):
+                out[e['id']] = e
+        hit = _DECISIONS[key] = (sig, out)
+    return {k: dict(v) for k, v in hit[1].items()}
 
 
 def merge(prev, cands, decisions, now, keep):
@@ -416,7 +431,7 @@ def local_view(family_dir, now, policy, board):
     return _runtime_view(family_dir, analyze(family_dir, now, policy, board=board))
 
 
-def _run(family_dir, now, policy, write, background=False, chores=True):
+def _run(family_dir, now, policy, write, background=False, chores=True, render=True):
     p = paths(family_dir)
     view = analyze(family_dir, now, policy)
     cands = candidates(view)
@@ -426,7 +441,7 @@ def _run(family_dir, now, policy, write, background=False, chores=True):
            'proposals': props, 'cleared': cleared, 'gens': gens}
     _runtime_view(family_dir, view)
     if not write:
-        return doc, view, _render(doc, view)
+        return doc, view, _render(doc, view) if render else None
     if not background:
         write_json(p['proposals'], doc)
         md = _render(doc, view)
@@ -540,15 +555,16 @@ def background_wait(family_dir, timeout=None):
     return dict((_BG.get(fam) or {}).get('last') or {})
 
 
-def reconcile(family_dir, now=None, policy=None, write=True, background=False, chores=True):
+def reconcile(family_dir, now=None, policy=None, write=True, background=False, chores=True, render=True):
     """-> (proposals doc, analysis view, dashboard markdown). Writes proposals.json and dashboard.md.
     background (R10660, the daemon): proposals.json only when a proposal changed, the dashboard and plan upkeep in a
     background thread (see _submit); the markdown returned is None. `chores=False` (R15621, with background: the
-    daemon's proposer thread): no dashboard / plan upkeep submitted, the proposals only."""
+    daemon's proposer thread): no dashboard / plan upkeep submitted, the proposals only. `render=False` (R15797,
+    with write=False: the board service's Snapshot, which does not show it): the markdown is not made (None)."""
     now = _now() if now is None else float(now)
     policy = policy or load_policy(family_dir)
     if not write:
-        return _run(family_dir, now, policy, False)
+        return _run(family_dir, now, policy, False, render=render)
     with _lock(paths(family_dir)):
         return _run(family_dir, now, policy, True, background, chores)
 

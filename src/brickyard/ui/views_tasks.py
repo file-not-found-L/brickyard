@@ -642,10 +642,10 @@ def last_activity(snap, inst):
 
 def eta_of(snap, it):
     """R652: the item's estimate vs elapsed time, graded ok / over / slow / stuck (eta.grade), or None."""
+    if it.get('state') != 'claimed' or it.get('waiting'):
+        return None    # R15797: before settings(), which eta_alerts would otherwise run for every card
     from ..eta import grade, held, settings, start_t
     d, factor, quiet = settings(snap.dpol)
-    if it.get('state') != 'claimed' or it.get('waiting'):
-        return None
     data = snap.reg.data
     if held(snap.reg.instances.get(it.get('instance')), data, snap.now):
         return None   # R7217: held by a plan usage limit: no time counts, no slow/stuck alert
@@ -956,7 +956,7 @@ def awaiting_followup(snap, q):
         return False
     answered = max((e['t'] for e in snap.item_events(q['id']) if e['op'] == 'done'), default=q['t'])
     return not answer_taken(snap.items, q, answered=answered, ended=snap.ended(), named_by=snap.named_by,
-                            result_naming=snap.result_naming)
+                            result_naming=snap.result_naming, index=snap.answer_index())   # R15797
 
 
 def question_replies(snap, q):

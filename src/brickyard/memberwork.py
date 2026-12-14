@@ -1080,8 +1080,10 @@ def _owner_scan(b, n=0, seq=0, snap_seq=None, fold=True):
     still starts with them, else {'reset': True, 'events': all of them} (a compaction moved them, or the caller
     holds none); with `fold`, also 'alive' (the alive/ marks), 'snap_seq' and 'snap' (the snapshot's items, None
     when the caller's is that one). The caller folds them itself (boardclient.SvcBoard.scan): sending the folded
-    board each round is much slower than reading the files (knowledge: board-service-scan)."""
-    evs = b.events()
+    board each round is much slower than reading the files (knowledge: board-service-scan). R15797: the log's
+    lines are parsed once in this process (Board.events_shared: only what was appended is read); what goes out
+    is sent as JSON, so nothing here changes the shared events."""
+    evs = b.events_shared() if hasattr(b, 'events_shared') else b.events()
     n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
     same = 0 < n <= len(evs) and evs[n - 1].get('seq') == seq
     out = {'reset': not same, 'events': evs[n:] if same else evs, 'n': len(evs)}

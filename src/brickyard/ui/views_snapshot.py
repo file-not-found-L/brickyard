@@ -64,7 +64,8 @@ class Snapshot:
             cpol = dict(CONTROL_DEFAULTS, max_total=(self.dpol or {}).get('max_total'))
         self.board = board
         if board is None:
-            self.live_doc, self.view, _ = reconcile(self.fdir, self.now, cpol, write=False)
+            # R15797: the dashboard markdown is not shown here: not made (render=False)
+            self.live_doc, self.view, _ = reconcile(self.fdir, self.now, cpol, write=False, render=False)
             from ..boardview import read_proposals   # R15289: the service's side reads the board folder
             self.saved = read_proposals(self.fdir)
         else:
@@ -90,6 +91,15 @@ class Snapshot:
         self._task_ids = None    # R5289: the user's task ids
         self._hosts = {}         # R5289: item id -> host_tasks
         self._ended = None       # R5289: item id -> its last done / cancel time
+        self._answers = None     # R15797: board_text.AnswerIndex over these items (answer_taken's user waits)
+
+    def answer_index(self):
+        """R15797: one board_text.AnswerIndex per snapshot: answer_taken's "a claimed card still waits on user:<q>"
+        looked up in a set built once, not a scan of every card per question (awaiting_followup)."""
+        if self._answers is None:
+            from ..board_text import AnswerIndex
+            self._answers = AnswerIndex(self.items)
+        return self._answers
 
     def wait_missing(self, key='missing'):
         """-> {item id: [shas]} from the daemon's _runtime/wait_commits.json: `missing` = restart waits whose

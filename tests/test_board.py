@@ -96,6 +96,42 @@ class BoardTests(unittest.TestCase):
         self.assertNotIn('intent', b.fold()[old['id']])
         self.assertNotIn('intent:', ab(self.dir, 'x', 'x1', 'show', old['id'])[1])
 
+    def test_events_shared_reads_only_what_was_appended(self):
+        """R15797: Board.events_shared (the board service's scan) = events(), each line parsed once per process:
+        appends are read on their own, a half last line is answered but read again once whole, a torn line is
+        skipped, and a log rewritten by compact() (or in place) is read again whole."""
+        from brickyard import board as board_mod
+        b = Board(self.dir, clock=Clock())
+        b.post('request', 'x', 'user', 'one', instance='ui')
+        first = b.events_shared()
+        self.assertEqual(first, b.events())
+        b.post('request', 'x', 'user', 'two', instance='ui')
+        second = b.events_shared()
+        self.assertEqual(second, b.events())
+        self.assertIs(second[0], first[0])                 # the old line was not parsed again
+        self.assertEqual(len(first), 1)                    # an earlier answer is not changed by a later one
+        half = json.dumps({'seq': 99, 't': 1.0, 'op': 'note', 'id': 'R1', 'text': 'x'})
+        with open(b.log, 'a', encoding='utf-8', newline='\n') as fh:
+            fh.write(half[:20])                            # a write cut off mid-line
+        self.assertEqual(b.events_shared(), b.events())
+        with open(b.log, 'a', encoding='utf-8', newline='\n') as fh:
+            fh.write('\n' + half + '\n')                   # Board.append starts the next event on its own line
+        self.assertEqual(b.events_shared(), b.events())
+        self.assertEqual(b.events_shared()[-1]['seq'], 99)
+        with open(b.log, 'a', encoding='utf-8', newline='\n') as fh:
+            fh.write(half[:-1])                            # a whole event, its newline not written yet
+        self.assertEqual(b.events_shared(), b.events())
+        with open(b.log, 'a', encoding='utf-8', newline='\n') as fh:
+            fh.write('}\n')
+        self.assertEqual(b.events_shared(), b.events())
+        kept = b.events()[1:]
+        board_mod.atomic_write(b.log, ''.join(json.dumps(e) + '\n' for e in kept))   # as compact() rewrites it
+        self.assertEqual(b.events_shared(), kept)
+        with open(b.log, 'r+', encoding='utf-8', newline='\n') as fh:   # rewritten in place, longer than before
+            fh.write(json.dumps(dict(kept[0], title='changed')) + '\n' + ''.join(json.dumps(e) + '\n' for e in kept))
+        self.assertEqual(b.events_shared(), b.events())
+        self.assertEqual(b.events_shared()[0]['title'], 'changed')
+
     def test_cancelled_question_releases_after(self):
         """R7525 = A: a card --after a question to the user that gets cancelled starts as if it were answered;
         one --after a cancelled task card still waits, and `ab cancel` lists it."""

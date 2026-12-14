@@ -29,6 +29,7 @@ parent cannot be done while a child is live.
 """
 import json
 import os
+import threading
 from datetime import datetime
 
 from . import wakeup
@@ -43,6 +44,57 @@ from .board_base import (  # noqa: F401
     is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX, member_wait)
 from . import board_cycle
 from . import board_overlap as overlap
+
+
+_LOG_SHARED = {}          # R15797: normcase(board.jsonl) -> (st_ino, bytes consumed, last bytes before that, events)
+_LOG_SHARED_LOCK = threading.Lock()
+_TAIL_CHECK = 64
+
+
+def _parse_lines(chunks):
+    out = []
+    for line in chunks:
+        line = line.strip()
+        if line:
+            try:
+                out.append(json.loads(line))
+            except ValueError:     # also a UnicodeDecodeError
+                pass   # a torn line (see Board.events)
+    return out
+
+
+def read_log_shared(log):
+    """R15797: Board.events of `log` (same lines, same skipping of torn ones), each complete line parsed once per
+    process: a call reads only the bytes appended since the last one. The log is append-only; compact() replaces
+    the file (atomic_write: a new st_ino), and the bytes just before the part already read are compared too, so
+    a rewritten log is read again whole. A last line without its newline yet is parsed for this answer but read
+    again next time. -> a list shared with later callers (and its events): read only."""
+    try:
+        st = os.stat(log)
+    except OSError:
+        return []
+    key = os.path.normcase(os.path.abspath(log))
+    with _LOG_SHARED_LOCK:
+        hit = _LOG_SHARED.get(key)
+        try:
+            with open(log, 'rb') as fh:
+                base, start = [], 0
+                if hit and hit[0] == st.st_ino and st.st_size >= hit[1]:
+                    tail = hit[2]
+                    fh.seek(hit[1] - len(tail))
+                    if fh.read(len(tail)) == tail:
+                        base, start = hit[3], hit[1]
+                fh.seek(start)
+                data = fh.read()
+        except OSError:
+            return []
+        cut = data.rfind(b'\n') + 1          # the complete lines; a half last line is read again next time
+        evs = base + _parse_lines(data[:cut].split(b'\n'))
+        if cut:
+            tail = ((hit[2] if base else b'') + data[:cut])[-_TAIL_CHECK:]
+            _LOG_SHARED[key] = (st.st_ino, start + cut, tail, evs)
+        rest = _parse_lines([data[cut:]])
+        return evs + rest if rest else evs
 
 
 def _proc_side(it, member):
@@ -148,6 +200,12 @@ class Board:
                     except ValueError:
                         pass  # a torn line (a write cut off mid-line; append starts the next on its own line): skip it
         return out
+
+    def events_shared(self):
+        """R15797: events(), each line parsed once per process (read_log_shared): only what was appended since the
+        last call is read. The list and its events are shared with every later caller: read only (the board
+        service's scan, memberwork._owner_scan, sends them over the wire)."""
+        return read_log_shared(self.log)
 
     def snapshot(self):
         """-> {'last_seq', 'items'} folded out of board.jsonl by compact() (empty without one). Cached per
