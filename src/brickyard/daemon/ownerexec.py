@@ -7,9 +7,11 @@ service (brickyard.boardsvc) with the family's owner token (members.owner_token)
 Who runs which half: while an owner executor of the family is running (its record, below, names a live process),
 the daemon's tick leaves the working half to it (core.Tick.run: clocks.EXECUTOR_STEPS, observe, and the start /
 scale proposals); when none runs, the daemon runs that half itself, as before. Both processes keep the same
-registry (<family>/_runtime/instances.json) and every tick of either holds the family's daemon.lock (core.tick),
-so a tick of one never overwrites the other's registry and the switch is one restart: the instances live on (their
-records and processes do not change hands; whichever process runs the working half next tick looks after them),
+registry (<family>/_runtime/instances.json); R15612: they no longer share a lock over a whole tick -- the
+executor's tick holds the working half's lock (registry.work_lock), the daemon's holds it only while it does that
+half itself, and each save merges only what its tick changed into the file (Registry.save), so a tick of one never
+overwrites the other's registry changes nor waits for the other's tick, and the switch is one restart: the
+instances live on (their records and processes do not change hands; whichever process runs the working half next tick looks after them),
 and a card can never be started by both.
 
 Record: _runtime/ownerexec.json {pid, ctime, exe, started_t, argv, cwd, launcher?, head, modules} written when the

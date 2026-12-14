@@ -12,7 +12,7 @@
                warning listing the conflicting lines (rewind_read marks it read)
   decide       the daemon's approve/reject path (reconcile proposals via control decide, else held actions)
   reconcile    control reconcile (writes proposals.json + dashboard.md)
-  attach       one more turn for a daemon instance: daemon Tick.observe + Tick.send under the daemon lock
+  attach       one more turn for a daemon instance: daemon Tick.observe + Tick.send under work.lock (R15612)
   stop         stop one daemon instance (daemon.operator.stop: stopping, the tick ends it as stopped)
   clear        hide a failed daemon instance from Sessions and the alerts (daemon.operator.clear; log kept)
   manual       `ab plan run <family> <topic>` from `user` (plan.post_manual, R4844): the card of a manual skill
@@ -41,7 +41,7 @@ from ..board import (CHAIN_WHY, BoardError, Conflict, option_answer, question_ow
 from ..board_text import MANUAL_PREFIX
 from ..control.common import ControlError, UsageError, paths
 from ..control.reconcile import read_decisions, reconcile as _reconcile
-from ..lock import FileLock, LockTimeout
+from ..lock import LockTimeout
 from ..daemon.registry import runtime_dir
 from . import router
 from ..thread_context import LINK_NOTE, cut as _cut
@@ -804,15 +804,18 @@ def reconcile(fdir):
 
 def attach(fdir, runtime, inst, text, now=None, lock_timeout=10.0, trigger=None):
     """One more turn for a daemon instance (`runtime.send`), recorded exactly like a daemon wake: under the
-    daemon lock, finished turns are settled first (telemetry, spend), then the turn is sent with kind `attach`."""
+    working half's lock (registry.work_lock, R15612), finished turns are settled first (telemetry, spend), then
+    the turn is sent with kind `attach`."""
     if runtime is None:
         raise UsageError('no runtime configured: start the console with --runtime (or set runtime.adapter in policy.json)')
     if not (text or '').strip():
         raise UsageError('empty message')
     from ..daemon.core import Tick
-    os.makedirs(runtime_dir(fdir), exist_ok=True)
+    from ..daemon.registry import work_lock
     try:
-        lock = FileLock(os.path.join(runtime_dir(fdir), 'daemon.lock'), timeout=lock_timeout)
+        # R15612: the working half's lock (it sends turns: the owner executor's tick, or the daemon's while no
+        # executor runs, hold the same one)
+        lock = work_lock(fdir, lock_timeout)
         lock.__enter__()
     except LockTimeout:
         raise Busy('the daemon is in the middle of a tick; try again in a moment') from None

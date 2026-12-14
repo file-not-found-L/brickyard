@@ -2611,6 +2611,35 @@ class RestartTests(Base):
         self.assertEqual((st[a]['state'], st[a]['context_pct'], st[a]['cost_usd']), ('idle', 33.0, 0.5))
 
 
+    def test_registry_save_merges_what_another_writer_changed_meanwhile(self):
+        """R15612: two processes holding the registry side by side (the daemon's and the owner executor's ticks,
+        no lock over a tick) each write only what they changed; on the same key the later save wins."""
+        first = Registry(self.fam)
+        first.data['instances'] = {'a': {'id': 'a', 'state': 'active', 'turn': {'n': 1}},
+                                   'b': {'id': 'b', 'state': 'active'}}
+        first.data['held'] = {'merge:x': {'reason': 'r'}, 'start:y': {'reason': 'r'}}
+        first.save()
+        daemon, executor = Registry(self.fam), Registry(self.fam)
+        executor.data['instances']['a']['turn']['n'] = 2
+        executor.data['instances']['c'] = {'id': 'c', 'state': 'starting'}
+        executor.data['held'].pop('start:y')
+        executor.data['executor_tick'] = 5.0
+        executor.save()
+        daemon.data['last_tick'] = 7.0
+        daemon.data['instances']['a']['status'] = {'state': 'idle'}
+        daemon.data['instances'].pop('b')
+        daemon.data['held']['merge:z'] = {'reason': 'q'}
+        daemon.save()
+        daemon.data['instances']['a']['status'] = {'state': 'working'}    # a second save of the same object
+        daemon.save()
+        got = Registry(self.fam).data
+        self.assertEqual(sorted(got['instances']), ['a', 'c'])
+        self.assertEqual(got['instances']['a']['turn'], {'n': 2})
+        self.assertEqual(got['instances']['a']['status'], {'state': 'working'})
+        self.assertEqual(sorted(got['held']), ['merge:x', 'merge:z'])
+        self.assertEqual((got['last_tick'], got['executor_tick']), (7.0, 5.0))
+
+
 class ServicePortTests(Base):
     """R14985: the daemon's global tick reaches the board only through the board service (boardport.owner_port;
     tests: AB_BOARD_TRANSPORT=inproc, memberwork.handle answering in this process)."""

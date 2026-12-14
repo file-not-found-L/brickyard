@@ -39,7 +39,8 @@ python -m brickyard.daemon --family-dir F clear <instance|name>            # hid
 - `--dry-run` runs the whole tick read-only: it prints every approval, start and send with the exact
   command the adapter would run, and writes nothing (no registry, no decisions, no status files, no
   dashboard) and starts nothing. `--show-text` adds each brief / message.
-- `run` holds `_runtime/run.lock` (one `run` per family); each tick holds `_runtime/daemon.lock`.
+- `run` holds `_runtime/run.lock` (one `run` per family); each tick holds `_runtime/daemon.lock`, and `_runtime/work.lock` too while no owner executor runs (the
+  executor's ticks hold only `work.lock`; registry saves merge what each changed, R15612).
   A failing tick is logged (`tick_error`) and the loop continues.
 - `--family-dir` defaults to the family of `$AB_PLAN_DIR`, else the current folder.
 
@@ -566,7 +567,7 @@ restarts happen by themselves.
 Before R343 there was no way to stop a single instance, so it was done by killing its processes; the daemon
 then saw the resident process gone and recorded `failed`, and the console kept it for a day.
 - `stop <instance>` (or **Stop** on the session card in the console): the instance can be named by id, an id
-  prefix (4+ chars), its full name (`wl/wl#8`) or the tail (`wl#8`, `#8`). Under `daemon.lock` it goes to
+  prefix (4+ chars), its full name (`wl/wl#8`) or the tail (`wl#8`, `#8`). Under `work.lock` it goes to
   `stopping` with `stop_by` and `stop_reason` "stopped by <who>: <why> (<time>)"; an action `stop_requested
   by=<who>` is logged. The next tick handles it as a pause (above): a turn in flight finishes, its cards go
   back to the queue, then `stopped`. A resident process that disappears while `stopping` is `stopped`

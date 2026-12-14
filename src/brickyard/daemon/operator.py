@@ -1,8 +1,8 @@
 """Operator actions on single daemon instances (board R343): stop one, clear a failed one.
 
-stop   `python -m brickyard.daemon stop <instance|name>` and the console's Stop button. Under the daemon
-       lock the instance goes to `stopping` with who stopped it; the next tick does the rest exactly as for a
-       pause (Tick.stopping): the cards it holds go back to the queue (no hand-off turn since R7214) and it
+stop   `python -m brickyard.daemon stop <instance|name>` and the console's Stop button. Under the working
+       half's lock (registry.work_lock, R15612) the instance goes to `stopping` with who stopped it; the next
+       tick does the rest exactly as for a pause (Tick.stopping): the cards it holds go back to the queue (no hand-off turn since R7214) and it
        ends as `stopped`, never `failed`. A turn in flight finishes first. On an instance the daemon
        already marked failed (its process was ended by hand) it records the stop: failed -> stopped, by whom,
        keeping the daemon's reason in `failed_reason`; refused when it ended holding claims.
@@ -13,11 +13,9 @@ cleanup_worktree  the console's Cleanup button on a Leftover worktrees row (R102
 
 Each writes one actions.jsonl entry (`stop_requested` with by=, `cleared`, `worktree` with by=).
 """
-import os
-
 from ..control.common import ControlError, UsageError, iso, now as _now
-from ..lock import FileLock, LockTimeout
-from .registry import TERMINAL, Registry, action, runtime_dir
+from ..lock import LockTimeout
+from .registry import TERMINAL, Registry, action, work_lock
 
 
 class Busy(ControlError):
@@ -54,9 +52,9 @@ def find(reg, target):
 
 
 def _locked(fdir, lock_timeout):
-    os.makedirs(runtime_dir(fdir), exist_ok=True)
     try:
-        lock = FileLock(os.path.join(runtime_dir(fdir), 'daemon.lock'), timeout=lock_timeout)
+        # R15612: the working half's lock (the owner executor's tick, or the daemon's while no executor runs)
+        lock = work_lock(fdir, lock_timeout)
         lock.__enter__()
     except LockTimeout:
         raise Busy('the daemon is in the middle of a tick; try again in a moment') from None

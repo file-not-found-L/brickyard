@@ -1064,6 +1064,27 @@ class OwnerExecutorTests(ExecutorBase):
         self.assertIsNone(cli._owner_wait(self.fam, rt, lis, cli._now(), lambda: 7))    # its due moment came
         self.assertLess(time.monotonic() - t0, 5.0)
 
+    def test_the_two_halves_do_not_wait_for_each_others_tick(self):
+        """R15612: no lock over a whole tick between the daemon and the owner executor: the executor's tick holds
+        only the working half's lock, the daemon's holds it only while no executor runs."""
+        from brickyard.daemon.core_lib import Busy
+        from brickyard.daemon.registry import runtime_dir, work_lock
+        from brickyard.lock import FileLock
+        rid = self.card(assignee=None)
+        self.daemon_tick()
+        with FileLock(os.path.join(runtime_dir(self.fam), 'daemon.lock'), timeout=1.0):   # a daemon tick runs
+            self.exec_tick(0.0)
+        self.assertEqual(self.host.fold()[rid]['instance'], 'fake-1')
+        with work_lock(self.fam, 1.0):                # an executor tick runs: the daemon's deciding half goes on
+            self.daemon_tick()
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'active')
+        from brickyard.daemon import ownerexec
+        ownerexec.drop_record(self.fam)               # no executor: the daemon's tick is the working half's too
+        with work_lock(self.fam, 1.0):
+            self.now += 60.0
+            with self.assertRaises(Busy):
+                tick(self.fam, self.rt, now=self.now, lock_timeout=0.05)
+
     def test_without_an_owner_executor_the_daemon_runs_the_working_half_as_before(self):
         from brickyard.daemon import ownerexec
         rid = self.card(assignee=None)

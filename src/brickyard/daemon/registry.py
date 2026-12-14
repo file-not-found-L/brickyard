@@ -158,6 +158,57 @@ def day_of(t):
     return datetime.fromtimestamp(t).strftime('%Y-%m-%d')
 
 
+REGISTRY_LOCK = 'registry.lock'   # R15612: one save()'s read-merge-write of instances.json, nothing longer
+WORK_LOCK = 'work.lock'           # R15612: the working half's lock (work_lock), never held by the deciding half
+_MISSING = object()
+
+
+def work_lock(family_dir, timeout):
+    """R15612: the lock of the working half of a family (what acts on its instances: starts, turns sent, stops).
+    Held for a tick by whichever process runs that half -- the owner executor, or the daemon while no executor
+    runs -- and by the console's attach and the operator's stop / clear / cleanup. The daemon's deciding half
+    (reconcile, merges, waits, orphan replies ...) never takes it, so the two halves no longer wait for each
+    other's whole tick; what they share in the registry is merged at save (Registry.save)."""
+    os.makedirs(runtime_dir(family_dir), exist_ok=True)
+    return FileLock(os.path.join(runtime_dir(family_dir), WORK_LOCK), timeout=timeout)
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding='utf-8') as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def _parse(text):
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return None
+
+
+def merge3(base, ours, theirs):
+    """R15612: three-way merge of JSON values (git's merge rule, per dict key at every depth): a key ours left as
+    it was in `base` keeps theirs (their change, their delete); a key ours changed or added takes ours (merged
+    further when both sides are dicts); a key ours deleted is deleted. Non-dict values are replaced whole."""
+    if not (isinstance(ours, dict) and isinstance(theirs, dict)):
+        return ours
+    if not isinstance(base, dict):
+        base = {}
+    out = dict(theirs)
+    for k in set(base) | set(ours):
+        b, o = base.get(k, _MISSING), ours.get(k, _MISSING)
+        if o == b:
+            continue
+        if o is _MISSING:
+            out.pop(k, None)
+            continue
+        t = theirs.get(k, _MISSING)
+        out[k] = o if t is _MISSING else merge3(None if b is _MISSING else b, o, t)
+    return out
+
+
 def _empty():
     return {'version': 1, 'instances': {}, 'actuated': {}, 'consumed': {}, 'workloads': {}, 'spend': [],
             'plan_usage': None, 'held': {}, 'last_tick': None}
@@ -172,17 +223,37 @@ class Registry:
         self.actions_dir = os.path.join(self.dir, 'actions')
         self.log_lock = os.path.join(self.dir, 'actions.lock')
         self.dry_run = dry_run
-        data = read_json(self.path, None)
+        self.base_text = _read_text(self.path)   # R15612: what this object read, for save()'s three-way merge
+        data = _parse(self.base_text)
         self.data = _empty()
         if isinstance(data, dict):
             self.data.update(data)
 
     # ---------- persistence ----------
     def save(self):
+        """R15612: writes only what this object changed since it read the file (or since its last save): under a
+        short lock (registry.lock: the read-merge-write, not a whole tick) the file is read again and, when another
+        process wrote it meanwhile (the owner executor and the daemon tick side by side, an operator stop), this
+        object's changes are merged into that content key by key (merge3; on the same key ours wins). In-memory
+        `data` stays this object's view (the records the caller holds are not swapped)."""
         if self.dry_run:
             return
         os.makedirs(self.dir, exist_ok=True)
-        atomic_write(self.path, json.dumps(self.data, ensure_ascii=False, indent=1, sort_keys=True) + '\n')
+        ours = json.dumps(self.data, ensure_ascii=False, indent=1, sort_keys=True) + '\n'
+        with FileLock(os.path.join(self.dir, REGISTRY_LOCK), timeout=60.0):
+            disk = _read_text(self.path)
+            if disk == self.base_text or disk is None:
+                out = ours
+            else:
+                theirs = _parse(disk)
+                if not isinstance(theirs, dict):     # a torn / foreign file: ours, as before
+                    out = ours
+                else:
+                    base = _parse(self.base_text)
+                    merged = merge3(base if isinstance(base, dict) else {}, json.loads(ours), theirs)
+                    out = json.dumps(merged, ensure_ascii=False, indent=1, sort_keys=True) + '\n'
+            atomic_write(self.path, out)
+        self.base_text = ours
 
     def log(self, entry):
         if self.dry_run:

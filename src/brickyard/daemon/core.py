@@ -59,7 +59,7 @@ from . import clocks, console, headclock, mergequeue, plnclean, procwatch, progr
 from ..resident import TURN_POKE_FILE, read_turn_poke, write_turn_poke
 from .policy import load_policy, read_policy_raw
 from .registry import (Registry, action, day_of, others_running, others_spent_on, plan_limit_current, plan_usage_of,
-                       runtime_dir, sibling_registries)
+                       runtime_dir, sibling_registries, work_lock)
 from .core_cloud import CloudSteps
 from .core_console import ConsoleSteps
 from .core_executor import ExecutorSteps
@@ -112,6 +112,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.member_exec = self.executor and self.assignee is not None
         # R14783: the owner's executor runs, so this daemon leaves the working half to it (ownerexec)
         self.split = False
+        self.split_known = None                  # R15612: tick() looked whether an owner executor runs
         self.actions = []
         self.held_seen = set()
         self.unstarted = {}                      # R2658: {workload: why its ready work got no session this tick}
@@ -452,7 +453,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             if clocks.SWEEP in self.fired and not self.dry:
                 self.timed('selfcheck', self.selfcheck)     # R14987: the watchdog wake runs no step
         from . import ownerexec
-        self.split = ownerexec.running(self.family_dir)
+        # R15612: as tick() found it when it chose the locks (the work lock only when not split)
+        self.split = ownerexec.running(self.family_dir) if self.split_known is None else self.split_known
         if self.split:
             # R14783: the working half (observe, EXECUTOR_STEPS, starts) is the owner executor's; its held actions
             # (rotate:, wake:) stay held although this tick does not look at them
@@ -567,15 +569,29 @@ def tick(family_dir, runtime, now=None, dry_run=False, policy=None, lock_timeout
     if dry_run:
         return t.run()
     os.makedirs(runtime_dir(family_dir), exist_ok=True)
+    # R15612: the two halves no longer share one lock over a whole tick. An executor's tick (the working half)
+    # holds only the work lock; the daemon's holds daemon.lock (one daemon tick at a time) and, only while no owner
+    # executor runs (then it does the working half itself), the work lock too -- so a card is never started by
+    # both, also in the tick where the executor comes up or goes. Whatever both write in the registry is merged at
+    # save (Registry.save).
+    from contextlib import ExitStack
+    from . import ownerexec
     try:
-        with FileLock(os.path.join(runtime_dir(family_dir), 'daemon.lock'), timeout=lock_timeout):
-            if startup:
+        with ExitStack() as held:
+            if executor:
+                held.enter_context(work_lock(family_dir, lock_timeout))
+            else:
+                held.enter_context(FileLock(os.path.join(runtime_dir(family_dir), 'daemon.lock'),
+                                            timeout=lock_timeout))
+                t.split_known = ownerexec.running(family_dir)
+                if not t.split_known:
+                    held.enter_context(work_lock(family_dir, lock_timeout))
+            if startup and not executor:
                 _retire_manual_note(family_dir)
-            # R14783: read the registry under the lock: the owner executor's ticks write the same file (ownerexec)
             t.reg = Registry(family_dir, dry_run)
             return t.run()
     except LockTimeout:
-        raise Busy(f'another daemon tick is running for {family_dir}') from None
+        raise Busy(f'another tick of the same half is running for {family_dir}') from None
 
 
 def summary(family_dir, now=None):

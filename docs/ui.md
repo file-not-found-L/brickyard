@@ -249,7 +249,7 @@ button (or **Attach** while it is active), so a rotated predecessor's conversati
 With the resident runtime (the default) Send is a `POST /turn` to the instance's own port: the message
 goes to the agent process that is already running, as one more stdin line; with the per-turn runtime it is
 one more process. Either way:
-Sending = under `_runtime/daemon.lock`: the daemon's own `Tick.observe()` settles a turn that has ended
+Sending = under `_runtime/work.lock` (the working half's lock, R15612): the daemon's own `Tick.observe()` settles a turn that has ended
 (cost, context %, spend), then `Tick.send(rec, 'attach', text)` runs `runtime.send` exactly like a daemon
 wake (brief file, env, per-turn `max_usd`, registry update, `send` action with `kind: attach`). Only one turn
 per instance at a time; a turn in flight disables Send. The final message of a turn is saved next to its

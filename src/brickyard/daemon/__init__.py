@@ -9,8 +9,8 @@ rotate at the context threshold, wake, pause. Out-of-policy actions wait for the
     python -m brickyard.daemon ... status | init-policy | approve ID | reject ID
 
 Files (under the family dir; the policy is not one of them, R4805): _runtime/instances.json (registry),
-_runtime/actions.jsonl (action log), _runtime/briefs/ (every text sent), _runtime/daemon.lock; once a day the
-records older than policy board_compact_after move to _runtime/instances_history.jsonl / _runtime/actions/<day>.jsonl.
+_runtime/actions.jsonl (action log), _runtime/briefs/ (every text sent), _runtime/daemon.lock and
+_runtime/work.lock (R15612: registry.work_lock); once a day the records older than policy board_compact_after move to _runtime/instances_history.jsonl / _runtime/actions/<day>.jsonl.
 """
 from .core import Busy, Tick, summary, tick  # noqa: F401
 from .policy import DEFAULT_POLICY, load_policy, write_template  # noqa: F401
