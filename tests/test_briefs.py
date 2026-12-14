@@ -150,6 +150,9 @@ class HeadlessMustTests(unittest.TestCase):
         # R13678 (the user, R13675): the old default style sentence (~155 chars, in the setup step this test fakes
         # as 'x' * 500) became the explain field's "the answer itself ... (not just a pointer)" and start-headless's
         # "technical details are never asked" (~115 chars, every kind): each limit up by 120; a live brief is ~40 shorter.
+        # R16030 (the user, R16025's proposal): these limits are a fixed budget now, no longer raised with each new
+        # rule. A sentence added to a start brief is paid for by deleting as long a sentence elsewhere (a duplicate,
+        # or one only needed at a later moment, moved there); raising a limit needs the user's yes on a card.
         limits = {'authorized': 7680, 'none': 7900, 'unknown': 8010, 'unauthorized': 7860}
         for kind, limit in limits.items():
             pre = {'id': 'R1', 'hints': [], 'answers': False, 'lines': []}
@@ -194,6 +197,9 @@ class HeadlessMustTests(unittest.TestCase):
         self.assertLess(cause, b.index('What you hand in is the `checklist`', step))
         self.assertIn('changing that text is a fix, never `not_a_fix`', b)
         self.assertIn('copied from the four answers you wrote in `explain` before listing items', b)
+        # R16030 (R16012, namo-physical-layer:R1760): a question back, or the instance granting it, triggers it too
+        self.assertIn('The user says (even as a question) or you grant that an instance or the code did something '
+                      'wrong', b)
 
     def test_a_plan_card_asks_in_its_result_not_with_a_question_card(self):
         """R12670-3 (R12698, R12704): a Plan card has nothing half-done waiting on an answer; the user answers by
