@@ -226,6 +226,31 @@ class RunsTests(unittest.TestCase):
         quiet = self.tick_like(instances=[{'id': 'i1', 'state': 'active', 'turn': {'running': True}}])
         self.assertEqual(clocks.due_moments(quiet), {})
 
+    def test_executor_due_moments_are_its_own_steps_and_the_leases(self):
+        """R15611: the owner executor wakes for its own steps' moments and the lease renewal, not the daemon's."""
+        from brickyard.daemon.boardport import HEARTBEAT_S
+        t = self.tick_like(items=[{'id': 'R1', 'seq': 1, 'state': 'claimed',
+                                   'waiting': {'pending': ['x'], 't': 100.0, 'deadline_s': 50}}],
+                           instances=[{'id': 'i1', 'state': 'active', 'turn': {'running': True}}],
+                           data={'heartbeat_t': 900.0})
+        self.assertIn('deadline_waits', clocks.due_moments(t))
+        due = clocks.executor_due_moments(t)
+        self.assertEqual(due, {'heartbeats': 900.0 + HEARTBEAT_S})
+        t.reg.data['heartbeat_t'] = 0.0                                          # the last renewal failed
+        self.assertEqual(clocks.executor_due_moments(t)['heartbeats'], 1000.0 + clocks.HEARTBEAT_RETRY)
+        self.assertEqual(clocks.executor_due_moments(self.tick_like()), {})
+        self.assertTrue(clocks.runs('heartbeats', set(), due=5.0, now=5.0))
+        self.assertFalse(clocks.runs('heartbeats', {clocks.BOARD, clocks.TURN}, now=1.0))
+        self.assertTrue(clocks.runs('executor_starts', set(), now=1.0))       # the dispatch: every tick
+
+    def test_executor_markers_are_kept_apart_from_the_daemons(self):
+        clocks.STATE[clocks._key('x', clocks.EXECUTOR)] = {'due': {'heartbeats': 50.0}}
+        try:
+            self.assertEqual(clocks.next_due('x', 10.0, slot=clocks.EXECUTOR), 50.0)
+            self.assertIsNone(clocks.next_due('x', 10.0))
+        finally:
+            clocks.STATE.pop(clocks._key('x', clocks.EXECUTOR))
+
     def test_next_due_is_the_earliest_after(self):
         clocks.STATE[clocks._key('x')] = {'due': {'a': 50.0, 'b': 20.0, 'c': 5.0}}
         try:

@@ -550,14 +550,43 @@ def cmd_executor(a, fdir):
     if not (a.once or a.dry_run):
         from . import outwatch       # R14997: a running turn's output growing rings this machine's console
         outw = outwatch.Watcher(fdir).start()
+    # R15611 (R15527-1): the owner executor no longer ticks every --every: it sleeps on its own wake socket
+    # (wakeup.EXECUTOR_PORT_FILE in the runtime dir) that the daemon rings after each tick (its start / scale
+    # proposals), turn ends and console actions ring (wakeup.ring of the runtime dir) and its instances' process
+    # exits ring (procwatch -> turn_poke); else until its steps' next due moment (clocks.executor_due_moments) or the
+    # watchdog wake (clocks.SWEEP_S). Each tick runs only the steps whose triggers fired (gated). The stop / new-code
+    # checks (Keeper) keep their own clock, KEEP_EVERY. A member's executor keeps --every (nothing on its machine
+    # rings for the host's board).
+    listener = None
+    if keeper is not None:
+        try:
+            listener = wakeup.Listener([runtime_dir(fdir)], name=wakeup.EXECUTOR_PORT_FILE)
+        except OSError as e:
+            print(f'executor: no wake socket ({e!r}); ticking every {a.every:.0f}s instead', flush=True)
+
+    def kept():
+        """-> the exit code when the owner executor stops or restarts on new code now, else None."""
+        why = keeper.should_stop()
+        if why:
+            print(f'executor: stopping: {why}', flush=True)
+            return 0
+        if under and keeper.restart_due():
+            print('executor: restarting on the new code', flush=True)
+            keeper.restarting = True     # the record stays: its launcher runs on (ownerexec.running)
+            return launcher.RESTART
+        return None
     try:
         while True:
             err = None
+            since, t0 = _now(), time.monotonic()
             try:
                 _print_actions(tick(fdir, rt, dry_run=a.dry_run, policy=load_policy(fdir, over), port=port,
-                                    executor=True, lock_timeout=30.0), a)
+                                    executor=True, lock_timeout=30.0, gated=listener is not None), a)
             except Busy as e:       # R14783: the owner's daemon holds the family's tick lock: the next round
                 print(f'executor: {e}', file=sys.stderr)
+                if listener is not None:    # R15611: what it was rung for is still to do: again shortly
+                    time.sleep(1.0)
+                    continue
             except BoardError as e:
                 if a.once and home is None:
                     raise
@@ -571,18 +600,24 @@ def cmd_executor(a, fdir):
             if a.once:
                 return 0 if err is None else 1
             if keeper is not None:       # R14811: the owner executor's stop / new-code checks
-                why = keeper.should_stop()
-                if why:
-                    print(f'executor: stopping: {why}', flush=True)
-                    return 0
-                if under and keeper.restart_due():
-                    print('executor: restarting on the new code', flush=True)
-                    keeper.restarting = True     # the record stays: its launcher runs on (ownerexec.running)
-                    return launcher.RESTART
-            _executor_wait(fdir, rt, max(1.0, a.every))
+                code = kept()
+                if code is not None:
+                    return code
+            if listener is None:
+                _executor_wait(fdir, rt, max(1.0, a.every))
+                continue
+            listener.add([runtime_dir(fdir)])      # self-check: its port file back if it was removed
+            code = _owner_wait(fdir, rt, listener, since, kept)
+            if code is not None:
+                return code
+            # rung again at once (the tick's own board writes come back through the daemon): one tick per MIN_GAP
+            time.sleep(max(0.0, EXEC_MIN_GAP - (time.monotonic() - t0)))
+            listener.drain()
     except KeyboardInterrupt:
         return 0
     finally:
+        if listener is not None:
+            listener.close()
         if outw is not None:
             outw.stop()
         if home is not None and not home.restarting:   # R10582: the console says "stopped" at once
@@ -613,6 +648,38 @@ def _executor_wait(fdir, rt, secs, event=None):
 
 
 _EXEC_WAKE = {}
+EXEC_MIN_GAP = 1.0      # R15611: s between two starts of the owner executor's ticks at least (a burst of rings = one)
+KEEP_EVERY = 60.0       # R15611: s between the owner executor's stop / new-code checks while it sleeps (Keeper)
+
+
+def _owner_wait(fdir, rt, listener, since, check, keep_every=KEEP_EVERY):
+    """R15611: the owner executor's sleep between ticks. -> None to tick now: rung (listener), or its steps' next
+    due moment after `since` (clocks.next_due, slot EXECUTOR) or the watchdog wake (clocks.SWEEP_S) came; else the
+    exit code `check()` (the Keeper's, every `keep_every` s) returned. Its instances' processes get exit waiters
+    (procwatch) that advance the turn token (resident.write_turn_poke rings the runtime dir: this listener and the
+    daemon's), so an ended instance is a turn event for both, as in the daemon's own run loop."""
+    from . import procwatch
+    from ..resident import TURN_POKE_FILE, write_turn_poke
+    if getattr(rt, 'watch_processes', False):
+        tp = os.path.join(runtime_dir(fdir), TURN_POKE_FILE)
+        try:
+            procwatch.watch(procwatch.instance_pids(Registry(fdir, dry_run=True).active()),
+                            lambda: write_turn_poke(tp))
+        except Exception as e:      # an unreadable registry: the next tick arms them
+            print(f'executor: procwatch: {e!r}', file=sys.stderr)
+    due = clocks.next_due(fdir, since, slot=clocks.EXECUTOR)
+    secs = clocks.SWEEP_S if due is None else min(clocks.SWEEP_S, max(0.0, due - _now()) + DUE_MARGIN)
+    end = time.monotonic() + secs
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return None
+        if listener.wait(min(left, keep_every)):
+            return None
+        if time.monotonic() < end:
+            code = check()
+            if code is not None:
+                return code
 
 
 def cmd_status(a, fdir):
@@ -709,7 +776,9 @@ def _parser():
     s.add_argument('--member', nargs='?', const=os.path.join('~', '.brickyard', 'runner.json'), metavar='CONFIG',
                    help="R14531: a member's machine: set up from the runner's config (default "
                         "~/.brickyard/runner.json; memberhome)")
-    s.add_argument('--every', type=float, default=15.0, help='seconds between ticks (default 15)')
+    s.add_argument('--every', type=float, default=15.0,
+                   help="seconds between a member executor's ticks (default 15); the owner executor (--owner) ticks "
+                        'when rung or due instead (R15611)')
     s.add_argument('--once', action='store_true', help='one tick, then exit')
     s.add_argument('--dry-run', action='store_true')
     s.add_argument('--show-text', action='store_true')

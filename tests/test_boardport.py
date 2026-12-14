@@ -1005,6 +1005,65 @@ class OwnerExecutorTests(ExecutorBase):
         self.assertEqual(self.reg().instances['fake-1']['state'], 'active')
         self.assertIsNotNone(self.reg().data.get('last_tick'))
 
+    def gexec(self, advance=10.0):
+        """R15611: the owner executor's run-loop tick (gated) -> the steps it ran."""
+        from brickyard.daemon import clocks, core
+        self.addCleanup(clocks.STATE.pop, clocks._key(self.fam, clocks.EXECUTOR), None)
+        self.now += advance
+        tick(self.fam, self.rt, now=self.now, port=self.port, executor=True, gated=True)
+        return set(core.LAST_PHASES['phases'])
+
+    def test_owner_executor_runs_each_step_by_its_triggers(self):
+        """R15611 (R15527-1): first tick every step; a quiet one only the dispatch; a board event its steps."""
+        first = self.gexec()
+        self.assertTrue({'heartbeats', 'rotations', 'cancelled_claims', 'stopping', 'wakes'} <= first, first)
+        self.gexec()
+        quiet = self.gexec()
+        self.assertIn('executor_starts', quiet)
+        self.assertFalse(quiet & {'heartbeats', 'rotations', 'cancelled_claims', 'stopping', 'wakes'}, quiet)
+        self.gexec()
+        self.host.post('request', 'user', 'scripts', 'a question')
+        ran = self.gexec()
+        self.assertTrue({'cancelled_claims', 'stopping', 'wakes'} <= ran, ran)
+        self.assertNotIn('rotations', ran)                      # a turn / control step
+        rid = self.card(assignee=None)                          # the dispatch: the daemon's proposal, then a wake
+        self.daemon_tick()
+        self.gexec(0.0)
+        self.assertEqual(self.host.fold()[rid]['instance'], 'fake-1')
+
+    def test_the_daemons_gated_tick_rings_the_owner_executor(self):
+        from brickyard import wakeup
+        from brickyard.daemon import clocks, headclock
+        from brickyard.daemon.registry import runtime_dir
+        lis = wakeup.Listener([runtime_dir(self.fam)], name=wakeup.EXECUTOR_PORT_FILE)
+        self.addCleanup(lis.close)
+        self.addCleanup(clocks.STATE.pop, clocks._key(self.fam), None)
+        self.addCleanup(headclock.forget, self.fam)
+        self.addCleanup(headclock.join, self.fam, float('inf'))
+        self.assertFalse(lis.wait(0.0))
+        self.now += 60.0
+        tick(self.fam, self.rt, now=self.now, gated=True)
+        self.assertTrue(lis.wait(5.0))
+
+    def test_owner_wait_ends_when_rung_due_or_the_keeper_says_so(self):
+        from brickyard import wakeup
+        from brickyard.daemon import cli, clocks
+        from brickyard.daemon.registry import runtime_dir
+        lis = wakeup.Listener([runtime_dir(self.fam)], name=wakeup.EXECUTOR_PORT_FILE)
+        self.addCleanup(lis.close)
+        rt = type('RT', (), {'watch_processes': False})()
+        wakeup.ring(runtime_dir(self.fam))           # what a turn end / console action rings reaches it
+        t0 = time.monotonic()
+        self.assertIsNone(cli._owner_wait(self.fam, rt, lis, cli._now(), lambda: 7))
+        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertEqual(cli._owner_wait(self.fam, rt, lis, cli._now(), lambda: 7, keep_every=0.05), 7)
+        key = clocks._key(self.fam, clocks.EXECUTOR)
+        self.addCleanup(clocks.STATE.pop, key, None)
+        clocks.STATE[key] = {'due': {'heartbeats': cli._now() + 0.2}}
+        t0 = time.monotonic()
+        self.assertIsNone(cli._owner_wait(self.fam, rt, lis, cli._now(), lambda: 7))    # its due moment came
+        self.assertLess(time.monotonic() - t0, 5.0)
+
     def test_without_an_owner_executor_the_daemon_runs_the_working_half_as_before(self):
         from brickyard.daemon import ownerexec
         rid = self.card(assignee=None)

@@ -23,7 +23,11 @@ PORT_FILE = 'wake.port'
 # R14211 (R14137-1): the console listens too, under its own file in the same dirs (and in the member runner's
 # home), so one ring reaches both and the open pages learn of a change without asking on a timer
 CONSOLE_PORT_FILE = 'console.wake.port'
-EVERYONE = (PORT_FILE, CONSOLE_PORT_FILE)
+# R15611 (R15527-1): the owner executor (daemon/ownerexec.py) listens under its own file in the family runtime dir:
+# a turn end / instance stop (resident.write_turn_poke) and a console action reach it as they reach the daemon, and
+# the daemon rings it alone after each of its ticks (its start / scale proposals, the board events it saw)
+EXECUTOR_PORT_FILE = 'ownerexec.wake.port'
+EVERYONE = (PORT_FILE, CONSOLE_PORT_FILE, EXECUTOR_PORT_FILE)
 HOST = '127.0.0.1'
 MSG = b'brickyard-wake'
 
@@ -72,6 +76,11 @@ def ring(d, names=EVERYONE):
 def ring_console(d):
     """R14211: wake only the console listening in `d` (the daemon after a tick: ringing itself would loop)."""
     return ring(d, (CONSOLE_PORT_FILE,))
+
+
+def ring_executor(d):
+    """R15611: wake only the owner executor listening in `d` (the daemon after its tick)."""
+    return ring(d, (EXECUTOR_PORT_FILE,))
 
 
 def notify():

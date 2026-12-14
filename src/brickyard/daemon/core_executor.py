@@ -55,6 +55,7 @@ from .boardport import HEARTBEAT_S, wire
 from .core_lib import plan_dir_for
 from .policy import read_policy_raw
 from .registry import runtime_dir
+from ..resident import TURN_POKE_FILE, read_turn_poke
 
 SETTLED = ('done', 'cancelled')
 REMOTE_DIR = 'remote'       # _runtime/remote/<inst>.json: the AB_REMOTE file of each live member instance
@@ -73,6 +74,12 @@ class ExecutorSteps:
             self.board.local_ids = lambda: list(self.reg.instances)
             self.board.clock = lambda: self.now
         self.timed('board', self.refresh_board)
+        if self.gated:      # R15611: the owner executor's run loop: each step by its triggers (clocks.EXECUTOR_*)
+            seq0 = self.board_seq()
+            turn0 = read_turn_poke(os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE))
+            self.fired = clocks.fired(self.family_dir, self.now, seq0, turn0, self.items, clocks.SWEEP_S,
+                                      slot=clocks.EXECUTOR)
+            self.dues = clocks.dues(self.family_dir, slot=clocks.EXECUTOR)
         self.view = {'workloads': [], 'human': list(HUMAN)}
         self.doc = {'proposals': []}
         self.wls = {}
@@ -91,6 +98,10 @@ class ExecutorSteps:
         self.timed('observe', self.observe)
         self.timed('statuses', self.write_statuses)
         for name in clocks.EXECUTOR_STEPS:
+            if self.gated and not clocks.runs(name, self.fired, self.dues.get(name), self.now):
+                pre = clocks.HOLD_PREFIX.get(name)      # a skipped step's held actions stay held (as Tick.run)
+                self.held_seen.update(k for k in self.reg.data['held'] if pre and k.startswith(pre))
+                continue
             self.timed(name, getattr(self, name))
         if not self.member_exec:
             # R14783: the owner's registry is the daemon's too: its held actions (proposals, merges ...) are not
@@ -105,6 +116,9 @@ class ExecutorSteps:
         self.timed('instance_status', self.note_statuses)
         self.timed('statuses', self.write_statuses)
         self.timed('save', self.save)
+        if self.gated and not self.dry:
+            clocks.record(self.family_dir, self.now, seq0, turn0, self.items, self.fired,
+                          clocks.executor_due_moments(self), slot=clocks.EXECUTOR)
         return self.actions
 
     # ---------------------------------------------------------------- R14555: the instances' AB_REMOTE files

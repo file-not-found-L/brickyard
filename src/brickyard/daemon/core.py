@@ -518,6 +518,11 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
                 self.log('reconcile_skipped', reason=str(e)[:300])
         if self.gated and not self.dry:
             clocks.record(self.family_dir, self.now, seq0, turn0, self.items, self.fired, clocks.due_moments(self))
+            if self.split:
+                # R15611 (R15527-1): the owner executor sleeps until rung: its start / scale proposals are written
+                # and the board events this tick was woken for are seen, so it ticks now (not on a timer)
+                from .. import wakeup
+                wakeup.ring_executor(runtime_dir(self.family_dir))
             # R14207: an instance process that ends (crash included) advances the turn token at once, so the
             # next tick checks it instead of the hourly sweep finding it
             if getattr(self.rt, 'watch_processes', False) and not self.split:   # R14783: else the executor's

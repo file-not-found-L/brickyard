@@ -85,6 +85,7 @@ HEALTH_EVERY = 3600.0   # R14987: an idle resident instance is asked for its hea
 HEALTH_RETRY = 60.0     # ... and this soon again while one did not answer (MAX_HEALTH_MISSES in a row = gone)
 COUNT_EVERY = 3600.0    # R14987: count: gates and rechecks count other families' boards, whose changes ring nothing here
 KEPT_POLL = 3600.0      # R14987: a kept process this machine can not wait on (procwatch.unwatchable) is looked at so often
+HEARTBEAT_RETRY = 30.0  # R15611: s after a failed lease renewal (the lease is 10 min) the owner executor tries again
 HEALTH_DUE = 'health'   # the due_moments key of the idle health checks (observe; not a step of STEPS)
 
 # (step, triggers) in the order Tick.run runs them (R10596: the order inside a group is kept)
@@ -119,12 +120,21 @@ STEPS = (
     ('memory_snapshot', ALWAYS),
     ('guardrails', ALWAYS),                                  # R12178: once a day, its own day key
 )
-TRIGGERS = dict(STEPS)
-# R14519: a member's executor (Tick executor=True, core_executor) runs only these, in this order, every tick (not
-# gated: none of them is git-heavy); the rest of STEPS is the host daemon's global work
+# R14519: a member's executor (Tick executor=True, core_executor) runs only these, in this order; the rest of STEPS
+# is the host daemon's global work. A member's executor runs them all every tick (its host rings nothing on this
+# machine). R15611 (R15527-1): the owner's executor runs gated (cli.cmd_executor --owner, Tick gated=True), each
+# step by the triggers above as in the daemon -- STEPS' rows for the shared steps, EXECUTOR_TRIGGERS for its own --,
+# with its markers kept apart from a daemon's of the same family (slot EXECUTOR).
 EXECUTOR_STEPS = ('heartbeats', 'executor_starts', 'rotations', 'cancelled_claims', 'cancelled_branches', 'stopping',
                   'release_retries', 'wakes', 'authorizations', 'limit_resumes', 'kept_procs', 'eta_holds',
                   'member_restarts')     # R14600
+EXECUTOR_TRIGGERS = {
+    'heartbeats': {DUE},                 # the leases' renewal, HEARTBEAT_S apart (a start renews at once itself)
+    'executor_starts': ALWAYS,           # the dispatch: the daemon's start / scale proposals (it rings after its tick)
+    'member_restarts': ALWAYS,           # a member's only (no-op on the owner's machine)
+}
+EXECUTOR = 'executor'                    # the STATE slot of the owner executor's gated ticks
+TRIGGERS = {**dict(STEPS), **EXECUTOR_TRIGGERS}
 HOLD_PREFIX = {'rotations': 'rotate:', 'wakes': 'wake:'}   # held-action keys of a step (Tick.hold) besides proposals'
 NOTE_STATUSES = {BOARD, TURN, CONTROL}      # registry instance status (R8254): claims and turns decide it
 HEALTH = {TURN, CONTROL}                    # + due (HEALTH_DUE): a hung resident process (R10626, R14987)
@@ -132,8 +142,9 @@ HEALTH = {TURN, CONTROL}                    # + due (HEALTH_DUE): a hung residen
 STATE = {}       # normcase family dir -> markers after this process's last gated tick
 
 
-def _key(fdir):
-    return os.path.normcase(os.path.abspath(fdir))
+def _key(fdir, slot=''):
+    k = os.path.normcase(os.path.abspath(fdir))
+    return f'{k}#{slot}' if slot else k
 
 
 def runs(step, fired, due=None, now=0.0):
@@ -254,10 +265,10 @@ def wait_token(items):
     return h.hexdigest()
 
 
-def fired(fdir, now, board_seq, turn_tok, items, sweep_s):
+def fired(fdir, now, board_seq, turn_tok, items, sweep_s, slot=""):
     """-> the set of triggers that fired since this process's last gated tick of `fdir` (all of FULL on the first).
     SWEEP (R14987): SWEEP_S since the last one -- the tick self-checks, no step runs for it (runs)."""
-    st = STATE.get(_key(fdir))
+    st = STATE.get(_key(fdir, slot))
     if st is None:
         return {STARTUP, SWEEP, BOARD, TURN, CONTROL, HEAD}
     out = set()
@@ -274,14 +285,14 @@ def fired(fdir, now, board_seq, turn_tok, items, sweep_s):
     return out
 
 
-def dues(fdir):
+def dues(fdir, slot=""):
     """-> {step: due moment} kept by the last gated tick."""
-    return dict((STATE.get(_key(fdir)) or {}).get('due') or {})
+    return dict((STATE.get(_key(fdir, slot)) or {}).get('due') or {})
 
 
-def record(fdir, now, board_seq, turn_tok, items, fired_now, due):
+def record(fdir, now, board_seq, turn_tok, items, fired_now, due, slot=""):
     """After a gated tick: keep the markers as they are now (the tick's own writes included) and the due moments."""
-    k = _key(fdir)
+    k = _key(fdir, slot)
     prev = STATE.get(k) or {}
     STATE[k] = {'board': board_seq, 'turn': turn_tok, 'control': control_token(fdir), 'head': head_token(fdir),
                 'waits': wait_token(items), 'due': due,
@@ -293,9 +304,9 @@ def due_now(due, now):
     return isinstance(due, (int, float)) and now >= due
 
 
-def next_due(fdir, after):
+def next_due(fdir, after, slot=""):
     """-> the earliest due moment after `after` (the run loop sleeps until it at most), None when none."""
-    ts = [t for t in ((STATE.get(_key(fdir)) or {}).get('due') or {}).values()
+    ts = [t for t in ((STATE.get(_key(fdir, slot)) or {}).get('due') or {}).values()
           if isinstance(t, (int, float)) and t > after]
     return min(ts) if ts else None
 
@@ -361,4 +372,16 @@ def due_moments(tick):
         if idle:
             gap = HEALTH_RETRY if any(r.get('health_misses') for r in idle) else HEALTH_EVERY
             out[HEALTH_DUE] = (data.get('health_t') or 0) + gap
+    return out
+
+
+def executor_due_moments(tick):
+    """R15611: -> due_moments for the owner executor's gated tick: only its own steps' moments and the idle health
+    checks (observe is its), plus the leases' renewal (heartbeats, HEARTBEAT_S after the last one while instances
+    live); the daemon's steps' moments (merges, deadline_waits ...) are the daemon's to wake for."""
+    from .boardport import HEARTBEAT_S
+    out = {k: t for k, t in due_moments(tick).items() if k in EXECUTOR_STEPS or k == HEALTH_DUE}
+    if tick.reg.active():
+        t = (tick.reg.data.get('heartbeat_t') or 0) + HEARTBEAT_S
+        out['heartbeats'] = t if t > tick.now else tick.now + HEARTBEAT_RETRY   # the last one failed: try again
     return out
