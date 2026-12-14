@@ -26,7 +26,8 @@ class ThreadTests(unittest.TestCase):
 
     def card(self, rid):
         from brickyard.ui import views
-        return next(c for c in views.tasks(views.Snapshot(self.tmp.name, now=self.clock.t))['tasks'] if c['id'] == rid)
+        # R15720: the full card as the page draws it expanded (a Done card in the state is folded only: /api/card's)
+        return views.card_view(views.Snapshot(self.tmp.name, now=self.clock.t), rid)['task']
 
     def tick(self):
         self.clock.t += 5

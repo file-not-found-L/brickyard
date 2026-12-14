@@ -181,6 +181,14 @@ class OptionsServerTest(ServerBase):
         self.assertNotIn('closedCards', js)
         self.assertIn('cards: [...S.openCards]', js)                      # kept across the console's reload
         self.assertIn('S.openCards.delete(d.read)', js)                   # R5939: Mark read folds it into Done
+        # R15720: a Done card comes folded only (lite); expanding it fetches the full card once per updated_seq
+        self.assertIn('if (t.lite) {', js)
+        self.assertIn("api('/api/card?id=' + encodeURIComponent(t.id))", js)
+        self.assertIn('if (f && f.seq === t.updated_seq) return f;', js)
+        # R15720: a button is done when its reply is in; the columns follow with a conditional read, not awaited
+        act = js[js.index('async function act('):js.index('// R2717: a record of what sent')]
+        self.assertIn('    pullState();', act)
+        self.assertNotIn('refresh(', act)
 
 
 # ====================================================================== R73 read / quote / rewind
@@ -204,7 +212,11 @@ class FollowUpTest(ServerBase):
         self.assertEqual(code, 200)
         tasks = self.c.get('/api/tasks')[1]
         self.assertEqual((tasks['live'], tasks['unread']), (0, 0))
-        self.assertTrue(self.card(tid)['read'])
+        # R15720: read, it sits in Done folded only (lite); its full card is /api/card's, as the page fetches on expand
+        done = self.card(tid)
+        self.assertEqual((done['bucket'], done['lite'], done['unread']), ('done', True, False))
+        self.assertNotIn('thread', done)
+        self.assertTrue(self.c.get(f'/api/card?id={tid}')[1]['task']['read'])
         self.assertTrue(self.c.post('/api/read', {'id': tid})[1]['already'])   # idempotent
         self.assertIn('user', self.items()[tid]['readers'])
 

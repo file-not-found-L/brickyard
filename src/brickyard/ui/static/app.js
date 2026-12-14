@@ -332,7 +332,10 @@ async function act(path, body, okMsg) {
   try {
     const res = await api(path, body);
     if (okMsg) { const m = typeof okMsg === 'function' ? okMsg(res) : okMsg; if (m) toast(m); }
-    await refresh(true);
+    // R15720 (R15706-2): the action is done when its reply is in. The columns follow by themselves: the write moves the
+    // board (a push line) or a local file in state_sig, so a conditional read, not awaited, brings it; the old awaited
+    // read without an etag rebuilt the whole state (~1.4 s, 2MB) before the button let go.
+    pullState();
     if (!$('#card').hidden) { S.cardSig = ''; loadCard(); }   // R13079: a button pressed in the drawer shows there now
     return res;
   } catch (e) { toast(e.message, true); return null; }
@@ -707,7 +710,8 @@ function render(force) {
   attachOptions(st);
   manualBar(st);
   if (!force && !$('#card').hidden) loadCard();   // R4160: an open card follows the board (R14211: on each change; act() reloads it itself)
-  if (S.flash) { const c = document.getElementById('task-' + S.flash); if (c) { c.classList.add('flash'); c.scrollIntoView({ block: 'nearest' }); } S.flash = null; }
+  // R15720: the new card may come with the next read (act no longer waits for one): the flash waits for it
+  if (S.flash) { const c = document.getElementById('task-' + S.flash); if (c) { c.classList.add('flash'); c.scrollIntoView({ block: 'nearest' }); S.flash = null; } }
 }
 
 // R11071 data (/api/state `overview`, views_now.overview), drawn in the sessions column since R11167 removed the
@@ -891,6 +895,19 @@ async function loadMore(b) {
 // R904: finished-and-read cards (Done / Cancelled) are one line until you open them: rendering every one of them
 // in full (thread, quote box) on each poll made the column lag once Done was ticked
 const FOLDED_BUCKETS = ['done'];   // R2064: read cancelled cards fold into Done too
+// R15720 (R15706-2): a Done card in /api/state is folded only (`lite`, views_tasks.folded_card). Expanding it fetches the
+// full card (GET /api/card, the drawer's card) once per `updated_seq` of the card; the column redraws when it is in.
+// -> {card} once in, {error} when the fetch failed (tried again on the card's next change), {} while it loads.
+const FULL = new Map();   // id -> {seq: the updated_seq it was fetched for, card | error}
+function fullCard(t) {
+  const f = FULL.get(t.id);
+  if (f && f.seq === t.updated_seq) return f;
+  const mine = { seq: t.updated_seq };
+  FULL.set(t.id, mine);
+  const done = v => { if (FULL.get(t.id) === mine) { Object.assign(mine, v); if (S.state) renderTasks(S.state); } };   // a newer fetch took over: drop
+  api('/api/card?id=' + encodeURIComponent(t.id)).then(c => done({ card: c.task }), e => done({ error: e.message }));
+  return mine;
+}
 // R2537: a sub-item's completion status -> badge label + css class (b-<class>)
 const SUB_LBL = { done: 'done', cancelled: 'cancelled', working: 'working', queued: 'queued', waiting: 'waiting', needs_you: 'needs you',
   awaiting_merge: 'awaiting merge', merge_failed: 'merge failed' };   // R8198
@@ -933,6 +950,11 @@ function taskCard(t, drawer) {
   const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${kind}${esc(qid(t.id))}${byMember(t)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
   const cid = `${drawer ? 'd' : ''}task-${esc(t.id)}`;
   if (!opened) return `<div class="card task folded" id="${cid}">${head}</div>`;
+  if (t.lite) {   // R15720: /api/state sends a Done card folded only; its full card is fetched on expand (fullCard)
+    const f = fullCard(t);
+    if (!f.card) return `<div class="card task" id="${cid}">${head}<div class="meta">${f.error ? 'could not load the card: ' + esc(f.error) : 'loading…'}</div></div>`;
+    t = Object.assign({}, f.card, { bucket: t.bucket, stage: t.stage, unread: t.unread });
+  }
   const out = [`<div class="card task${t.unread ? ' unread' : ''}" id="${cid}">`, head];
   const routeTxt = t.unrouted ? `<b>unrouted</b>: ${ticks(t.route.reason)}` :
     `→ <b>${esc(t.to)}</b> · ${esc(t.route.how)}${t.route.reason ? ': ' + ticks(t.route.reason) : ''}`;

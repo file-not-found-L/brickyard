@@ -246,10 +246,24 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE, reader=USER, joined=None, 
     live = [full(x) for x in sorted((x for x in light if x[4]['bucket'] not in FINISHED_READ),
                                     key=lambda x: (rank.get(x[4]['stage'], len(STAGES)),
                                                    x[4]['bucket'] == 'needs_you' and x[4]['unread']))]
-    rest = [full(x) for x in light if x[4]['id'] in first]
+    # R15720 (R15706-2): a finished-and-read card is sent folded only (folded_card); its full card comes from
+    # /api/card when the page expands it, so every /api/state read stops carrying their whole threads
+    rest = [folded_card(x[0], x[4]) for x in light if x[4]['id'] in first]
     return {'live': len(live), 'total': len(light), 'unread': sum(1 for x in light if x[4]['unread']),
             'counts': counts, 'people_counts': people_counts(light), 'limit': limit, 'more': {b: max(0, len(finished[b]) - limit) for b in FINISHED_READ},
             'tasks': live + rest}
+
+
+def folded_card(it, light):
+    """R15720 (R15706-2): a Done card as /api/state sends it: the light card plus what its folded row draws (title,
+    badges, `id · N ago`, the member who sent it). `lite` tells the page to fetch the full card (GET /api/card) when
+    the user expands it; `updated_seq` tells it when the card it fetched is out of date. Before, each of the up to
+    DONE_PAGE Done cards came in full (thread, rounds, quoted rounds): ~1.86MB of a ~1.96MB state, rebuilt and
+    parsed on every read though the page draws them folded."""
+    tr = it.get('trigger')
+    return dict(light, title=it['title'], to=it['to'], t=it['t'], updated_seq=it['updated'], lite=True,
+                modify=it.get('modify'), discuss=bool(it.get('discuss')),
+                trigger={'member': tr['member']} if isinstance(tr, dict) and tr.get('member') else None)
 
 
 def _light_card(snap, it, mine, rewinds, authorized, reader=USER, joined=None, own=True):
