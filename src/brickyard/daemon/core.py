@@ -55,7 +55,7 @@ from ..control.common import iso, now as _now, paths, read_json
 from ..control.reconcile import load_policy as load_control_policy, read_decisions, reconcile
 from ..lock import FileLock, LockTimeout
 from ..procs import pid_alive  # noqa: F401  (re-exported)
-from . import clocks, console, headclock, mergequeue, plnclean, procwatch, progress, worktrees
+from . import clocks, console, headclock, mergequeue, plnclean, procwatch, progress, proposer, worktrees
 from ..resident import TURN_POKE_FILE, read_turn_poke, write_turn_poke
 from .policy import load_policy, read_policy_raw
 from .registry import (Registry, action, day_of, others_running, others_spent_on, plan_limit_current, plan_usage_of,
@@ -463,12 +463,16 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         else:
             self.timed('observe', self.observe)
         self.timed('statuses', self.write_statuses)
-        cpol = load_control_policy(self.family_dir, {'max_total': self.pol['max_total'],
-                                                     'scale_by_backlog': int(bool(self.pol['scale_by_backlog'])),
-                                                     'plan_archive_cmd': self.plan_archive_cmd()})
+        over = {'max_total': self.pol['max_total'], 'scale_by_backlog': int(bool(self.pol['scale_by_backlog'])),
+                'plan_archive_cmd': self.plan_archive_cmd()}
+        cpol = load_control_policy(self.family_dir, over)
+        if not self.dry:
+            proposer.note_policy(self.family_dir, over)     # R15621: the proposer thread reconciles with these
         try:
             self.doc, self.view, _ = self.timed('reconcile', lambda: reconcile(self.family_dir, self.now, cpol,
                                                                                 write=not self.dry, background=True))
+            if self.split and not self.dry:
+                proposer.hand_over(self.family_dir, self.doc)   # R15621: new start proposals ring the executor
         except ServiceError as e:
             # R14986: reconcile reads the board through its service only: none this round, so no view to act on.
             # Skip the round (logged); keep the service started where the console runs, the next tick goes on.
@@ -514,8 +518,10 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.timed('save', self.save)
         if self.changed and not self.dry:
             try:
-                self.timed('reconcile_end', lambda: reconcile(self.family_dir, self.now, cpol, write=True,
-                                                              background=True))
+                doc, _v, _m = self.timed('reconcile_end', lambda: reconcile(self.family_dir, self.now, cpol,
+                                                                            write=True, background=True))
+                if self.split:
+                    proposer.hand_over(self.family_dir, doc)
             except ServiceError as e:    # R14986: the next tick's reconcile writes it
                 self.log('reconcile_skipped', reason=str(e)[:300])
         if self.gated and not self.dry:

@@ -179,6 +179,9 @@ def cmd_run(a, fdir):
     from . import boardwatch
     boardwatch.start(fdir)
     board_tok = boardwatch.reader(fdir)
+    from . import proposer
+    if not a.dry_run:       # R15621: a new card's start proposal written at the board event, not after this tick
+        proposer.start(fdir)
     poke_poll = pol.get('poke_poll') or 0.0   # R2424: 0 = no poke channel, plain sleep(interval)
     os.makedirs(runtime_dir(fdir), exist_ok=True)
     lock_path = os.path.join(runtime_dir(fdir), 'run.lock')
@@ -284,6 +287,7 @@ def cmd_run(a, fdir):
         if listener is not None:
             listener.close()
         progress.disable(fdir)
+        proposer.stop(fdir)
         boardwatch.stop(fdir)
         if 'lock' in held:
             release()
@@ -552,8 +556,8 @@ def cmd_executor(a, fdir):
         outw = outwatch.Watcher(fdir).start()
     # R15611 (R15527-1): the owner executor no longer ticks every --every: it sleeps on its own wake socket
     # (wakeup.EXECUTOR_PORT_FILE in the runtime dir) that the daemon rings after each tick (its start / scale
-    # proposals), turn ends and console actions ring (wakeup.ring of the runtime dir) and its instances' process
-    # exits ring (procwatch -> turn_poke); else until its steps' next due moment (clocks.executor_due_moments) or the
+    # proposals; R15621: also its proposer thread the moment a board event changes them, ownerexec.ring), turn ends
+    # and console actions ring (wakeup.ring of the runtime dir) and its instances' process exits ring (procwatch -> turn_poke); else until its steps' next due moment (clocks.executor_due_moments) or the
     # watchdog wake (clocks.SWEEP_S). Each tick runs only the steps whose triggers fired (gated). The stop / new-code
     # checks (Keeper) keep their own clock, KEEP_EVERY. A member's executor keeps --every (nothing on its machine
     # rings for the host's board).

@@ -23,6 +23,7 @@ RETRY_S = 10.0       # the service did not answer: ask again after this
 
 _LOCK = threading.Lock()
 _WATCHERS = {}       # normcase family dir -> Watcher
+_SUBS = {}           # normcase family dir -> callables run on every board change besides the run loop's ring (R15621)
 
 
 def _key(fdir):
@@ -65,6 +66,11 @@ class Watcher:
             self.stamp = stamp
             self.changes += 1
             self.notify()
+            for fn in list(_SUBS.get(_key(self.fdir)) or ()):    # R15621: the proposer thread
+                try:
+                    fn()
+                except Exception:
+                    pass
             return True
         return False
 
@@ -83,6 +89,22 @@ def start(fdir, **kw):
         if w is None or not w.alive():
             w = _WATCHERS[_key(fdir)] = Watcher(fdir, **kw).start()
         return w
+
+
+def subscribe(fdir, fn):
+    """R15621: also call `fn()` (no arguments, must not block) on each board change the watch hears: the proposer
+    thread's wake (daemon/proposer.py), so a new card's proposal does not wait for the run loop's tick."""
+    with _LOCK:
+        subs = _SUBS.setdefault(_key(fdir), [])
+        if fn not in subs:
+            subs.append(fn)
+
+
+def unsubscribe(fdir, fn):
+    with _LOCK:
+        subs = _SUBS.get(_key(fdir)) or []
+        if fn in subs:
+            subs.remove(fn)
 
 
 def token(fdir):

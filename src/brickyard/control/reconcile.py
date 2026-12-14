@@ -414,7 +414,7 @@ def local_view(family_dir, now, policy, board):
     return _runtime_view(family_dir, analyze(family_dir, now, policy, board=board))
 
 
-def _run(family_dir, now, policy, write, background=False):
+def _run(family_dir, now, policy, write, background=False, chores=True):
     p = paths(family_dir)
     view = analyze(family_dir, now, policy)
     cands = candidates(view)
@@ -436,7 +436,8 @@ def _run(family_dir, now, policy, write, background=False):
     # per entry, 5-30 s) go to one background worker per family, so dispatch never waits for them.
     if {k: prev.get(k) for k in ('proposals', 'cleared', 'gens')} != {k: doc[k] for k in ('proposals', 'cleared', 'gens')}:
         write_json(p['proposals'], doc)
-    _submit(p, doc, dict(view), policy, now)
+    if chores:      # R15621: the daemon's proposer thread writes the proposals only; its tick still submits these
+        _submit(p, doc, dict(view), policy, now)
     return doc, view, None
 
 
@@ -537,16 +538,17 @@ def background_wait(family_dir, timeout=None):
     return dict((_BG.get(fam) or {}).get('last') or {})
 
 
-def reconcile(family_dir, now=None, policy=None, write=True, background=False):
+def reconcile(family_dir, now=None, policy=None, write=True, background=False, chores=True):
     """-> (proposals doc, analysis view, dashboard markdown). Writes proposals.json and dashboard.md.
     background (R10660, the daemon): proposals.json only when a proposal changed, the dashboard and plan upkeep in a
-    background thread (see _submit); the markdown returned is None."""
+    background thread (see _submit); the markdown returned is None. `chores=False` (R15621, with background: the
+    daemon's proposer thread): no dashboard / plan upkeep submitted, the proposals only."""
     now = _now() if now is None else float(now)
     policy = policy or load_policy(family_dir)
     if not write:
         return _run(family_dir, now, policy, False)
     with _lock(paths(family_dir)):
-        return _run(family_dir, now, policy, True, background)
+        return _run(family_dir, now, policy, True, background, chores)
 
 
 def decide(family_dir, proposal_id, decision, by='user', note=None, now=None, policy=None, refresh=True):

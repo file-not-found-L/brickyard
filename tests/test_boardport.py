@@ -555,6 +555,18 @@ class BoardWatchTests(unittest.TestCase):
         self.assertTrue(w.once())                  # back: the run loop ticks at once
         self.assertEqual(len(rung), 3)
 
+    def test_subscribers_hear_every_change(self):
+        """R15621: the proposer thread is woken by the same board changes as the run loop."""
+        from brickyard.daemon import boardwatch
+        heard = []
+        boardwatch.subscribe(self.fam, lambda: heard.append(1))
+        self.addCleanup(boardwatch._SUBS.pop, boardwatch._key(self.fam), None)
+        w = boardwatch.Watcher(self.fam, hold_s=0, notify=lambda: None)
+        w.once()
+        self.board.post('request', 'scripts', 'user', 'two')
+        w.once()
+        self.assertEqual(len(heard), 2)
+
     def test_selfcheck_starts_a_dead_watch_thread(self):
         from brickyard.daemon import boardwatch
         self.assertEqual(boardwatch.check(self.fam), '')        # no run loop here: nothing to check
@@ -1294,6 +1306,48 @@ class OwnerExecutorTests(ExecutorBase):
         rt = type('RT', (), {'watch_processes': True})()
         t0 = time.monotonic()
         self.assertTrue(cli._executor_wait(self.fam, rt, 60.0))
+        self.assertLess(time.monotonic() - t0, 30.0)
+
+    def test_proposer_writes_a_new_cards_start_without_a_daemon_tick_and_rings_the_executor(self):
+        """R15621: the daemon's proposer thread reconciles on a board change (not after the running tick's steps) and
+        rings the owner executor, whose next tick starts the card -- no daemon tick in between."""
+        from brickyard.daemon import proposer
+        self.daemon_tick()                       # the run loop's first tick: the reconcile policy it uses
+        rid = self.card(assignee=None)
+        rung, said = [], []
+        p = proposer.Proposer(self.fam, ring=rung.append, out=said.append)
+        self.assertTrue(p.once())
+        self.assertEqual(rung, [self.fam])
+        self.assertIn('handed to the owner executor', said[0])
+        self.exec_tick(0.0)
+        self.assertEqual(self.host.fold()[rid]['state'], 'claimed')
+        self.assertTrue(p.once())
+        self.assertEqual(len(rung), 1)            # no new start proposal: nobody rung
+        self.card('second', assignee=None)
+        p.once()
+        self.assertEqual(len(rung), 2)
+
+    def test_proposer_does_nothing_without_an_owner_executor_or_a_tick_policy(self):
+        from brickyard.daemon import proposer
+        calls = []
+        p = proposer.Proposer(self.fam, running=lambda f: True, propose=lambda f, o: calls.append(o))
+        proposer._POLICY.pop(proposer._key(self.fam), None)
+        self.assertFalse(p.once())               # no tick yet in this process
+        proposer.note_policy(self.fam, {'max_total': 3})
+        p.running = lambda f: False
+        self.assertFalse(p.once())               # the daemon's tick proposes and starts itself
+        self.assertEqual(calls, [])
+
+    def test_owner_executor_wait_wakes_when_rung(self):
+        """R15621: the owner executor's pause ends when the daemon's proposer rings it (ownerexec.ring)."""
+        from brickyard import wakeup
+        from brickyard.daemon import cli, ownerexec
+        from brickyard.daemon.registry import runtime_dir
+        lis = wakeup.Listener([runtime_dir(self.fam)], name=wakeup.EXECUTOR_PORT_FILE)
+        self.addCleanup(lis.close)
+        self.assertTrue(ownerexec.ring(self.fam))
+        t0 = time.monotonic()
+        self.assertIsNone(cli._owner_wait(self.fam, self.rt, lis, cli._now(), lambda: 0))
         self.assertLess(time.monotonic() - t0, 30.0)
 
     def test_owner_executor_without_once_runs_under_a_launcher(self):

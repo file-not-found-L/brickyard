@@ -44,6 +44,13 @@ from .registry import runtime_dir
 DAEMON_GONE_S = 600.0       # no daemon for this long: the owner executor stops too (should_stop)
 
 
+def ring(fdir):
+    """R15621: wake the family's owner executor now (the daemon's proposer after new start / scale proposals; its
+    wake socket is R15611's wakeup.EXECUTOR_PORT_FILE). -> True when a datagram was sent."""
+    from .. import wakeup
+    return wakeup.ring_executor(runtime_dir(fdir))
+
+
 def record_path(fdir):
     return os.path.join(runtime_dir(fdir), 'ownerexec.json')
 
