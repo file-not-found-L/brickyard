@@ -147,11 +147,74 @@ def limit_names(out):
     return list(dict.fromkeys(x.replace('\\', '/') for x in _LIMIT_RE.findall(out or '')))
 
 
+class test_turn:
+    """R15512: one pytest run on the machine at a time. The merge train's suite and each instance's precheck both
+    use every core (-n auto); side by side they took each other's CPU (one test from ~31 s to 50-70 s, R15456), so
+    a run waits for the one before, with no deadline, and then has the cores to itself. An OS file lock
+    (lock.FileLock: released when the holder dies, nothing stale to clean). Not taken for a command that is not
+    pytest (the regenerate commands), nor inside a run that holds it already (TEST_LOCK_ENV, passed to the run's
+    children: a test that runs the suite or `ab done` would wait for its own run) or inside any pytest run
+    (PYTEST_CURRENT_TEST: a test of run_tests). `waited`: seconds spent waiting, None when it did not wait."""
+
+    def __init__(self, cmd, env, cwd=''):
+        from ..lock import TEST_LOCK_ENV, test_lock_path
+        self.path = None
+        self.cwd = cwd
+        self.held = None
+        self.waited = None
+        if 'pytest' in str(cmd) and not env.get(TEST_LOCK_ENV) and not os.environ.get('PYTEST_CURRENT_TEST'):
+            self.path = test_lock_path()
+            env[TEST_LOCK_ENV] = '1'
+
+    def __enter__(self):
+        from ..lock import FileLock
+        if self.path is None:
+            return self
+        try:
+            self.held = FileLock(self.path, timeout=0).__enter__()      # free: no wait, nothing said
+        except LockTimeout:
+            who = _read_who(self.path)
+            print(f'[test queue] another test run on this machine{" (" + who + ")" if who else ""} has the cores; '
+                  f'this one starts when it ends (R15512)', file=sys.stderr, flush=True)
+            t0 = time.monotonic()
+            self.held = FileLock(self.path, timeout=float('inf')).__enter__()
+            self.waited = time.monotonic() - t0
+        _write_who(self.path, self.cwd)
+        return self
+
+    def __exit__(self, *exc):
+        if self.held is not None:
+            self.held.__exit__(*exc)
+            self.held = None
+
+
+def _write_who(path, cwd):
+    """Who holds the turn (pid, folder, since), beside the lock file: what a waiting run says it waits for."""
+    try:
+        with open(path + '.who', 'w', encoding='utf-8') as fh:
+            fh.write(f'pid {os.getpid()}, {cwd or os.getcwd()}, since {time.strftime("%H:%M:%S")}')
+    except OSError:
+        pass
+
+
+def _read_who(path):
+    try:
+        with open(path + '.who', encoding='utf-8') as fh:
+            return fh.read(300).strip()
+    except OSError:
+        return ''
+
+
+def _waited_line(waited):
+    return f'\n[test queue] waited {waited:.0f}s for another test run on this machine (R15512)' if waited else ''
+
+
 def run_tests(cmd, cwd, timeout=TEST_TIMEOUT, env=None, limit=TEST_LIMIT):
     """-> (returncode, output). The suite runs with the daemon's environment minus AB_* (it must not act on
     the board or repos the daemon runs with) and with the worktree's own src first on PYTHONPATH. `env`: added
     on top (R12974: guard_env, the privacy scan's plan folder and base for tests/test_push_guard_commits.py).
-    R15025: a pytest command runs each test under `limit` seconds (with_limit); `timeout` stays the whole run's."""
+    R15025: a pytest command runs each test under `limit` seconds (with_limit); `timeout` stays the whole run's.
+    R15512: a pytest command first waits for the machine's turn (test_turn); the wait is not part of `timeout`."""
     import subprocess
     from ..winproc import quiet_kw
     env = dict({k: v for k, v in os.environ.items() if not k.startswith('AB_')}, **(env or {}))
@@ -163,16 +226,20 @@ def run_tests(cmd, cwd, timeout=TEST_TIMEOUT, env=None, limit=TEST_LIMIT):
         env['BRICKYARD_TEST_LIMIT'] = str(limit)
         if not os.path.isdir(os.path.join(src, 'brickyard')):    # another repo: the plugin from the daemon's own
             env['PYTHONPATH'] = os.pathsep.join(p for p in (env['PYTHONPATH'], _own_src()) if p)
+    turn = test_turn(cmd, env, cwd)
+    waited = None
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                           timeout=timeout, stdin=subprocess.DEVNULL, env=env, shell=isinstance(cmd, str),
-                           **quiet_kw(low_priority=True))
+        with turn:
+            waited = turn.waited
+            p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                               timeout=timeout, stdin=subprocess.DEVNULL, env=env, shell=isinstance(cmd, str),
+                               **quiet_kw(low_priority=True))
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or '') if isinstance(e.stdout, str) else ''
-        return 124, out + f'\n[merge queue] test run timed out after {timeout}s'
+        return 124, out + f'\n[merge queue] test run timed out after {timeout}s' + _waited_line(waited)
     except OSError as e:
         return 127, f'[merge queue] could not run {cmd!r}: {e}'
-    out = (p.stdout or '') + (p.stderr or '')
+    out = (p.stdout or '') + (p.stderr or '') + _waited_line(waited)
     if p.returncode != 0 and 'No module named pytest' in out:
         # R8802: not the branch's fault -- the interpreter running the suite (the daemon's, the [release] run
         # copy's venv when one is configured) lacks the test extras

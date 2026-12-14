@@ -1343,6 +1343,64 @@ class MergeSecsClockTest(unittest.TestCase):
                          'reconcile_end 31.0s, observe 1.5s')
 
 
+class TestQueueTest(unittest.TestCase):
+    """R15512: one pytest run on the machine at a time (mergequeue.test_turn in run_tests): the train's suite and
+    every precheck wait for the run before them; a run's own children and a non-pytest command do not."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        from brickyard.lock import TEST_LOCK_ENV
+        env = mock.patch.dict(os.environ, {'BRICKYARD_TEST_LOCK_FILE': os.path.join(self.tmp.name, 't.lock')})
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ('PYTEST_CURRENT_TEST', TEST_LOCK_ENV):    # as the daemon and `ab done` run it, not in a test
+            os.environ.pop(k, None)
+        # 'pytest' in the command makes it a test run; it prints whether its children see the turn as held
+        self.cmd = [sys.executable, '-c', 'import os; print("held", os.environ.get("BRICKYARD_TEST_LOCK"))  # pytest']
+
+    def test_a_run_waits_for_the_one_holding_the_turn(self):
+        import io
+        import threading
+        from brickyard.lock import FileLock, test_lock_path
+        said, res = threading.Event(), []
+
+        class Err(io.StringIO):
+            def write(self, s):
+                if '[test queue]' in s:
+                    said.set()
+                return super().write(s)
+
+        err = Err()
+        with FileLock(test_lock_path(), timeout=1):          # another run (the train, a precheck) has the cores
+            with mock.patch.object(sys, 'stderr', err):
+                t = threading.Thread(target=lambda: res.append(mergequeue.run_tests(self.cmd, self.tmp.name, 60)))
+                t.start()
+                said.wait()                                  # R11189: no deadline
+            self.assertTrue(t.is_alive())                    # blocked on the turn while it is held
+            self.assertEqual(res, [])
+        t.join()
+        rc, out = res[0]
+        self.assertEqual(rc, 0, out)
+        self.assertIn('held 1', out)
+        self.assertIn('[test queue] waited', out)
+        self.assertIn('has the cores; this one starts when it ends', err.getvalue())
+
+    def test_free_turn_inner_runs_and_other_commands_do_not_wait(self):
+        from brickyard.lock import TEST_LOCK_ENV, FileLock, test_lock_path
+        rc, out = mergequeue.run_tests(self.cmd, self.tmp.name, 60)          # free: taken at once, nothing said
+        self.assertEqual((rc, '[test queue]' in out, 'held 1' in out), (0, False, True), out)
+        with FileLock(test_lock_path(), timeout=1):
+            rc, out = mergequeue.run_tests([sys.executable, '-c', 'print(1)'], self.tmp.name, 60)   # not pytest
+            self.assertEqual((rc, out.strip()), (0, '1'))
+            with mock.patch.dict(os.environ, {TEST_LOCK_ENV: '1'}):          # a child of the run holding it
+                rc, out = mergequeue.run_tests(self.cmd, self.tmp.name, 60)
+            self.assertEqual((rc, '[test queue]' in out), (0, False), out)
+            with mock.patch.dict(os.environ, {'PYTEST_CURRENT_TEST': 'x'}):  # inside a pytest run
+                rc, out = mergequeue.run_tests(self.cmd, self.tmp.name, 60)
+            self.assertEqual((rc, '[test queue]' in out), (0, False), out)
+
+
 class DaemonMergeQueueTest(Base):
     policy = dict(Base.policy, merge_queue=True)
 
