@@ -252,6 +252,7 @@ class App:
         self.member_cache = {}        # R8540: member -> (service etag, member etag, member json)
         self._conn = None             # R14993: the board connection (ui/boardconn), built on first use
         self.board_state = None       # R14993: (etag, value) of the service's last state view
+        self.took = {}                # R15779: seconds of each part of the last /api/state build (Server-Timing)
 
     def conn(self):
         """R14993: this family's board connection: every board read of this console goes through it."""
@@ -323,10 +324,12 @@ class App:
         fetched while this console builds what only this machine knows from its mirror of the cards. R15248:
         `used` (a dict) gets 'board_tag', the ETag of the board part this state holds (state_core's cache key)."""
         box = {}
+        took = {} if used is not None else None
+        lap = boardview.Laps(took)
 
         def fetch():
             try:
-                tag, box['board'] = self.fetch_board_state()
+                tag, box['board'] = lap('board', self.fetch_board_state)
                 if used is not None:
                     used['board_tag'] = tag
             except Exception as e:
@@ -334,18 +337,23 @@ class App:
         th = threading.Thread(target=fetch, daemon=True)
         th.start()
         try:
-            snap = self.snap()
-            self.retire_marks(snap)
+            snap = lap('snap', self.snap)
+            lap('retire', self.retire_marks, snap)
             local = {'family_dir': self.fdir, 'now': snap.now,
-                     'sessions': views.sessions(snap, self.runtime),
-                     'overview': views.overview(snap, self.runtime),      # R11071: the "now" block at the top
-                     'attach': dict(self.attach_status(), instances=views.attachable(snap, self.runtime)),
-                     'reflect': views.reflect(snap), 'manual': views.manual(snap), 'gateway': views.gateway(),
-                     'mcp': views.mcp_servers(snap.dpol), 'cooperate': members.cooperate_brief(self.fdir)}   # R8635-2
+                     'sessions': lap('sessions', views.sessions, snap, self.runtime),
+                     'overview': lap('overview', views.overview, snap, self.runtime),   # R11071: the "now" block
+                     'attach': dict(self.attach_status(),
+                                    instances=lap('attach', views.attachable, snap, self.runtime)),
+                     'reflect': lap('reflect', views.reflect, snap), 'manual': lap('manual', views.manual, snap),
+                     'gateway': lap('gateway', views.gateway), 'mcp': lap('mcp', views.mcp_servers, snap.dpol),
+                     'cooperate': lap('cooperate', members.cooperate_brief, self.fdir)}   # R8635-2
         finally:
             th.join()
         if 'error' in box:
             raise box['error']
+        if used is not None:   # R15779: the parts (the service's own parts as svc-*), for Server-Timing
+            took.update(('svc-' + k, v) for k, v in (self.conn().took or {}).items())
+            used['took'] = took
         return dict(box['board'], **local)
 
     def reader(self, member):
@@ -672,12 +680,14 @@ class Families:
 
     def state(self, app, used=None):
         st = app.state(used)
+        lap = boardview.Laps((used or {}).get('took'))
         n, al = self.picker_count(st.get('tasks'), st.get('waiting'))
         known = (n, (st.get('power') or {}).get('state'), al)
-        fams = self.info(app, known)
-        members.watch_join(app.fdir)     # R14214: a console restarted with a join request pending listens again
-        return dict(st, families=fams, joining=members.joining_status(app.fdir),   # R8635-3
-                    console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
+        fams = lap('families', self.info, app, known)
+        lap('join', members.watch_join, app.fdir)   # R14214: a console restarted with a join request pending listens again
+        return dict(st, families=fams, joining=lap('join', members.joining_status, app.fdir),   # R8635-3
+                    console=lap('console', lambda: {'boot': BOOT, 'ui': ui_version(),
+                                                    'stale': console_stale(self.home.fdir)}))
 
     def member_state_reply(self, app, member, etag=None, token=None):
         """R8540/R14993: /api/state for a member: the board service's state view for their token (memberview's cut,
@@ -728,9 +738,14 @@ class Families:
             used = {}
             st = self.state(app, used)
             now = st.pop('now')
+            t1 = time.perf_counter()
             core = json.dumps(st, ensure_ascii=False).encode('utf-8')
             tag = '"' + hashlib.sha1(core).hexdigest() + '"'
+            took = used.get('took') or {}
+            took['json'] = time.perf_counter() - t1
             end = time.monotonic()
+            took['total'] = end - t0
+            app.took = took   # R15779: the last build's parts, /api/state's Server-Timing header
             app.state_cache = ((lsig, used.get('board_tag')), end, end - t0, tag, core, now, t0)
             return tag, core, now
 
@@ -786,11 +801,13 @@ def make_handler(fams):
                 return None, (401, 'not a member of that board (unknown or revoked token)')
             return name, None
 
-        def _send(self, code, body, ctype='application/json; charset=utf-8', etag=None):
+        def _send(self, code, body, ctype='application/json; charset=utf-8', etag=None, headers=None):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
             self.send_response(code)
             if etag:
                 self.send_header('ETag', etag)
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
             if code == 304:   # R1220: no body, no Content-Type
                 self.send_header('Cache-Control', 'no-store')
                 self.end_headers()
@@ -885,8 +902,13 @@ def make_handler(fams):
                         tag, body = fams.member_state_reply(fams.get(q.get('family')), member,
                                                             self.headers.get('If-None-Match'), self._token())
                         return self._send(304 if body is None else 200, body or b'', etag=tag)
-                    tag, body = fams.state_reply(fams.get(q.get('family')), self.headers.get('If-None-Match'))
-                    self._send(304 if body is None else 200, body or b'', etag=tag)
+                    app = fams.get(q.get('family'))
+                    before = app.took
+                    tag, body = fams.state_reply(app, self.headers.get('If-None-Match'))
+                    # R15779: a state built for this request names its parts (none: answered from the cache)
+                    took = app.took if app.took is not before else {'cached': 0.0}
+                    self._send(304 if body is None else 200, body or b'', etag=tag,
+                               headers={'Server-Timing': boardview.server_timing(took)})
                 return self._guard(state)
             if u.path == '/api/runner':   # R10582: this machine's runner, whatever family the page shows
                 return self._guard(lambda: self._send(200, memberhome.console_status()))

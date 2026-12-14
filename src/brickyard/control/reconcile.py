@@ -177,7 +177,7 @@ def analyze(family_dir, now, policy, board=None):
         'family': p['name'], 'paths': p, 'now': now, 'policy': policy, 'spec': spec,
         'events': events, 'items': items, 'statuses': statuses,
         'workloads': wls, 'executor': executor, 'human': human, 'done_t': done_t,
-        'held': [],
+        'held': [], '_instances_json': rt,     # taken out again by _runtime_view
     }
 
 
@@ -401,7 +401,9 @@ def _lock(p):
 
 
 def _runtime_view(family_dir, view):
-    rt = read_json(os.path.join(os.path.abspath(family_dir), '_runtime', 'instances.json'), {}) or {}
+    rt = view.pop('_instances_json', None)   # R15779: analyze's read of it (MBs of JSON), not read a second time
+    if rt is None:
+        rt = read_json(os.path.join(os.path.abspath(family_dir), '_runtime', 'instances.json'), {}) or {}
     view['actuated'], view['daemon_held'] = rt.get('actuated') or {}, rt.get('held') or {}   # R470
     view['not_started'] = rt.get('not_started') or {}     # R2668: the daemon's own "why no session" per workload
     return view

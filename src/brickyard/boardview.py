@@ -171,6 +171,28 @@ def picker_count(tasks, waiting):
 _AUTO = object()
 
 
+class Laps:
+    """R15779: `lap(name, fn, *args)` runs fn(*args) and adds its seconds to took[name] (a dict, or None: no
+    record) -- the parts of a state build, sent as /api/state's Server-Timing header."""
+
+    def __init__(self, took):
+        self.took = took
+
+    def __call__(self, name, fn, *args, **kw):
+        if self.took is None:
+            return fn(*args, **kw)
+        t0 = time.perf_counter()
+        try:
+            return fn(*args, **kw)
+        finally:
+            self.took[name] = self.took.get(name, 0.0) + time.perf_counter() - t0
+
+
+def server_timing(took):
+    """R15779: a `took` dict -> the Server-Timing header value (`name;dur=<ms>`, in the order recorded)."""
+    return ', '.join(f'{k};dur={v * 1000:.1f}' for k, v in (took or {}).items())
+
+
 class FamilyViews:
     """The views of one family. `runtime`: the instances' runtime adapter (task cards' last output time); default:
     loaded once from the family's policy as the console does (ui.__main__.load_runtime_for)."""
@@ -182,6 +204,7 @@ class FamilyViews:
         self.proc_table = proc_table          # a callable -> ProcTable (tests)
         self.lock = threading.Lock()
         self.cache = {}                       # member or None -> (sig, built at, etag, value, now, build start)
+        self.took = {}                        # R15779: seconds of each part of the last state build (Laps)
 
     @property
     def runtime(self):
@@ -213,12 +236,15 @@ class FamilyViews:
                 'known': snap.known, 'spec_found': snap.spec['found']}
 
     # ---------------------------------------------------------------- the views
-    def build_state(self, member):
+    def build_state(self, member, took=None):
+        """`took` (a dict, R15779): gets the seconds of each part (snap, tasks, waiting, workloads, power)."""
         from .control.common import paths
         from .ui import memberview, views
-        snap = self.snap()
-        st = {'family': paths(self.fdir)['name'], 'now': snap.now, 'tasks': views.tasks(snap),
-              'waiting': views.waiting(snap), 'workloads': self.workloads(snap), 'power': views.power_state(snap)}
+        lap = Laps(took)
+        snap = lap('snap', self.snap)
+        st = {'family': paths(self.fdir)['name'], 'now': snap.now, 'tasks': lap('tasks', views.tasks, snap),
+              'waiting': lap('waiting', views.waiting, snap), 'workloads': lap('workloads', self.workloads, snap),
+              'power': lap('power', views.power_state, snap)}
         if _owner(member):
             return st
         reader, joined = self.reader(member)
@@ -233,15 +259,21 @@ class FamilyViews:
         """-> (etag, value without `now`, now): built, or the cached one (module doc, Cache)."""
         def build(sig):
             t0 = time.monotonic()
-            st = self.build_state(member)
+            took = {}
+            st = self.build_state(member, took)
             now = st.pop('now', None)
-            tag = etag_of(st)
+            tag = Laps(took)('etag', etag_of, st)
+            took['sig'] = sig_s
             end = time.monotonic()
+            self.took = took
             with self.lock:
                 self.cache[member] = (sig, end, tag, st, now, t0)
             return tag, st, now
 
+        t_sig = time.perf_counter()
         sig = state_sig(self.fdir)
+        sig_s = time.perf_counter() - t_sig
+        self.took = {'sig': sig_s}     # a cached answer: only the signature's look
         if etag:
             with self.lock:
                 c = self.cache.get(member)
@@ -368,7 +400,11 @@ class Views:
 
     def answer(self, fdir, member, body):
         """-> the reply dict of POST /api/member/view: {etag, now, value} or {etag, unchanged: True} (304)."""
-        tag, value, now = self.family(fdir).view(member, body)
+        fam = self.family(fdir)
+        tag, value, now = fam.view(member, body)
         if value is None:
             return {'etag': tag, 'unchanged': True}
-        return {'etag': tag, 'now': now, 'value': value}
+        out = {'etag': tag, 'now': now, 'value': value}
+        if body.get('what') == 'state':
+            out['took'] = dict(fam.took)    # R15779: the last build's parts (the console's Server-Timing)
+        return out

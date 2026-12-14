@@ -867,6 +867,24 @@ class ServerTest(ServerBase):
         self._state(tag2)                                              # shows: processes, clock-derived fields)
         self.assertEqual(len(builds), n + 1)
 
+    def _timing(self, etag=None):
+        req = urllib.request.Request(self.c.base + '/api/state', headers={'If-None-Match': etag} if etag else {})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.headers.get('ETag'), r.headers.get('Server-Timing')
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.headers.get('ETag'), e.headers.get('Server-Timing')
+
+    def test_state_server_timing_names_the_parts(self):   # R15779: where a slow /api/state spends its time
+        tag, timing = self._timing()
+        parts = dict(p.split(';dur=') for p in timing.split(', '))
+        for name in ('snap', 'sessions', 'board', 'families', 'json', 'total',   # this console's parts
+                     'svc-snap', 'svc-tasks', 'svc-waiting'):                   # the board service's build
+            self.assertIn(name, parts)
+            self.assertGreaterEqual(float(parts[name]), 0.0)
+        self.assertEqual(self._timing(tag)[1], 'cached;dur=0.0')      # answered from the cache: nothing built
+
     def test_state_has_no_clock_numbers(self):
         # R1236: the state carries timestamps only; "x ago" / "x left" are counted by the page (app.js tick()).
         # A number that moves with the clock (an age, a lease_left) would make every rebuild a new ETag, i.e.
@@ -1795,20 +1813,27 @@ class MiscTest(unittest.TestCase):
                 b.done(task, 'i1', f'done after {q}')
             snap = views.Snapshot(fdir)
             calls = [0]
-            real = views._ID
+            from brickyard import board_text
+            real = board_text.ITEM_ID_RE
 
             class Counting:
                 def findall(self, s):
                     calls[0] += 1
                     return real.findall(s)
 
-            from brickyard.ui import views_snapshot   # R3058: Snapshot (the only _ID user) lives there now
-            with mock.patch.object(views_snapshot, '_ID', Counting()):
+            board_text._TEXT_IDS.clear()
+            # R15779: Snapshot's id lookups go through board_text._text_ids (one regex per text, kept across builds)
+            with mock.patch.object(board_text, 'ITEM_ID_RE', Counting()):
                 out = views.tasks(snap)
+                first = calls[0]
+                again = views.tasks(views.Snapshot(fdir))   # the next build of an unchanged board
             self.assertEqual(out['total'], 30)
             self.assertTrue(all(c['followups'] == [] for c in out['tasks']))
             # each item's text and result are parsed once, however many questions there are (was ~items x questions)
-            self.assertLessEqual(calls[0], 2 * len(snap.items))
+            self.assertLessEqual(first, 2 * len(snap.items))
+            # and not again in the next build: only a changed text is parsed again
+            self.assertEqual(again['total'], 30)
+            self.assertEqual(calls[0], first)
 
     def test_tasks_parses_snapshot_json_once(self):   # R178: archived cards shared one parse, not one each
         import brickyard.board as board_mod

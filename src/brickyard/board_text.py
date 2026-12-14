@@ -110,7 +110,7 @@ def host_tasks(items, x, human=HUMAN, task_ids=None):
         return [a['parent']] if a.get('parent') else []
     walk_links(items, [i for i, _ in direct_why(x)], step)
     if not out and not is_question(x, human):
-        for r in sorted(set(ITEM_ID_RE.findall((x.get('title') or '') + '\n' + (x.get('body') or ''))) - {x.get('id')}):
+        for r in sorted(_text_ids(x)[0] - {x.get('id')}):   # R15779: the regex once per text (_text_ids)
             if r in items and task(r):
                 out[r] = ['mention']
     return out

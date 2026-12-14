@@ -93,6 +93,7 @@ class Conn:
         self._views = None            # inproc: this process's FamilyViews
         self._mirror = None
         self.lock = threading.Lock()
+        self.took = {}                # R15779: the parts of the service's last state build it sent (boardview.Laps)
 
     # ---------------------------------------------------------------- transport
     def _local_views(self):
@@ -145,8 +146,12 @@ class Conn:
             member = who(self.fdir, token, remote) if token else members.OWNER
             got = self._local_views().view(member, _wire(body))
             tag, value, now = got
+            if what == 'state':
+                self.took = dict(self._local_views().took)
             return tag, (None if value is None else _wire(value)), now
         status, reply = self._post(boardview.VIEW_PATH, body, token, remote)
+        if what == 'state':
+            self.took = reply.get('took') or {}
         if status == 304:
             return etag, None, None
         return reply.get('etag'), reply.get('value'), reply.get('now')

@@ -1,9 +1,9 @@
 """Console read side, part of ui.views (R3058): the per-request Snapshot every view reads from, the shared
 constants and helpers (_clip, instance names), and whether the daemon is down or terminated."""
 import os
-import re
 
 from ..board import CLAIMABLE, host_tasks, is_user_task
+from ..board_text import _text_ids
 from ..control.common import paths, now as _now
 from ..control.reconcile import (DEFAULT_POLICY as CONTROL_DEFAULTS, load_policy as load_control_policy, local_view,
                                  reconcile)
@@ -13,7 +13,6 @@ from .procs import ownership, read_table
 
 UI_INSTANCE = 'ui'
 USER = 'user'
-_ID = re.compile(r'\b[RDCPNI]\d+\b')
 DAY = 86400
 
 
@@ -154,7 +153,7 @@ class Snapshot:
         ids = set(it.get('refs') or []) | set(it.get('after') or [])
         if it.get('parent'):
             ids.add(it['parent'])
-        ids |= set(_ID.findall((it.get('title') or '') + '\n' + (it.get('body') or '')))
+        ids |= _text_ids(it)[0]     # R15779: the regex once per text, kept across snapshots (board_text._text_ids)
         ids.discard(it['id'])
         ids = frozenset(ids)
         if cached:
@@ -177,7 +176,7 @@ class Snapshot:
         if self._result_names is None:
             idx = {}
             for o in sorted(self.items.values(), key=lambda i: i['seq']):
-                for i in set(_ID.findall(o.get('result') or '')) - {o['id']}:
+                for i in _text_ids(o)[1] - {o['id']}:
                     idx.setdefault(i, []).append(o)
             self._result_names = idx
         return self._result_names.get(item_id, [])
