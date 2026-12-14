@@ -15,8 +15,9 @@ The merge queue runs the same selection on the whole train before its full suite
 and before that `node --check` on each changed .js file (skipped with a note when node is not installed).
 First of all (R11634) the files the repo makes from its code (`[tool.brickyard.regenerate]` in pyproject.toml)
 are made again in the worktree; one that changed fails the precheck at once, left rewritten for the instance to commit.
-Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0 (also when the tests did not finish within
-the time limit and showed no failure so far, R8424: not recorded as a pass; the merge queue's full suite decides)."""
+When the picked test files are at least half of them, every test file runs (pytest_targets, the train's QUICK_SHARE).
+The tests run until they are done, no limit on the whole run (R15465-2); a hanging test is stopped by the per-test
+limit and fails the run. Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0."""
 import os
 import re
 import shutil
@@ -195,9 +196,24 @@ def record_merge_failed(repo, names):
     return True
 
 
-def run_pytest(repo, targets, timeout=600):
+def run_pytest(repo, targets):
+    """R15465-2: no limit on the whole run, it runs until the selected tests are done: a cut-off run said nothing about
+    the tests it never reached (R8424 let it through). A hanging test is stopped and named by the per-test limit
+    (run_tests' brickyard.testlimit, R15510), which ends the run as a failure."""
     from .daemon.mergequeue import default_test_cmd, run_tests
-    return run_tests(default_test_cmd() + list(targets), repo, timeout=timeout)
+    return run_tests(default_test_cmd() + list(targets), repo, timeout=None)
+
+
+def pytest_targets(pl):
+    """-> (targets, whole). The guards and the picked test files; R15465-2: when the picked files are at least
+    mergequeue.QUICK_SHARE of all test files (a change to board.py / daemon/core.py), every test file instead, the
+    train's own rule: the whole suite is about as quick, and once it passed on this content (tests/conftest.py records
+    it) the merge train runs none of it again (mergequeue.quick)."""
+    from .daemon.mergequeue import QUICK_SHARE
+    every = [t for t in pl['test_files'] if t.rsplit('/', 1)[-1].startswith('test_')]
+    if every and len(pl['tests']) >= QUICK_SHARE * len(pl['test_files']):
+        return every, True
+    return pl['guards'] + pl['tests'], False
 
 
 def _read_text(p):
@@ -368,11 +384,13 @@ def check(repo, base, list_only=False, env=None):
     pl = plan(repo, base)
     if pl is None:
         return 2, [f'ab precheck: cannot find the merge-base of HEAD and {base} in {repo} (pass --base)']
-    targets = pl['guards'] + pl['tests']
+    targets, whole = pytest_targets(pl)
     out = [f'precheck {repo} against {base}: {len(pl["files"])} changed file(s)',
            '  guards: ' + (', '.join(g.rsplit('::', 1)[-1] for g in pl['guards']) or '-'),
            f'  commit privacy scan: the commits {base}\'s remote branch does not have (R13151-2)',
            '  tests:  ' + (' '.join(pl['tests']) or '-'),
+           *([f'  whole suite: {len(pl["tests"])} of {len(pl["test_files"])} test files picked, every test file '
+              f'runs (R15465-2); a pass here is not run again by the merge train'] if whole else []),
            '  failed in the merge queue last time: ' + (' '.join(pl['failed']) or '-'),
            '  node --check: ' + (' '.join(pl['js']) or '-')]
     from .daemon.mergequeue import regen_config
@@ -399,7 +417,6 @@ def check(repo, base, list_only=False, env=None):
     if hits:
         failed = True
         out += [f'FAILED commit privacy: {h}' for h in hits] + [PRIVACY_FIX]
-    unfinished = False
     if targets and covered_already(repo, targets):
         # R9588: the instance just ran these tests on this exact HEAD + uncommitted state and they passed
         # (tests/conftest.py recorded it); running them again only made `ab done` take minutes.
@@ -409,19 +426,10 @@ def check(repo, base, list_only=False, env=None):
         rc, o = run_pytest(repo, targets)
         lines = o.rstrip().splitlines()
         named = [x for x in lines if x.startswith(('FAILED', 'ERROR'))]
-        if rc == TIMED_OUT and not named and not any(_progress_failed(x) for x in lines):
-            # R8424: the limit only bounds how long `ab done` waits. A big change (board.py, daemon/core.py) picks
-            # 50+ test files, more than the limit on a slow machine, and not finishing is not a failure: the merge
-            # queue runs the full suite before it lands anything. Not recorded as a pass either.
-            unfinished = True
-            out += lines[-3:] + ['precheck: not finished in time and no failure seen so far; '
-                                 'the merge queue runs the full suite before it merges']
-        else:
-            out += lines if rc != 0 else named + lines[-1:]
-            failed = failed or rc != 0
-    if not unfinished:
-        out.append('precheck: FAILED' if failed else 'precheck: ok')
-    if not failed and not unfinished:
+        out += lines if rc != 0 else named + lines[-1:]
+        failed = failed or rc != 0
+    out.append('precheck: FAILED' if failed else 'precheck: ok')
+    if not failed:
         _record_ok(repo)
     return (1 if failed else 0), out
 
@@ -450,18 +458,6 @@ def privacy_scan(repo, base, env=None):
     if err:
         return [], f'could not run ({err}); the merge queue suite scans again'
     return list(hits), '' if hits else 'ok'
-
-
-TIMED_OUT = 124   # mergequeue.run_tests' return code when the run hit its timeout
-
-_PROGRESS = re.compile(r'^[.sxXFE]+(\s+\[\s*\d+%\])?$')
-
-
-def _progress_failed(line):
-    """A pytest -q progress line ('..F.s  [ 40%]') with a failure or error in it: on a timeout the FAILED lines of
-    the summary never print, only these."""
-    s = line.strip()
-    return bool(_PROGRESS.match(s)) and ('F' in s.split('[')[0] or 'E' in s.split('[')[0])
 
 
 def gate(env=None):

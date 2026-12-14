@@ -801,6 +801,24 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(mergequeue.quick_targets(self.infos, [1]), [])                  # 3 of 5 files: just the suite
         self.assertEqual(mergequeue.quick_targets(self.infos, [2]), [])                  # nothing picked
 
+    def test_a_big_selection_the_precheck_passed_whole_is_not_run_again(self):
+        """R15465-2: no quick stage for a big selection, but the instance's precheck ran every test file on this
+        content (precheck.pytest_targets): the suite runs only the commit privacy test, not the whole suite again."""
+        from brickyard import precheck
+        commit(self.repo, 'tests/test_commit_privacy.py', 'def test_p():\n    pass\n')
+        self.with_tests(1)
+        p = self.infos[0]['path']
+        for t in 'abc':
+            commit(p, f'tests/test_{t}.py', f'def test_{t}():\n    pass  # changed\n')
+        self.assertEqual(mergequeue.quick_targets(self.infos, [0]), [])                   # 3 of 6: no quick stage
+        every = ['tests/test_' + t + '.py' for t in ('a', 'b', 'c', 'commit_privacy', 'd', 'x')]
+        self.assertTrue(precheck.record_run(p, precheck.fingerprint(p), every, []))
+        res = self.train(1)
+        self.assertEqual(res[0]['status'], 'merged', res)
+        self.assertEqual([c[0] for c in self.suite.calls],
+                         [['pytest', '-q', '--durations=0', 'tests/test_commit_privacy.py']])
+        self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (1, 0))
+
     def during_suite(self, fn):
         """The suite runs `fn` once, at its first full run (a commit straight on base while the train tests)."""
         inner = self.suite

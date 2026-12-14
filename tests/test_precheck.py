@@ -183,26 +183,43 @@ class PrecheckTests(unittest.TestCase):
                 mock.patch.object(precheck, 'node_check', return_value=([], 'node not installed: skipped')):
             self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'master']), 0)
 
-    def test_timeout_without_failures_is_not_a_failure(self):
-        # R8424: a run cut off by the time limit with no failure seen lets `ab done` through, but is not a pass.
+    def test_tests_run_to_the_end_and_an_unfinished_run_is_refused(self):
+        # R15465-2: no limit on the whole run (R8424 let a cut-off run with no failure seen through); a run that did
+        # not finish (the per-test limit stopped a hanging test, R15510) is refused, never let through
+        from brickyard.daemon import mergequeue
         env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
         self.w('src/brickyard/eta.py', 'y = 2\n')
-        cut = '....s..x.  [ 40%]\n.....\n[merge queue] test run timed out after 600s'
-        with mock.patch.object(precheck, 'run_pytest', return_value=(124, cut)) as rp, \
+        with mock.patch.object(mergequeue, 'run_tests', return_value=(0, '1 passed')) as rt:
+            precheck.run_pytest(self.repo, ['tests/test_eta.py'])
+        self.assertIsNone(rt.call_args.kwargs['timeout'])
+        for cut in ('....s..x.  [ 40%]\n[test limit] tests/test_eta.py::test_ok ran over 120s; stopped',
+                    '....s..x.  [ 40%]\n[merge queue] test run timed out after 600s'):
+            with mock.patch.object(precheck, 'run_pytest', return_value=(124 if 'timed out' in cut else 1, cut)), \
+                    mock.patch.object(precheck, 'node_check', return_value=([], '')):
+                rc, out = precheck.check(self.repo, 'master')
+                self.assertEqual((rc, out[-1]), (1, 'precheck: FAILED'), cut)
+                self.assertIn('not done: precheck failed', precheck.gate(env) or '')
+                self.assertFalse(precheck.passed_already(self.repo))
+
+    def test_a_selection_of_half_the_test_files_runs_all_of_them(self):
+        # R15465-2: the train's QUICK_SHARE rule: picking half the test files or more (a core module) runs every test
+        # file, so a pass is recorded for the whole suite (tests/conftest.py) and the train skips it
+        self.w('src/brickyard/daemon/core.py', 'x = 2\n')       # test_daemon + test_other: 2 of 7 files
+        targets, whole = precheck.pytest_targets(precheck.plan(self.repo, 'master'))
+        self.assertFalse(whole)
+        self.assertEqual(targets, [precheck.GUARDS[0], 'tests/test_daemon.py', 'tests/test_other.py'])
+        self.w('tests/test_eta.py', 'def test_ok():\n    assert 1\n')
+        self.w('tests/fake_agent.py', '# changed\n')           # + test_eta, test_uses_fake: 4 of 7 (with the helper)
+        pl = precheck.plan(self.repo, 'master')
+        targets, whole = precheck.pytest_targets(pl)
+        self.assertTrue(whole)
+        self.assertEqual(targets, [t for t in pl['test_files'] if '/test_' in t])     # no helper as a target
+        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '9 passed')) as rp, \
                 mock.patch.object(precheck, 'node_check', return_value=([], '')):
             rc, out = precheck.check(self.repo, 'master')
-            self.assertEqual(rc, 0)
-            self.assertIn('not finished in time', out[-1])
-            self.assertIsNone(precheck.gate(env))
-            self.assertIsNone(precheck.gate(env))
-            self.assertEqual(rp.call_count, 3)                              # not cached as a pass
-        for seen in ('..F..  [ 40%]\n[merge queue] test run timed out after 600s',
-                     '..E..\n[merge queue] test run timed out after 600s',
-                     'FAILED tests/test_eta.py::x\n[merge queue] test run timed out after 600s'):
-            with mock.patch.object(precheck, 'run_pytest', return_value=(124, seen)), \
-                    mock.patch.object(precheck, 'node_check', return_value=([], '')):
-                self.assertEqual(precheck.check(self.repo, 'master')[0], 1, seen)
-                self.assertIn('not done: precheck failed', precheck.gate(env))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(rp.call_args[0][1], targets)
+        self.assertTrue(any('whole suite: 4 of 7' in x for x in out), out)
 
     def test_ab_precheck_after_global_options(self):
         with mock.patch.object(precheck, 'run_pytest') as rp:

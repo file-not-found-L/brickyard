@@ -430,13 +430,21 @@ def quick(infos, stack, tests, timeout):
     if 'pytest' not in str(cmd):
         return None
     targets, every = _quick_plan(infos, stack)
-    if not targets:
+    if not every:
         return None
     try:
         files, nodes = pc.passed_on_this_state(info['path'])
     except OSError:
         files, nodes = set(), set()
     files -= set(NEVER_SKIP)
+    if not targets:
+        # R15465-2: no quick stage (the selection is half the suite or more); the instance's precheck then ran every
+        # test file on this content, so the suite runs only what did not pass on it (NEVER_SKIP always)
+        if not files & set(every):
+            return None
+        rest = sorted(f for f in every if f not in files or f in NEVER_SKIP)
+        return {'quick': True, 'targets': [], 'ran': [], 'rest': rest, 'skipped': len(every) - len(rest),
+                'ok': True, 'tests': None}
 
     def done(t):
         return t in nodes or t.split('::', 1)[0] in files
@@ -1246,7 +1254,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
         top = stack[-1]
         # R9754-3: the quick stage first; a failure in it (with its tests named) is the stack's failure, no full run
         q = timed('quick', quick, infos, stack, tests, timeout)
-        quick_runs += q is not None
+        quick_runs += q is not None and bool(q['targets'])
         if q is not None and not q['ok'] and q.get('failed_names'):
             r = q
         else:
