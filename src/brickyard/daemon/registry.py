@@ -266,15 +266,19 @@ class Registry:
 
     def actions(self, since_t=None):
         """The action log, oldest first: the hot file (the last archive_after_days days), plus, when `since_t`
-        is given, the rolled day files from that day on (e.g. one instance's whole life)."""
-        hot = read_jsonl(self.log_path)
+        is given, the rolled day files from that day on (e.g. one instance's whole life).
+        R15933: each file is parsed once per version (famcount._records: kept by mtime and size for the process), so
+        a gate waiting since days ago no longer re-parses every day file since then at each tick (1-4 s a tick on the
+        real log). The records are shared with the other readers of the process: callers must not change them."""
+        from ..famcount import _records
+        hot = _records(self.log_path)
         if since_t is None or (hot and (hot[0].get('t') or 0) <= since_t):
-            return hot
+            return list(hot)
         first = day_of(since_t)
         out = []
         for name in self.rolled_days():
             if name[:-len('.jsonl')] >= first:
-                out += read_jsonl(os.path.join(self.actions_dir, name))
+                out += _records(os.path.join(self.actions_dir, name))
         return out + hot
 
     def rolled_days(self):

@@ -104,6 +104,33 @@ class TestRollActions(Base):
         reg.log(action(NOW + 1, 'y'))                                                   # appends still work
         self.assertEqual(reg.actions()[-1]['action'], 'y')
 
+    def test_day_files_are_parsed_once_per_version(self):
+        # R15933: a gate waiting since days ago asked for actions(since_t=…) at every tick, and every day file since
+        # then was parsed again each time (2-4 s a tick on the real log); a file is parsed again only once it changed
+        from unittest import mock
+        from brickyard import famcount
+        from brickyard.daemon import registry
+        reg = Registry(self.fdir)
+        ts = [NOW - 9 * DAY_S, NOW - 8 * DAY_S, NOW]
+        for k, t in enumerate(ts):
+            reg.log(action(t, 'x', turn=k))
+        reg.roll_actions(NOW, WEEK)
+        parsed = []
+
+        def counting(path):
+            parsed.append(os.path.basename(path))
+            return read_jsonl(path)
+        with mock.patch.object(registry, 'read_jsonl', counting), mock.patch.object(famcount, 'read_jsonl', counting):
+            for _ in range(3):
+                self.assertEqual([e['turn'] for e in reg.actions(since_t=ts[0])], [0, 1, 2])
+            self.assertEqual(sorted(parsed), sorted([day_of(ts[0]) + '.jsonl', day_of(ts[1]) + '.jsonl',
+                                                     'actions.jsonl']))
+            reg.log(action(NOW + 1, 'y'))                   # a changed file is read again
+            self.assertEqual(reg.actions(since_t=ts[1])[-1]['action'], 'y')
+            got = reg.actions(since_t=ts[1])
+            got.append({'action': 'mine'})                  # the caller's list, not the kept one
+            self.assertEqual(reg.actions()[-1]['action'], 'y')
+
     def test_untimed_and_torn_lines_stay_hot(self):
         reg = Registry(self.fdir)
         os.makedirs(reg.dir, exist_ok=True)

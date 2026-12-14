@@ -210,9 +210,17 @@ class WaitSteps:
                     read[k] = hot if not t or (hot and (hot[0].get('t') or 0) <= t) else self.reg.actions(since_t=t)
                 return read[k]
 
+            def merged_since(t):
+                # R15933: merges_after / own_merge_start look only at 'merged' records: picked out once a tick per
+                # day, not scanned out of every record (days of them for an old gate) by each gate again
+                k = ('merged', day_of(t) if t else '')
+                if k not in read:
+                    read[k] = [a for a in actions_since(t) if a.get('action') == 'merged']
+                return read[k]
+
             def merges_since(t, inst=None):
                 # R2577: from the waiting instance's own merge on (0 while its branch has not landed)
-                return merges_after(actions_since(t), t, inst, self.reg.instances)[0]
+                return merges_after(merged_since(t), t, inst, self.reg.instances)[0]
 
             # R12171 (R12144-2): every family's board and action log, not only this one's: brickyard's changes run
             # in all families. The own board with its archive (famcount.board_records), so a window back in time
@@ -272,7 +280,7 @@ class WaitSteps:
                 # R10675: count: also counts from the waiting instance's own merge on (none while it has not landed);
                 # an unreadable log counts nothing (branch '?'), like count_since's error path
                 try:     # R15722: the tick's one read of the log (own_merge_start filters by `t` itself)
-                    return own_merge_start(actions_since(t), t, inst, self.reg.instances)
+                    return own_merge_start(merged_since(t), t, inst, self.reg.instances)
                 except Exception as e:
                     self.log('count_gate_error', source='own_merge', error=repr(e)[:200])
                     return t, '?'
