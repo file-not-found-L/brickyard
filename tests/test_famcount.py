@@ -122,6 +122,44 @@ class FamCountTests(unittest.TestCase):
             fresh.count('actions', 'hit', BASE - 100)
             self.assertEqual(sorted(reads[4:]), ['a', 'a', 'b'])
 
+    def test_own_tail_carries_the_own_count_and_matches_only_new_records(self):
+        """R15792: the console counts each Monitors row on every /api/state build; with own_tail the own family's
+        count is carried across Families of the process and only records newer than its base (TAIL_SLACK before the
+        newest) are matched again; a late record inside the slack still counts; a record that left the list stays
+        counted; a change of the waiting card's own done text starts the board count over."""
+        from unittest import mock
+        famcount._TAIL.clear()
+        self.addCleanup(famcount._TAIL.clear)
+        own = [{'t': BASE + i * 100, 'action': 'hit'} for i in range(1, 6)]           # newest BASE + 500
+        matched = []
+        real_count = famcount.count_since
+
+        def count_since(source, recs, pattern, t, card=None, until=None):
+            matched.extend(r['t'] for r in recs if r['t'] > (t or 0) and (until is None or r['t'] <= until))
+            return real_count(source, recs, pattern, t, card, until)
+
+        def fams():
+            return famcount.Families(self.a, own_actions=lambda s: list(own), keep_s=3600, now=BASE, own_tail=True)
+        with mock.patch.object(famcount, 'count_since', count_since):
+            self.assertEqual(fams().count('actions', 'hit', BASE)['by']['a'], 5)
+            matched.clear()
+            own.append({'t': BASE + 600, 'action': 'hit'})
+            own.append({'t': BASE + 590, 'action': 'hit'})                            # logged late, inside the slack
+            del own[0]                                                                # rolled out of the hot file
+            self.assertEqual(fams().count('actions', 'hit', BASE)['by']['a'], 7)
+            self.assertNotIn(BASE + 100, matched)
+            self.assertNotIn(BASE + 300, matched)                                     # counted last time already
+        famcount._TAIL.clear()
+        board = [{'seq': 1, 't': BASE + 100, 'op': 'post', 'id': 'R5', 'title': 'hit one'},
+                 {'seq': 2, 't': BASE + 200, 'op': 'done', 'id': 'R1', 'result': 'x'},
+                 {'seq': 3, 't': BASE + 300, 'op': 'post', 'id': 'R6', 'title': 'the count is: hit records each day'}]
+        f = famcount.Families(self.a, own_board=lambda s: list(board), keep_s=3600, now=BASE, own_tail=True)
+        self.assertEqual(f.count('board', 'hit', BASE, None, 'R1')['by']['a'], 2)
+        board.append({'seq': 4, 't': BASE + 400, 'op': 'done', 'id': 'R1', 'result': 'the count is: hit records each day'})
+        self.assertEqual(f.count('board', 'hit', BASE, None, 'R1')['by']['a'], 1)   # R6 now quotes R1's own result
+        self.assertEqual(f.count('board', 'hit', BASE, None, 'R1')['by']['a'],
+                         famcount.count_since('board', board, 'hit', BASE, 'R1'))
+
     def test_before_and_after_over_windows_of_the_same_length(self):
         m = famcount.before_after(famcount.Families(self.a), 'board', 'hit', BASE + 200, BASE + 300, 'R1')
         self.assertEqual(m['window_s'], 100)

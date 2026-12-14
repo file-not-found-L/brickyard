@@ -1119,9 +1119,14 @@ def wait_facts(snap):
     def merges(t, inst=None):    # R2577: from the waiting instance's own merge on
         return merges_after(snap.actions(), t, inst, reg.instances if reg is not None else None)
 
-    # R12171: every family's records, as the daemon counts them (famcount); the own family from this snapshot
+    # R12171: every family's records, as the daemon counts them (famcount); the own family from this snapshot.
+    # R15792: the other families' records and counts are kept COUNT_EVERY as the daemon's run loop keeps them (their
+    # changes ring nothing here), the own family's counts are carried and only its new records matched (own_tail):
+    # fetching every board and matching every record per Monitors row was 0.9 s of each /api/state build
+    from ..daemon.clocks import COUNT_EVERY
     fams = famcount.Families(getattr(snap, 'fdir', None), own_board=lambda s: snap.events,
-                             own_actions=lambda s: snap.actions())
+                             own_actions=lambda s: snap.actions(), keep_s=COUNT_EVERY,
+                             now=getattr(snap, 'now', None) or time.time(), own_tail=True)
 
     def count(source, pattern, t, card=None):     # raises on a bad pattern: wait_gate shows it as unreadable
         return fams.count(source, pattern, t, None, card)['total']

@@ -156,6 +156,15 @@ def _is_echo(txt, rx, own_text):
     return bool(hits)
 
 
+def echo_key(records, card):
+    """R9295: what count_since judges a board record's echo of the waiting `card` by -> (frozenset of the card and
+    the cards posted under it, the text of its own done / wait records). R15792: famcount.tail_count keeps a carried
+    count only while this is unchanged."""
+    own = _own_ids(records, card)
+    return frozenset(own), '\n'.join(count_record_text('board', r) for r in records
+                                     if r.get('id') == card and r.get('op') in ('done', 'wait'))
+
+
 def count_since(source, records, pattern, t, card=None, until=None):
     """R2323: how many `records` of `source` newer than `t` (and, R12171, not newer than `until`) match `pattern`
     (the count: gate's progress; the daemon and the console both use it, over every family through
@@ -168,9 +177,7 @@ def count_since(source, records, pattern, t, card=None, until=None):
     recs = [r for r in records if (r.get('t') or 0) > (t or 0) and (until is None or (r.get('t') or 0) <= until)]
     if not card or source != 'board':
         return sum(1 for r in recs if rx.search(count_record_text(source, r)))
-    own = _own_ids(records, card)
-    own_text = '\n'.join(count_record_text('board', r) for r in records
-                         if r.get('id') == card and r.get('op') in ('done', 'wait'))
+    own, own_text = echo_key(records, card)
     relay = tuple(f'{i} done:' for i in own)
     n = 0
     for r in recs:

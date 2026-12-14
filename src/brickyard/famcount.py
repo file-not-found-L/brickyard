@@ -24,6 +24,9 @@ from .control.common import read_jsonl
 
 _FILE_CACHE = {}    # jsonl path -> ((mtime_ns, size), records): parsed once per file version; callers must not mutate
 _KEPT = {}          # R15722: (family, dir, source, period) -> {'t': read at, 'recs', 'counts'}: Families(keep_s=…)
+_TAIL = {}          # R15792: (dir, source, pattern, since, until, card) -> (base t, count up to it, echo key): own_tail
+TAIL_SLACK = 60.0   # R15792: records newer than (newest - this) are counted again each pass: a writer may log a few
+#                     seconds late (the daemon, the owner executor and the proposer append to one action log)
 
 
 def _records(path):
@@ -116,16 +119,23 @@ class Families:
     R15349: every other family's board is read through its board service (served_board_records); a family whose
     service is not there counts 0 and is named in errors (count).
     R15722: `keep_s` (with `now`): records read up to keep_s ago by an earlier Families of this process are used again,
-    with the counts already made over them (the daemon's run loop: clocks.COUNT_EVERY); None reads them afresh."""
+    with the counts already made over them (the daemon's run loop: clocks.COUNT_EVERY); None reads them afresh.
+    R15792: `own_tail` (the console, with keep_s for the other families): the own family's records are read afresh at
+    each count, as the snapshot holds them, but each gate's count over them is carried from the last count of this process
+    (_TAIL) and only the records since then are matched -- the console's /api/state used to fetch every other
+    family's board and match every record again for each Monitors row on every request (0.9 s of 1.06 s)."""
 
-    def __init__(self, family_dir=None, own_board=None, own_actions=None, keep_s=None, now=None):
+    def __init__(self, family_dir=None, own_board=None, own_actions=None, keep_s=None, now=None, own_tail=False):
         fams = family_dirs(family_dir) if family_dir else [('own', None)]
         self.own = fams[0][0]
+        self.own_dir = os.path.normcase(os.path.abspath(family_dir)) if family_dir else None
         self.fams = fams
         self._own = {'board': own_board or (lambda s: served_board_records(os.path.join(family_dir, '_board'), s)),
                      'actions': own_actions or (lambda s: action_records(family_dir, s))}
         self._read = {}
         self.keep_s, self.now = keep_s, now
+        self.own_fresh = own_tail                               # the own family read at each count, never kept
+        self.own_tail = own_tail and self.own_dir is not None   # its carried counts are keyed by the family's dir
         if keep_s:
             for k in [k for k, e in _KEPT.items() if now - e['t'] >= keep_s]:
                 del _KEPT[k]
@@ -134,7 +144,8 @@ class Families:
         # a board is read by month (board_records takes the archive months from since_t's on), a log by day
         period = datetime.fromtimestamp(since_t).strftime('%Y-%m' if source == 'board' else '%Y-%m-%d') \
             if since_t else ''
-        if name == self.own and not self.keep_s:   # the caller's own reader keeps (or not) its own cache
+        if name == self.own and (self.own_fresh or not self.keep_s):   # the caller's own reader keeps (or not) its
+            #                                          own cache; R15792 own_tail: counted by tail_count, carried
             return {'t': self.now, 'recs': self._own[source](since_t), 'counts': {}}
         k = (name, d, source, period)
         if k in self._read:
@@ -170,11 +181,34 @@ class Families:
                 own = card if name == self.own else None
                 ck = (pattern, since, until, own)
                 if ck not in ent['counts']:
-                    ent['counts'][ck] = count_since(source, ent['recs'], pattern, since, own, until)
+                    if name == self.own and self.own_tail:
+                        ent['counts'][ck] = tail_count((self.own_dir, source) + ck, source, ent['recs'], pattern,
+                                                       since, own, until)
+                    else:
+                        ent['counts'][ck] = count_since(source, ent['recs'], pattern, since, own, until)
                 by[name] = ent['counts'][ck]
             except Exception as e:
                 by[name], errors[name] = 0, repr(e)[:200]
         return {'by': by, 'total': sum(by.values()), 'errors': errors}
+
+
+def tail_count(key, source, recs, pattern, since, card=None, until=None):
+    """R15792: count_since(source, recs, pattern, since, card, until), carried across passes under `key`: the count up
+    to a base time is kept, and only records newer than it are matched. The base moves to TAIL_SLACK before the
+    newest record (never past `until`), so a record logged a little late is still counted once. A board count with
+    a `card` starts over when the card's own records (board_waits.echo_key: what an echo is judged against) changed.
+    A record that later leaves `recs` (a rolled log, the mirror's trimmed events) stays counted."""
+    from .board_waits import echo_key
+    echo = echo_key(recs, card) if card and source == 'board' else None
+    hit = _TAIL.get(key)
+    base, n = (hit[0], hit[1]) if hit is not None and hit[2] == echo else ((since or 0), 0)
+    newest = max(((r.get('t') or 0) for r in recs), default=0)
+    to = newest - TAIL_SLACK if until is None else min(until, newest - TAIL_SLACK)
+    if to > base:
+        n += count_since(source, recs, pattern, base, card, to)
+        base = to
+    _TAIL[key] = (base, n, echo)
+    return n + (0 if until is not None and until <= base else count_since(source, recs, pattern, base, card, until))
 
 
 def before_after(fams, source, pattern, change_t, end_t, card=None):
