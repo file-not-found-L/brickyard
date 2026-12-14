@@ -350,6 +350,22 @@ class DaemonMergeLandingTest(Base):
         self.board.settle()
         self.assertFalse(self.board.fold()[par].get('waiting'))      # the parent no longer waits on child:rid
 
+    def test_failed_card_landed_by_another_card_counts_merged(self):
+        # R15490 (R15470-3): merge failed, then a card that is not its repair landed the same change on master
+        # (under another sha and subject): landed by base's content (R11095-4), whoever landed it. A rewritten
+        # change is not in base's content; only `ab merge drop --by <card>` (or the repair record, R15023) says so.
+        a, wt = self.started()
+        commit(self.repo, 'b.txt', 'master side\n')
+        rid = self.done_on_branch(a, wt)
+        self.rt.finish(a)
+        self.acts(4)
+        self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'failed')
+        sha = self.board.fold()[rid]['merge']['shas'][-1]
+        git('-C', self.repo, 'merge', '-q', '-X', 'theirs', '-m', 'another card took it', sha)
+        self.acts(1)
+        it = self.board.fold()[rid]
+        self.assertEqual((awaiting_merge(it), it['merge']['state']), (None, 'merged'))
+
     # ---- R9806 (R9754-1): stale awaiting-merge records settle by themselves; given-up branches go
     def side_card(self, msg_of=lambda rid: f'{rid}: change c', branch='stale'):
         """A card done on branch `branch` (one commit on c.txt) that no instance holds or merges."""
