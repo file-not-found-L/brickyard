@@ -76,12 +76,15 @@ class TestLimit(unittest.TestCase):
         self.assertEqual(r['failed_names'], ['test_setup_hangs.py::Svc::test_x'], r)
 
     @unittest.skipUnless(mergequeue.has_xdist(), 'pytest-xdist not installed')
-    def test_xdist_run_names_it_and_goes_on(self):
-        """Under xdist the stopped worker is replaced: the rest of the file still runs and the summary names it."""
-        r = mergequeue.suite(self.info('-n', '2', 'test_hangs.py'), self.dir, self.tests, 600)
+    def test_xdist_run_ends_and_names_it(self):
+        """R15510/R15470: under xdist the stopped worker ends the whole run (no replacement worker running on to the
+        whole-run cap) and the summary names the test. Holds for the train and the precheck alike: both run
+        through mergequeue.run_tests. One worker runs the file in order, so test_after would run only on a
+        replacement worker: it must not run."""
+        r = mergequeue.suite(self.info('-n', '1', 'test_hangs.py'), self.dir, self.tests, 600)
         self.assertFalse(r['ok'], r)
         self.assertEqual(r['failed_names'], ['test_hangs.py::test_hang'], r)
-        self.assertEqual((r['tests'] or {}).get('passed'), 2, r)
+        self.assertEqual((r['tests'] or {}).get('passed'), 1, r)
 
     def test_only_pytest_commands_get_the_plugin(self):
         self.assertEqual(mergequeue.with_limit(['tox'], self.dir), ['tox'])

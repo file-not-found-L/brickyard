@@ -6,9 +6,13 @@ said only "timed out" with no test name (R14903). On expiry it writes `[test lim
 and every thread's stack to the real stderr (dup'd before pytest's capture takes fd 2), then ends the process
 with os._exit: a blocked thread cannot be interrupted from Python, so the process is the unit that can be
 stopped (the "thread" method of pytest-timeout works the same way; this repo's core takes no dependencies).
-Under pytest-xdist the stopped process is a worker: xdist reports "worker crashed while running <node id>" as a
-failure of that test, starts a new worker and the rest of the suite runs. Without xdist the run ends there;
-mergequeue.limit_names reads the name from the line. Test code itself sets no limits (knowledge
+Under pytest-xdist the stopped process is a worker: xdist reports "worker 'gwN' crashed while running '<node id>'"
+as a failure of that test (the FAILED line names it; the worker's own `[test limit]` line goes into the
+controller's capture and is not shown), and R15510/R15470 make that end the whole run: pytest_configure sets
+xdist's --max-worker-restart to 0, so xdist shuts the other workers down after their current test instead of
+starting a new worker and running on (that replaced worker kept a hung train or precheck going to its whole-run
+cap). Without xdist the run ends there; mergequeue.limit_names reads the name from the line. Test code itself
+sets no limits (knowledge
 timing-tests-under-full-suite): this is the train's backstop, far above any normal test's run time.
 """
 import faulthandler
@@ -32,6 +36,9 @@ def limit():
 
 
 def pytest_configure(config):
+    # runs before xdist's own (trylast) pytest_configure builds its DSession, which reads this option
+    if limit() and not hasattr(config, 'workerinput') and hasattr(config.option, 'maxworkerrestart'):
+        config.option.maxworkerrestart = '0'
     if limit() and _err['fd'] is None:
         try:
             _err['fd'] = os.dup(2)      # before pytest's fd capture redirects 2 into a temp file
