@@ -123,7 +123,7 @@ def delivered_to(q):
     return d.get('to') if d else None
 
 
-def answer_taken(items, q, wl=None, answered=None, ended=None, named_by=None, result_naming=None):
+def answer_taken(items, q, wl=None, answered=None, ended=None, named_by=None, result_naming=None, index=None):
     """R8252 (the user, R8216 A): has workload `wl` (default: q's asker) taken the user's answer to question q?
     The one test every place that asks uses -- the board's children/child: gates (board_waits.unread_answer),
     the daemon (orphan_replies via Tick.acted_on, user_waits, wakes, settle's fresh answers) and the console
@@ -143,7 +143,8 @@ def answer_taken(items, q, wl=None, answered=None, ended=None, named_by=None, re
       - queued a live item to run `after` q (R2132: that item takes the answer);
       - finished an item after the answer whose result names q;
       - finished, after the answer, a card q names on purpose (R1014: the answer was used or no longer matters).
-    `named_by(id)` / `result_naming(id)`: the console's per-snapshot indexes (R168); default: a scan."""
+    `named_by(id)` / `result_naming(id)`: the console's per-snapshot indexes (R168); default: a scan.
+    `index`: an AnswerIndex over `items` (R15722: the daemon's one pass per tick for all its questions)."""
     asker, qid = wl or q.get('from'), q['id']
     if not asker or asker in (q.get('readers') or []):
         return True
@@ -154,11 +155,17 @@ def answer_taken(items, q, wl=None, answered=None, ended=None, named_by=None, re
     if answered is None:
         return False
     ended = ended or {}
-    tag = f'user:{qid}'
-    for it in items.values():
-        if it['state'] == 'claimed' and it.get('waiting') and any(
-                str(p).split(' ', 1)[0] == tag for p in it['waiting'].get('pending') or []):
+    if index is not None:
+        if index.user_waited(qid):
             return False
+        named_by = named_by or index.named_by
+        result_naming = result_naming or index.result_naming
+    else:
+        tag = f'user:{qid}'
+        for it in items.values():
+            if it['state'] == 'claimed' and it.get('waiting') and any(
+                    str(p).split(' ', 1)[0] == tag for p in it['waiting'].get('pending') or []):
+                return False
 
     def done_after(it):
         return it['state'] == 'done' and ended.get(it['id'], it.get('closed_t') or 0) >= answered
@@ -177,6 +184,61 @@ def answer_taken(items, q, wl=None, answered=None, ended=None, named_by=None, re
     if any(it.get('by') == asker and done_after(it) for it in result_naming(qid)):
         return True
     return any(it.get('by') == asker and done_after(it) for it in (items.get(t) for t in links(q)) if it)
+
+
+_TEXT_IDS = {}   # R15722: item id -> (title, body, result, (ids in title/body, ids in result)), kept across passes
+
+
+def _text_ids(o):
+    """The ids item `o`'s title/body and its result name, the regex run again only when that text changed."""
+    t, b, r = o.get('title') or '', o.get('body') or '', o.get('result') or ''
+    hit = _TEXT_IDS.get(o['id'])
+    if hit is not None and hit[0] == t and hit[1] == b and hit[2] == r:
+        return hit[3]
+    ids = (frozenset(ITEM_ID_RE.findall(t + '\n' + b)), frozenset(ITEM_ID_RE.findall(r)))
+    _TEXT_IDS[o['id']] = (t, b, r, ids)
+    return ids
+
+
+class AnswerIndex:
+    """R15722: what answer_taken scans the whole board for (the claimed cards waiting on `user:<q>`, the items that
+    name q, the items whose result names q), built once per pass over `items` and shared by every question of it.
+    The daemon's orphan_replies judged each question with its own scans (a regex over every card's text per
+    question: 3.6-9.5 s a tick on a 15k-card board); the answers are the same as answer_taken's default scans."""
+
+    def __init__(self, items):
+        self.items = items
+        self._named = self._results = self._waits = None
+
+    def named_by(self, i):
+        if self._named is None:
+            idx = {}
+            for o in self.items.values():
+                for x in links(o) | _text_ids(o)[0]:
+                    idx.setdefault(x, []).append(o)
+            self._named = idx
+        return self._named.get(i, [])
+
+    def result_naming(self, i):
+        if self._results is None:
+            idx = {}
+            for o in self.items.values():
+                for x in _text_ids(o)[1] - {o['id']}:
+                    idx.setdefault(x, []).append(o)
+            self._results = idx
+        return self._results.get(i, [])
+
+    def user_waited(self, qid):
+        if self._waits is None:
+            s = set()
+            for it in self.items.values():
+                if it['state'] == 'claimed' and it.get('waiting'):
+                    for p in it['waiting'].get('pending') or []:
+                        tag = str(p).split(' ', 1)[0]
+                        if tag.startswith('user:'):
+                            s.add(tag[len('user:'):])
+            self._waits = s
+        return qid in self._waits
 
 
 def question_owner(items, q, human=HUMAN, mentions=False, scan=True):

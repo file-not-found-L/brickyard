@@ -4,6 +4,7 @@ import os
 
 from ..board import (CLAIMABLE, HUMAN, Conflict, answer_taken, delivered_to, deps_done, event_text, is_discuss,
                      late_user_notes, question_owner, round_questions, round_unanswered)
+from ..board_text import AnswerIndex
 from ..control.common import iso
 from ..control.planupkeep import PLAN_QUESTION_TYPES
 from ..handoff import reserved_items
@@ -39,9 +40,10 @@ class WakeSteps:
         # R4031: the cards board.question_owner gives (links, the chain back through an earlier question it refs:
         # R3714, and ids in its text only when it links none: R5644), the same answer the console's option pick and
         # orphan_replies use
-        related = set(question_owner(self.items, q, mentions=True, scan=False))
-        return {i['instance'] for i in self.items.values()
-                if i['id'] in related and i['state'] == 'claimed' and i.get('instance') in ours}
+        related = question_owner(self.items, q, mentions=True, scan=False)
+        # R15722: only the related cards are looked at, not every card on the board
+        return {i['instance'] for i in (self.items.get(r) for r in related)
+                if i and i['state'] == 'claimed' and i.get('instance') in ours}
 
     def lost_handovers(self):
         """R5644: an answer wakes() handed to an instance ('instance:<id>' on the question) that ended without acting
@@ -226,14 +228,16 @@ class WakeSteps:
         for e in self.events:
             if e['op'] in ('done', 'cancel') and e.get('id'):
                 ended[e['id']] = max(ended.get(e['id'], 0), e['t'])
+        index = AnswerIndex(self.items)     # R15722: acted_on's board scans, once for all questions of this tick
         for q in sorted(self.items.values(), key=lambda i: i['seq']):
             wl = q.get('from')
             if (q['kind'] not in CLAIMABLE or q.get('to') not in humans or q['state'] not in ('done', 'cancelled')
-                    or q['id'] in handled or not wl or wl in humans or wl == 'daemon' or wl not in self.wls
-                    or answer_taken(self.items, q, wl) or self.asker(q, live.get(wl, set()) | mlive)):
+                    or q['id'] in handled or not wl or wl in humans or wl == 'daemon' or wl not in self.wls):
                 continue
             answered = ended.get(q['id'], q.get('closed_t') or q['t'])    # compacted: no events left (R1024)
-            if answered < since or self.acted_on(q, wl, answered, ended):
+            # R15722: the cheap tests first (an answer before this mechanism ran is never looked at)
+            if (answered < since or answer_taken(self.items, q, wl)
+                    or self.asker(q, live.get(wl, set()) | mlive) or self.acted_on(q, wl, answered, ended, index)):
                 continue
             if delivered_to(q):
                 # R3056: another route already handed this answer on (an item resumed on it by settle(), an item
@@ -575,7 +579,7 @@ class WakeSteps:
             if rec is not None and held(rec, self.reg.data, self.now):
                 holds[it['id']] = {'claim_t': it.get('claim_t'), 't': self.now}
 
-    def acted_on(self, q, wl, answered, ended):
+    def acted_on(self, q, wl, answered, ended, index=None):
         """The asking workload already acted on the answer: posted an item naming the question after it, or
         finished one whose result names it (same test as ui.views.awaiting_followup); or R2132: posted, before the
         answer, an item that runs `after` the question (still live): that item takes the answer once the question
@@ -584,5 +588,5 @@ class WakeSteps:
         on)' in its pending): a sibling child's result that only names the question (game-family R58 "R60 is for the
         parent") made it look handled and the parent R46 hung for good.
         R5289/R8252: the test itself is board_text.answer_taken, shared with the console and the board's gates;
-        `wl` is q's asker."""
-        return answer_taken(self.items, q, wl, answered=answered, ended=ended)
+        `wl` is q's asker. `index`: the tick's AnswerIndex over self.items (R15722)."""
+        return answer_taken(self.items, q, wl, answered=answered, ended=ended, index=index)

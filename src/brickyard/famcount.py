@@ -23,6 +23,7 @@ from .board_waits import count_since
 from .control.common import read_jsonl
 
 _FILE_CACHE = {}    # jsonl path -> ((mtime_ns, size), records): parsed once per file version; callers must not mutate
+_KEPT = {}          # R15722: (family, dir, source, period) -> {'t': read at, 'recs', 'counts'}: Families(keep_s=…)
 
 
 def _records(path):
@@ -113,26 +114,49 @@ class Families:
     `own_board(since_t)` / `own_actions(since_t)`: how the own family's records are read (the daemon: archive
     included; the console: its snapshot); default served_board_records / action_records of `family_dir`.
     R15349: every other family's board is read through its board service (served_board_records); a family whose
-    service is not there counts 0 and is named in errors (count)."""
+    service is not there counts 0 and is named in errors (count).
+    R15722: `keep_s` (with `now`): records read up to keep_s ago by an earlier Families of this process are used again,
+    with the counts already made over them (the daemon's run loop: clocks.COUNT_EVERY); None reads them afresh."""
 
-    def __init__(self, family_dir=None, own_board=None, own_actions=None):
+    def __init__(self, family_dir=None, own_board=None, own_actions=None, keep_s=None, now=None):
         fams = family_dirs(family_dir) if family_dir else [('own', None)]
         self.own = fams[0][0]
         self.fams = fams
         self._own = {'board': own_board or (lambda s: served_board_records(os.path.join(family_dir, '_board'), s)),
                      'actions': own_actions or (lambda s: action_records(family_dir, s))}
         self._read = {}
+        self.keep_s, self.now = keep_s, now
+        if keep_s:
+            for k in [k for k, e in _KEPT.items() if now - e['t'] >= keep_s]:
+                del _KEPT[k]
+
+    def _entry(self, name, d, source, since_t):
+        # a board is read by month (board_records takes the archive months from since_t's on), a log by day
+        period = datetime.fromtimestamp(since_t).strftime('%Y-%m' if source == 'board' else '%Y-%m-%d') \
+            if since_t else ''
+        if name == self.own and not self.keep_s:   # the caller's own reader keeps (or not) its own cache
+            return {'t': self.now, 'recs': self._own[source](since_t), 'counts': {}}
+        k = (name, d, source, period)
+        if k in self._read:
+            return self._read[k]
+        hit = _KEPT.get(k) if self.keep_s else None
+        if hit is not None and self.now - hit['t'] < self.keep_s:
+            self._read[k] = hit
+            return hit
+        if name == self.own:
+            recs = self._own[source](since_t)
+        elif source == 'actions':
+            recs = action_records(d, since_t)
+        else:
+            recs = served_board_records(os.path.join(d, '_board'), since_t)
+        e = {'t': self.now, 'recs': recs, 'counts': {}}
+        self._read[k] = e
+        if self.keep_s:
+            _KEPT[k] = e
+        return e
 
     def records(self, name, d, source, since_t):
-        if name == self.own:        # the caller's own reader keeps (or not) its own cache
-            return self._own[source](since_t)
-        k = (name, source, datetime.fromtimestamp(since_t).strftime('%Y-%m-%d') if since_t else '')
-        if k not in self._read:
-            if source == 'actions':
-                self._read[k] = action_records(d, since_t)
-            else:
-                self._read[k] = served_board_records(os.path.join(d, '_board'), since_t)
-        return self._read[k]
+        return self._entry(name, d, source, since_t)['recs']
 
     def count(self, source, pattern, since, until=None, card=None):
         """Records of `source` ('board' | 'actions') with since < t <= until (None: no end) matching `pattern`,
@@ -142,8 +166,12 @@ class Families:
         by, errors = {}, {}
         for name, d in self.fams:
             try:
-                recs = self.records(name, d, source, since)
-                by[name] = count_since(source, recs, pattern, since, card if name == self.own else None, until)
+                ent = self._entry(name, d, source, since)
+                own = card if name == self.own else None
+                ck = (pattern, since, until, own)
+                if ck not in ent['counts']:
+                    ent['counts'][ck] = count_since(source, ent['recs'], pattern, since, own, until)
+                by[name] = ent['counts'][ck]
             except Exception as e:
                 by[name], errors[name] = 0, repr(e)[:200]
         return {'by': by, 'total': sum(by.values()), 'errors': errors}

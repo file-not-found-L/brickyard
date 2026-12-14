@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
 from brickyard.board import AUTO, Board, answer_taken, deps_done  # noqa: E402
+from brickyard.board_text import AnswerIndex  # noqa: E402
 from test_board import Clock  # noqa: E402
 from test_ui import make_family  # noqa: E402
 
@@ -57,6 +58,10 @@ class AnswerTakenStories(unittest.TestCase):
         it = snap.items[q]
         facts = answer_taken(snap.items, it)
         daemon = Tick.acted_on(types.SimpleNamespace(items=snap.items), it, it['from'], ended[q], ended)
+        # R15722: orphan_replies judges every question through one AnswerIndex per tick: the same verdict
+        indexed = Tick.acted_on(types.SimpleNamespace(items=snap.items), it, it['from'], ended[q], ended,
+                                AnswerIndex(snap.items))
+        self.assertEqual(indexed, daemon)
         console = not views.awaiting_followup(snap, it)
         return facts, daemon, console
 

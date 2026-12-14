@@ -7,6 +7,7 @@ from ..board import AUTO, Conflict, answer_taken, claim_questions, delivered_to,
 from ..control.status import MARK_KEEP_S, mark_keepers, retire_marks
 from .. import famcount, memsnap
 from . import headclock
+from .clocks import COUNT_EVERY
 from .core_lib import _user_pending
 from .registry import action, day_of
 
@@ -199,10 +200,14 @@ class WaitSteps:
 
             def actions_since(t):
                 # R10866: the action log once per day its waits start on, not once per waiting card (every
-                # caller filters by its own `t`, so the records of the rest of that day change nothing)
+                # caller filters by its own `t`, so the records of the rest of that day change nothing).
+                # R15722: the hot file is parsed once a tick; a day it covers whole takes it as it is
                 k = day_of(t) if t else ''
                 if k not in read:
-                    read[k] = self.reg.actions(since_t=t)
+                    if '' not in read:
+                        read[''] = self.reg.actions()
+                    hot = read['']
+                    read[k] = hot if not t or (hot and (hot[0].get('t') or 0) <= t) else self.reg.actions(since_t=t)
                 return read[k]
 
             def merges_since(t, inst=None):
@@ -212,9 +217,17 @@ class WaitSteps:
             # R12171 (R12144-2): every family's board and action log, not only this one's: brickyard's changes run
             # in all families. The own board with its archive (famcount.board_records), so a window back in time
             # is whole.
-            fams = famcount.Families(getattr(self, 'family_dir', None),
-                                     own_board=lambda s: self.board.board_records(s),   # R14985
-                                     own_actions=actions_since)
+            # R15722: in the run loop the records (and each gate's count over them) are kept COUNT_EVERY across
+            # ticks: every board event runs this step, and fetching every board and counting each gate again cost
+            # 1.5-12 s a tick. A recheck's before/after figures (measure, only when it fires) are counted fresh.
+            keep = COUNT_EVERY if getattr(self, 'gated', False) else None
+
+            def families(keep_s):
+                return famcount.Families(getattr(self, 'family_dir', None),
+                                         own_board=lambda s: self.board.board_records(s),   # R14985
+                                         own_actions=actions_since, keep_s=keep_s, now=self.now)
+            fams = families(keep)
+            fresh = []
 
             def count_in(source, pattern, since, until=None, card=None):
                 # R2323: `count:<source>:<n>` — a bounded regex count, never a command. An error is logged and
@@ -242,8 +255,10 @@ class WaitSteps:
                 start, branch = own_start(r.get('t'), r.get('instance'))
                 if branch:
                     return {'text': f'改动的分支 {branch} 还没合进主分支，改后没有数可比。', 'figures': None}
+                if not fresh:
+                    fresh.append(families(None) if keep else fams)
                 try:
-                    m = famcount.before_after(fams, source, r['count_pattern'], start, self.now, card)
+                    m = famcount.before_after(fresh[0], source, r['count_pattern'], start, self.now, card)
                 except Exception as e:
                     self.log('count_gate_error', source=source, pattern=str(r['count_pattern'])[:80],
                              error=repr(e)[:200])
@@ -256,8 +271,8 @@ class WaitSteps:
             def own_start(t, inst=None):
                 # R10675: count: also counts from the waiting instance's own merge on (none while it has not landed);
                 # an unreadable log counts nothing (branch '?'), like count_since's error path
-                try:
-                    return own_merge_start(self.reg.actions(since_t=t), t, inst, self.reg.instances)
+                try:     # R15722: the tick's one read of the log (own_merge_start filters by `t` itself)
+                    return own_merge_start(actions_since(t), t, inst, self.reg.instances)
                 except Exception as e:
                     self.log('count_gate_error', source='own_merge', error=repr(e)[:200])
                     return t, '?'

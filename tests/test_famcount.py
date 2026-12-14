@@ -92,6 +92,36 @@ class FamCountTests(unittest.TestCase):
         self.assertEqual(r['by'], {'a': 1, 'b': 0})
         self.assertIn('no board service', r['errors']['b'])
 
+    def test_kept_records_and_counts_are_used_again_until_keep_s_passes(self):
+        """R15722: the daemon's run loop runs gate_waits on every board event; with keep_s a later Families of the
+        process reads no family again (nor counts a gate again) until keep_s has passed, then reads afresh."""
+        from unittest import mock
+        famcount._KEPT.clear()
+        self.addCleanup(famcount._KEPT.clear)
+        reads, counts = [], []
+        real_read, real_count = famcount.action_records, famcount.count_since
+
+        def action_records(d, since_t=None):
+            reads.append(os.path.basename(d))
+            return real_read(d, since_t)
+
+        def count_since(*a, **kw):
+            counts.append(a[2])
+            return real_count(*a, **kw)
+        with mock.patch.object(famcount, 'action_records', action_records), \
+                mock.patch.object(famcount, 'count_since', count_since):
+            first = famcount.Families(self.a, keep_s=3600, now=BASE).count('actions', 'hit', BASE - 100)
+            write(os.path.join(self.b, '_runtime', 'actions.jsonl'), [{'t': BASE + 600, 'action': 'hit'}])
+            again = famcount.Families(self.a, keep_s=3600, now=BASE + 3599).count('actions', 'hit', BASE - 100)
+            self.assertEqual((first['by'], again['by']), ({'a': 0, 'b': 2}, {'a': 0, 'b': 2}))
+            self.assertEqual((sorted(reads), len(counts)), (['a', 'b'], 2))
+            later = famcount.Families(self.a, keep_s=3600, now=BASE + 3600).count('actions', 'hit', BASE - 100)
+            self.assertEqual(later['by'], {'a': 0, 'b': 3})         # read afresh: the new record is in
+            fresh = famcount.Families(self.a)                     # no keep_s: never kept; the own family per call
+            self.assertEqual(fresh.count('actions', 'hit', BASE - 100)['by'], {'a': 0, 'b': 3})
+            fresh.count('actions', 'hit', BASE - 100)
+            self.assertEqual(sorted(reads[4:]), ['a', 'a', 'b'])
+
     def test_before_and_after_over_windows_of_the_same_length(self):
         m = famcount.before_after(famcount.Families(self.a), 'board', 'hit', BASE + 200, BASE + 300, 'R1')
         self.assertEqual(m['window_s'], 100)
