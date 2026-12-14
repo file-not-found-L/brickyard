@@ -19,6 +19,11 @@ fixed opening instead, and it checks everything itself:
     `--no-changelog` skips it. R13301: while Cooperate is on, the push thread sends every merge and publish has
     nothing to write; the merge train writes the section instead, once a day (daily_changelog).
 `--dry-run` does all of it except the push (and prints what would go).
+R15903 (the user's R13816=A): `--tag vX.Y.Z` pushes one annotated tag instead of the branch, under the same item,
+repo and remote checks: it tags the remote branch's tip (what GitHub already has, so no commit goes up and there is
+nothing new to scan; the message is the tag name), the name must be vX.Y.Z, a name the remote already has is
+refused (never moved, never forced), a local tag of that name is reused only when it already names that commit
+(a run whose push failed). Only that one ref goes up. No GitHub Release, no pyproject version bump.
 R11474: the renamed public mirror (R8012, publish_mirrors.json) is gone: the code repo's origin is the public repo
 itself (R11310), so `<repo>` is always one of the family's Code repos.
 """
@@ -193,9 +198,40 @@ def daily_changelog(repo, tip, run=git, today=None):
     return changelog_commit(repo, None, start, tip, 'daily', run, day)[0]
 
 
+TAG_NAME = re.compile(r'^v\d+\.\d+\.\d+$')
+
+
+def publish_tag(repo, name, remote, branch, rtip, tag, dry_run=False, run=git):
+    """R15903: one annotated tag `tag` on rtip (the remote branch tip) pushed to remote (module doc)."""
+    rc, out, err = run(repo, 'ls-remote', '--tags', remote, f'refs/tags/{tag}')
+    if rc != 0:
+        raise Refused(f'git ls-remote {remote} failed: {err.strip()[-300:]}')
+    if out.strip():
+        raise Refused(f'{remote} already has tag {tag} ({out.split()[0][:7]}): a tag is never moved; pick a new name')
+    rc, have, _ = run(repo, 'rev-parse', '-q', '--verify', f'refs/tags/{tag}^{{commit}}')
+    have = have.strip() if rc == 0 else ''
+    if have and have != rtip:
+        raise Refused(f'a local tag {tag} names {have[:7]}, not {remote}/{branch} {rtip[:7]}: '
+                      'nothing pushed; pick a new name')
+    what = f'{name} annotated tag {tag} on {remote}/{branch} {rtip[:7]} -> {remote}'
+    if dry_run:
+        return 'dry run, nothing pushed: would push ' + what
+    if not have:
+        rc, _, err = run(repo, 'tag', '-a', tag, '-m', tag, rtip)
+        if rc != 0:
+            raise Refused(f'git tag failed, nothing pushed: {err.strip()[-300:]}')
+    rc, _, err = run(repo, 'push', remote, f'refs/tags/{tag}:refs/tags/{tag}')     # never --force / +refspec
+    if rc != 0:
+        raise Refused(f'git push of tag {tag} failed (not forced; nothing changed on {remote}; the local tag stays '
+                      f'and is reused): {err.strip()[-600:]}')
+    return 'pushed ' + what
+
+
 def publish(plan_dir, items, wl, inst, name, item_id, remote=None, branch=None, dry_run=False, run=git, home=None,
-            changelog=True, today=None):
+            changelog=True, today=None, tag=None):
     """-> a one-paragraph report of what was (or would be) pushed. Raises Refused with the reason."""
+    if tag is not None and not TAG_NAME.match(tag):
+        raise Refused(f'tag {tag!r} is not vX.Y.Z (e.g. v0.3.0)')
     it = items.get(item_id)
     if not it:
         raise Refused(f'{item_id}: no such item')
@@ -232,6 +268,8 @@ def publish(plan_dir, items, wl, inst, name, item_id, remote=None, branch=None, 
     rtip = rtip.strip()
     if rc != 0 or not rtip:
         raise Refused(f'{remote}/{branch} does not exist: the first publish of a branch is the user\'s, by hand')
+    if tag is not None:
+        return publish_tag(repo, name, remote, branch, rtip, tag, dry_run, run)
     rc, ltip, err = run(repo, 'rev-parse', '--verify', f'{base}^{{commit}}')
     ltip = ltip.strip()
     if rc != 0:
@@ -282,7 +320,7 @@ def main(a, who):
     plan_dir = os.path.dirname(os.path.abspath(b.root))
     try:
         print(publish(plan_dir, b.fold(), who['workload'], who['instance'], a.repo, a.item, a.remote, a.branch, a.dry_run,
-                      changelog=not getattr(a, 'no_changelog', False)))
+                      changelog=not getattr(a, 'no_changelog', False), tag=getattr(a, 'tag', None)))
     except Refused as e:
         print(f'ab publish: {e}', file=sys.stderr)
         return 4
@@ -303,4 +341,7 @@ def add_parser(sub):
     s.add_argument('--dry-run', action='store_true', help='everything but the push')
     s.add_argument('--no-changelog', action='store_true',
                    help=f'do not add this upload\'s section to {CHANGELOG} (added by default when the repo has one)')
+    s.add_argument('--tag', metavar='vX.Y.Z',
+                   help='R15903: push one annotated tag on the remote branch tip instead of the branch (a tag the '
+                   'user asked for on the board; a name the remote has is refused; no Release, no version bump)')
     return s

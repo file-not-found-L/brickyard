@@ -383,7 +383,9 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   refused). The commits the remote lacks go through the push thread's own scan first (R11624; `push_guard.json`
   words, the home-folder path, the repo's `user.email`, see the push thread in docs/ui.md); a hit stops it.
   The renamed public mirror (R8012, `publish_mirrors.json`) was removed in R11474: the code repo's origin is the
-  public repo itself (R11310).
+  public repo itself (R11310). `--tag vX.Y.Z` (R15903, user's R13816=A; `git tag` stays denied) pushes one
+  annotated tag on the remote branch tip instead, under the same item and repo checks; a name the remote already
+  has is refused, nothing is forced, no Release is made.
 - **Rotation**: the successor takes over its predecessor's worktree (and whatever is uncommitted there).
 - **End** (stopped / failed, not handed on): `git worktree remove` + `branch -d` only if the worktree has no
   uncommitted changes and its branch is merged into base. Otherwise it is kept and the user gets a notice.

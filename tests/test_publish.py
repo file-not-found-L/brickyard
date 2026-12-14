@@ -214,6 +214,32 @@ class PublishTest(unittest.TestCase):
         self.assertFalse(any(a.startswith(('-f', '--force', '+')) or ':+' in a for a in pushes[0]))
 
 
+    def test_tag_goes_on_the_remote_tip_once(self):
+        """R15903: --tag pushes one annotated tag on the remote branch tip; refusals push nothing."""
+        rtip = self.pushed_remote()
+        commit(self.repo, 'a.txt', 'two\n', 'c2')                  # local master ahead: not what is tagged
+        for bad in ('0.3.0', 'v0.3', 'v0.3.0-rc1', 'v1.2.3; x'):
+            with self.assertRaisesRegex(pub.Refused, 'not vX.Y.Z'):
+                self.run_pub(tag=bad)
+        with self.assertRaisesRegex(pub.Refused, 'not posted by the user'):
+            self.run_pub('R3', tag='v0.3.0')
+        self.assertIn('dry run', self.run_pub(tag='v0.3.0', dry_run=True))
+        self.assertEqual(subprocess.run(['git', '-C', self.repo, 'tag'], capture_output=True, text=True).stdout, '')
+        self.assertIn('pushed', self.run_pub(tag='v0.3.0'))
+        self.assertEqual(g(self.bare, 'rev-parse', 'v0.3.0^{commit}'), rtip)
+        self.assertEqual(g(self.bare, 'cat-file', '-t', 'v0.3.0'), 'tag')          # annotated
+        self.assertEqual(g(self.bare, 'rev-parse', 'main'), rtip)                   # the branch did not move
+        with self.assertRaisesRegex(pub.Refused, 'already has tag v0.3.0'):
+            self.run_pub(tag='v0.3.0')
+        g(self.repo, 'tag', '-a', 'v0.4.0', '-m', 'x', 'HEAD')                    # local tag elsewhere
+        with self.assertRaisesRegex(pub.Refused, 'local tag v0.4.0'):
+            self.run_pub(tag='v0.4.0')
+        g(self.repo, 'tag', '-a', 'v0.5.0', '-m', 'x', rtip)                      # left by a failed push: reused
+        self.assertIn('pushed', self.run_pub(tag='v0.5.0'))
+        self.assertEqual(g(self.bare, 'rev-parse', 'v0.5.0^{commit}'), rtip)
+        self.assertNotIn('v0.4.0', g(self.bare, 'tag'))
+
+
 class CloudUrlTest(unittest.TestCase):
     def test_cloud_urls(self):
         for u in ('https://github.com/a/b.git', 'git@github.com:a/b.git', 'ssh://git@host/x'):
