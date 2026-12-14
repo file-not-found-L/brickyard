@@ -1017,6 +1017,38 @@ class OwnerExecutorTests(ExecutorBase):
         self.assertEqual(self.reg().instances['fake-1']['state'], 'active')
         self.assertIsNotNone(self.reg().data.get('last_tick'))
 
+    def test_a_daemon_tick_on_an_older_registry_does_not_write_a_stopped_instance_back_live(self):
+        """R15877 (R15746): the executor stopped an instance and wrote its status `ending`; a daemon tick that read
+        the registry before that (the two halves side by side, R15612) leaves the status file to the executor."""
+        import json
+        from brickyard.control.status import status_path
+        from brickyard.daemon import core, registry
+        self.card(assignee=None)
+        self.tick()
+        stale = registry._read_text(self.reg().path)
+        self.assertEqual(json.loads(stale)['instances']['fake-1']['state'], 'active')
+        r = self.reg()
+        r.instances['fake-1']['state'] = 'stopping'
+        r.save()
+        self.rt.finish('fake-1')
+        self.exec_tick()
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'stopped')
+        path = status_path(self.fam, 'scripts', 'fake-1')
+        with open(path, encoding='utf-8') as fh:
+            self.assertEqual(json.load(fh)['state'], 'ending')
+
+        class Older(registry.Registry):
+            def __init__(s, family_dir, dry_run=False):
+                super().__init__(family_dir, dry_run)
+                s.base_text = stale
+                s.data = registry._empty()
+                s.data.update(json.loads(stale))
+        with unittest.mock.patch.object(core, 'Registry', Older):
+            self.daemon_tick()
+        with open(path, encoding='utf-8') as fh:
+            self.assertEqual(json.load(fh)['state'], 'ending')
+        self.assertEqual(self.reg().instances['fake-1']['state'], 'stopped')
+
     def gexec(self, advance=10.0):
         """R15611: the owner executor's run-loop tick (gated) -> the steps it ran."""
         from brickyard.daemon import clocks, core

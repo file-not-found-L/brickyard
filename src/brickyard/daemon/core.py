@@ -462,7 +462,9 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             self.held_seen.update(k for k in self.reg.data['held'] if k.startswith(pre))
         else:
             self.timed('observe', self.observe)
-        self.timed('statuses', self.write_statuses)
+            # R15877: status files are the working half's too (split: the executor's, from the registry it changes;
+            # this tick's copy may be older and would write a stopped instance back to running)
+            self.timed('statuses', self.write_statuses)
         over = {'max_total': self.pol['max_total'], 'scale_by_backlog': int(bool(self.pol['scale_by_backlog'])),
                 'plan_archive_cmd': self.plan_archive_cmd()}
         cpol = load_control_policy(self.family_dir, over)
@@ -514,7 +516,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.reg.data['last_tick'] = self.now
         if self.wants(clocks.NOTE_STATUSES):
             self.timed('instance_status', self.note_statuses)
-        self.timed('statuses', self.write_statuses)
+        if not self.split:      # R15877: else the owner executor's (an instance this tick stopped: its next tick)
+            self.timed('statuses', self.write_statuses)
         self.timed('save', self.save)
         if self.changed and not self.dry:
             try:
