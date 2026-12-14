@@ -23,7 +23,8 @@ most once per pause, not every half second.
 
 What only this machine knows still rings (wakeup.Listener under wakeup.CONSOLE_PORT_FILE, whose port the console
 writes into every family's runtime dir, the member runner's home and the executor's folder): a turn end
-(resident.py), a console action (server.py), the daemon going idle after a tick, the runner rewriting status.json,
+(resident.py), a console action (server.py), the daemon going idle after a tick, the owner
+executor after its tick (it starts / stops the instances, R15719), the runner rewriting status.json,
 a join decision stored (members), a running turn's output growing (daemon/outwatch.py), the picker's background
 count finishing. On a ring it runs the hooks (a restart request, the module list in console.json) and compares,
 for each family a page has open, the cheap signature (boardview.local_sig: this machine's files of the family,

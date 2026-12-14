@@ -596,6 +596,8 @@ def cmd_executor(a, fdir):
                     raise
                 err = e
                 print(f'executor: {e}', file=sys.stderr)
+            if not (a.once or a.dry_run):
+                _executor_ticked(fdir)
             if home is not None:
                 home.after_tick(err, every_s=int(max(1.0, a.every)) * 2)
                 if not a.once and home.should_restart(err):
@@ -630,6 +632,13 @@ def cmd_executor(a, fdir):
         if keeper is not None and not keeper.restarting:   # R14783: the daemon takes the working half back
             from . import ownerexec
             ownerexec.drop_record(fdir)
+
+
+def _executor_ticked(fdir):
+    """R15719 (R15706-1): the executor's tick starts and stops the instances (R14783/R15611) and saves their
+    registry / status: ring this machine's console now, as the daemon's _idle does after its own tick, so the open
+    page's Workload row and live x / max follow the instance at once, not the daemon's next tick end."""
+    wakeup.ring_console(runtime_dir(fdir))
 
 
 def _executor_wait(fdir, rt, secs, event=None):

@@ -3236,6 +3236,16 @@ class PokeTests(unittest.TestCase):
             cli._idle(fdir, 60)
             self.assertTrue(con.wait(None))
             self.assertEqual(daemon.drain(), 0)
+            # R15719: the owner executor, which starts / stops the instances, rings the console after its own tick
+            # (not the daemon, nor itself)
+            ex = wakeup.Listener([rt], wakeup.EXECUTOR_PORT_FILE)
+            try:
+                cli._executor_ticked(fdir)
+                self.assertTrue(con.wait(None))
+                self.assertEqual(daemon.drain(), 0)
+                self.assertEqual(ex.drain(), 0)
+            finally:
+                ex.close()
         finally:
             daemon.close()
             con.close()
