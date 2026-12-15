@@ -111,6 +111,8 @@ class Listener:
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.name = name
         self.dirs = []
+        self.closed = False
+        self._rec_lock = threading.Lock()
         try:
             self.sock.bind((HOST, 0))
             self.sock.setblocking(False)
@@ -124,29 +126,36 @@ class Listener:
 
     def add(self, dirs):
         """Write this listener's port into each of `dirs` it has not written yet (or that lost it). R16140: and a
-        wake record there (it is awake now), so a ring after it is judged against this process's own wake."""
-        for d in dirs:
-            if not d:
-                continue
-            d = os.path.abspath(d)
-            if d in self.dirs and read_port(d, self.name) == self.port:
-                continue
-            os.makedirs(d, exist_ok=True)
-            _record(d, self.name, WOKE, {'rung': False})
-            _write(port_path(d, self.name), f'{self.port} {os.getpid()}\n')
-            if d not in self.dirs:
-                self.dirs.append(d)
+        wake record there (it is awake now), so a ring after it is judged against this process's own wake. Nothing
+        once closed: a thread adding while its owner closes it must not write back the port file close removed."""
+        with self._rec_lock:
+            for d in dirs:
+                if self.closed:
+                    return
+                if not d:
+                    continue
+                d = os.path.abspath(d)
+                if d in self.dirs and read_port(d, self.name) == self.port:
+                    continue
+                os.makedirs(d, exist_ok=True)
+                _record(d, self.name, WOKE, {'rung': False})
+                _write(port_path(d, self.name), f'{self.port} {os.getpid()}\n')
+                if d not in self.dirs:
+                    self.dirs.append(d)
 
     def wait(self, timeout):
-        """R16140: every return (rung or timed out) is a wake, recorded in each of its dirs (`<base>.woke`)."""
+        """R16140: every return (rung or timed out) is a wake, recorded in each of its dirs (`<base>.woke`); none
+        once closed (a thread still in wait when its owner closes it writes nothing after)."""
         try:
             r, _, _ = select.select([self.sock], [], [], None if timeout is None else max(0.0, timeout))
         except (OSError, ValueError):
-            r = []
+            return False
         if r:
             self.drain()
-        for d in self.dirs:
-            _record(d, self.name, WOKE, {'rung': bool(r)})
+        with self._rec_lock:
+            if not self.closed:
+                for d in self.dirs:
+                    _record(d, self.name, WOKE, {'rung': bool(r)})
         return bool(r)
 
     def drain(self):
@@ -161,6 +170,8 @@ class Listener:
                 return n
 
     def close(self):
+        with self._rec_lock:
+            self.closed = True
         with _LOCK:
             if self in _LISTENERS:
                 _LISTENERS.remove(self)
