@@ -411,6 +411,7 @@ def wait_gate(items, it, on, w, facts=None):
             then = f'; {ref} restart after it merges'
             text = {'merged': f'merged, {ref} restart pending',
                     'merging': 'merging' + then, 'queued': 'queued to merge' + then,
+                    'in_plan': f'merged into its plan (not live); {ref} restart after the plan goes live',   # R16254
                     'failed': (f'merge failed, {fix} repairing it' if fix else 'merge failed') + then,
                     }.get(m) or f'restart {ref}: ' + {'missing': 'commit not on master',
                                                       None: 'waiting for the commit to merge'}.get(m, str(m))

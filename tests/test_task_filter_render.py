@@ -2,6 +2,7 @@
 Runs the real app.js renderTasks under node with a stub DOM; skipped when node is not installed."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import unittest
@@ -67,6 +68,29 @@ class TaskFilterRenderTests(unittest.TestCase):
         self.assertIn('<b>m-big</b> · effort <b>high</b> <span class="id">(i1)</span>; '
                       '<b>CLI default model</b> · effort <b>medium</b> <span class="id">(i2)</span>', r2)
         self.assertIn(' · m-pick · effort low', r3)   # not run yet: the pick, as before
+
+    def test_plan_card_names_what_it_waits_on(self):   # R16254 (R16191)
+        def html(c):
+            st = {'tasks': {'tasks': [c], 'counts': {'done': 1}, 'limit': 30, 'more': {'done': 0}}}
+            return re.sub(r'<[^>]+>', '', render(st, ['done'], 2000.0, open_cards=['R2'])['tasks'])
+        c = card('R2', 'done', 'done')
+        self.assertNotIn('not live', html(c))                # no plan, or landed already
+        p = {'ready': False, 'blocking': ['R3', 'R4'], 'waiting_user': ['R9'], 'branch': 'plan/R2'}
+        self.assertIn('plan: not live yet: waiting on R3, R4 · waiting on your answer: R9', html(dict(c, plan=p)))
+        self.assertIn('not live yet: waiting on your answer: R9', html(dict(c, plan=dict(p, blocking=[]))))
+        self.assertIn('plan: landing with the next train',
+                      html(dict(c, plan=dict(p, ready=True, blocking=[], waiting_user=[]))))
+
+    def test_card_merged_into_its_plan_does_not_read_as_live(self):   # R16254
+        mi = {'state': 'merged', 'branch': 'w/x', 'in_plan': 'R2', 'plan': 'R2'}
+        c = dict(card('R3', 'done', 'done'), in_plan='R2', merge_info=mi,
+                 progress={'done': 1, 'total': 1, 'live': [], 'items': [{'id': 'R5', 'to': 'w', 'status': 'in_plan'}]})
+        st = {'tasks': {'tasks': [c], 'counts': {'done': 1}, 'limit': 30, 'more': {'done': 0}}}
+        out = re.sub(r'<[^>]+>', '', render(st, ['done'], 2000.0, open_cards=['R3'])['tasks'])
+        self.assertIn('branch w/x: merged into plan R2 (not live)', out)
+        self.assertIn('R5 merged into plan (not live)', out)
+        self.assertNotIn('merged into the base', out)
+        self.assertEqual(out.count('merged into plan R2 (not live)'), 2)     # the badge and the branch line
 
     def test_read_cancelled_card_shows_under_done(self):   # R2064: no Cancelled bucket, it folds into Done
         st = {'tasks': {'tasks': [card('R1', 'needs_you', 'open'), card('R11', 'done', 'cancelled')],

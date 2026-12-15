@@ -2,7 +2,7 @@
 wait / merge / restart status of a card, queue lines, and the question helpers the cards share."""
 import time
 
-from .. import famcount, members
+from .. import famcount, members, plans
 from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, followups, has_read, links, merge_holds,
                      merges_after, own_merge_start, unmet_deps, wait_deadline_at as _deadline_at, wait_gate)
 from ..board_text import conclusions, event_fields, event_text, event_view, legacy_fields, result_view
@@ -287,24 +287,40 @@ def _light_card(snap, it, mine, rewinds, authorized, reader=USER, joined=None, o
          'followups': [{'id': q['id'], 'from': q['from']} for q in questions if q['followup']],
          'waiting': _waiting(snap, it),
          'merge': awaiting_merge(it),      # R8198: 'pending' / 'failed' (delivered, awaiting merge) or None
+         'in_plan': plans.merged_into(it, plan_memo(snap)),   # R16254: merged into its plan's branch, not live
          'unread': unread,
          'rewind': rewinds.get(it['id']),
          'assignee': it.get('assignee'),   # R9168: a member's card: waits for their runner, not this daemon
          'authorized_quotes': authorized.get(it['id'], []),   # R10271
          'people': task_people(items, it),                    # R10270: the Mine / All switch
-         'progress': _progress(followups(items, it, cands=mine))}
+         'progress': _progress(followups(items, it, cands=mine), plan_memo(snap))}
     c['stage'] = task_stage(c)
     c['bucket'] = task_bucket(c)
     return questions, c
 
 
-def _sub_status(s):
+def plan_memo(snap):
+    """R16254: {(repo, plan id): its plan branch still there} for one snapshot (plans.merged_into / pending_line)."""
+    m = getattr(snap, '_plan_memo', None)
+    if m is None:
+        m = {}
+        try:
+            snap._plan_memo = m
+        except AttributeError:
+            pass
+    return m
+
+
+def _sub_status(s, memo=None):
     """R2537: one sub-item's completion status, at a glance: done / cancelled / needs_you (it asked the user
-    and waits for an answer) / waiting (on a restart, a merge, another item) / working / queued."""
+    and waits for an answer) / waiting (on a restart, a merge, another item) / working / queued.
+    R16254: in_plan = done, merged into its plan's branch, which has not gone live yet."""
     st = s['state']
     am = awaiting_merge(s)        # R8198: delivered, its branch not merged yet
     if am:
         return 'merge_failed' if am == 'failed' else 'awaiting_merge'
+    if st == 'done' and plans.merged_into(s, memo):
+        return 'in_plan'
     if st in ('done', 'cancelled'):
         return st
     w = s.get('waiting') or {}
@@ -316,7 +332,7 @@ def _sub_status(s):
     return 'working' if st == 'claimed' else 'queued'
 
 
-def _progress(subs):
+def _progress(subs, memo=None):
     """R1987/R2537: the progress of a task with sub-items (children / follow-ups): how many are done, and each
     one's status so every sub-item's completion shows at a glance (not just the live ones). None without
     sub-items. `live` kept for the stage logic (a done task is still Working while a follow-up runs)."""
@@ -324,7 +340,7 @@ def _progress(subs):
         return None
     fin = [s for s in subs if s['state'] in ('done', 'cancelled')]
     return {'done': len(fin), 'total': len(subs),
-            'items': [{'id': s['id'], 'to': s['to'], 'status': _sub_status(s)} for s in subs],
+            'items': [{'id': s['id'], 'to': s['to'], 'status': _sub_status(s, memo)} for s in subs],
             'live': [{'id': s['id'], 'to': s['to'], 'state': 'waiting' if s.get('waiting') else s['state']}
                      for s in subs if s['state'] in LIVE]}
 
@@ -333,6 +349,7 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by,
     """One full task card (tasks): the light card's fields plus timeline, thread, route, claim, children."""
     items = snap.items
     timeline = []
+    plan = plans.plan_id((it.get('merge') or {}).get('base'))
     for e in snap.item_events(it['id']):
         if e['op'] == 'post':
             continue
@@ -348,7 +365,8 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by,
                            f'merge dropped: {_clip(e.get("reason"), 200)}'
                            + (f' (superseded by {e["superseded_by"]})' if e.get('superseded_by') else '')
                            if e.get('state') == 'dropped' else
-                           'merged into the base' + (f'; after-merge step posted as {e["followup"]}'
+                           # R16254: a plan's card lands in the plan's branch, not in base
+                           (f'merged into plan {plan}' if plan else 'merged into the base') + (f'; after-merge step posted as {e["followup"]}'
                                                      if e.get('followup') else '')),
                  'note': f'note: {_clip(e.get("text"), 300)}' if not e.get('child') else f'result of {e["child"]}: {_clip(e.get("text"), 600)}',
                  }.get(e['op'], e['op'])
@@ -371,7 +389,7 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by,
                           'title': x['title'], 'body': _clip(x.get('body'), 600), 't': x['t'],
                           'state': x['state'], 'result': x.get('result'), 'rounds': result_view(x)})
     children = [{'id': c, 'to': items[c]['to'], 'state': items[c]['state'], 'title': items[c]['title'],
-                 'status': _sub_status(items[c]),  # R2537: done / working / needs_you / waiting / queued
+                 'status': _sub_status(items[c], plan_memo(snap)),  # R2537: done / working / needs_you / waiting / queued
                  # R2282: a question to the user; its result is the user's own answer, not an instance's
                  'asks_user': items[c].get('kind') == 'request' and items[c]['to'] in ('user', 'human'),
                  # R5473: a cancelled question's result is the cancel reason, not your answer
@@ -407,7 +425,10 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by,
         'rounds': result_view(it),       # R9109-4: what the page draws of the result
         'timeline': timeline, 'notes': notes, 'questions': questions, 'thread': thread,
         'superseded': chosen_from, 'commits': gittrack_lines(it),
-        'merge_info': _merge_info(it),   # R8198: the branch, the repair item, the --after-merge step and card
+        'merge_info': _merge_info(it, plan_memo(snap)),   # R8198: the branch, the repair item, the --after-merge step and card
+        # R16254 (R16191): a plan card whose changes are not live yet: the cards it waits on (plans.pending_line)
+        'plan': plans.pending_line(items, it['id'], on=bool((snap.dpol or {}).get('plan_branches')),
+                                   memo=plan_memo(snap)),
         'queue': qlines.get(it['id']) if it['state'] == 'open' and not snap.is_unrouted(it) else None,
         'children': children,
         'read': has_read(it, reader, joined),
@@ -415,13 +436,15 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by,
 
 
 
-def _merge_info(it):
+def _merge_info(it, memo=None):
     """R8198: where a done card's branch stands, for its card: {state pending|failed|merged, branch, fix,
     after_merge, followup}; None when it was done with nothing to merge."""
     m = it.get('merge')
     if not m:
         return None
     return {'state': m.get('state'), 'branch': m.get('branch'), 'fix': m.get('fix'),
+            'plan': plans.plan_id(m.get('base')),    # R16254: it lands in this plan's branch, not in base
+            'in_plan': plans.merged_into(it, memo),  # R16254: merged there, the plan not live yet
             'after_merge': it.get('after_merge'), 'followup': m.get('followup'),
             'reason': m.get('reason'), 'superseded_by': m.get('superseded_by')}     # R8746: state dropped
 
@@ -792,11 +815,14 @@ def merge_status(snap, it):
     """R747: where the commit a waiting item names stands -> merged (on master) | merging (its branch is in the
     running merge train) | failed (R13204: the merge queue failed it and posted a repair card, merge.fix) |
     queued (not on master yet: the merge queue takes it once its instance is idle) | missing (never landed, see
-    R579) | unknown (R12137) | None (no commit, or the daemon has not checked it yet)."""
+    R579) | unknown (R12137) | in_plan (R16254: in its plan's branch, which is not in master yet) | None (no commit,
+    or the daemon has not checked it yet)."""
     w = it.get('waiting') or {}
     m = it.get('merge') or {}
     if not (w.get('commit') or m):
         return None
+    if plans.merged_into(it, plan_memo(snap)):     # first: not on master is as it should be, not 'missing'
+        return 'in_plan'
     if _wait_set(snap, 'unknown', it):     # R12137: nothing exact can be said: listed, never guessed
         return 'unknown'
     if _wait_set(snap, 'missing', it):
@@ -906,6 +932,8 @@ def restart_when(snap, it, proc):
     the auto-restart hold (restart_why: 'auto-restart at HH:MM …') once its commit is merged, 'timer starts after
     merge' before, 'restart on the next tick' when nothing holds it any more."""
     ms = merge_status(snap, it)
+    if ms == 'in_plan':        # R16254: no restart loads it before the whole plan is in master
+        return f'after plan {plans.plan_id(it["merge"]["base"])} goes live'
     if ms in ('queued', 'merging'):
         return next_round(snap, queued=ms == 'queued') or 'timer starts after merge'
     return restart_why(snap, proc, merging=False) or (proc == 'console' and _console_who(snap)) or 'restart on the next tick'
@@ -1067,7 +1095,7 @@ def queue_lines(snap):
 
 
 _MERGE_LABEL = {'merged': 'merged', 'merging': 'merging', 'queued': 'queued to merge', 'missing': 'commit not in master',
-                'unknown': 'cannot tell'}
+                'unknown': 'cannot tell', 'in_plan': 'merged into plan, not live'}
 
 
 def wait_short(snap, it):

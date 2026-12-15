@@ -10,6 +10,8 @@ base as before. Plans are independent: one plan's branch never carries another's
 The daemon policy `plan_branches` turns it on (daemon/core_starts: the worktree a fresh instance gets; the merge
 queue groups a train by its (repo, base), and lands a train whose base is a plan branch with `git update-ref`,
 since the main checkout stays on base). No git here: board items only, plus ensure_branch."""
+import os
+
 from .thread_context import makes_plan, rounds
 
 PREFIX = 'plan/'
@@ -91,6 +93,80 @@ def status(items, pid):
     plan = items.get(pid)
     ready = bool(plan) and plan['state'] == 'done' and not block
     return {'ready': ready, 'blocking': block, 'waiting_user': [i for i in block if _on_user(items[i])]}
+
+
+def has_branch(repo, pid):
+    """R16254: whether repo `repo` still has the branch plan/<pid>, read from its ref files (no git: the console
+    asks this on every state build). False once the plan landed (R16253 deletes the branch then); None when `repo`
+    is not a git checkout this machine can read (cannot tell)."""
+    if not repo:
+        return None
+    gd = os.path.join(repo, '.git')
+    try:
+        if os.path.isfile(gd):           # a worktree / submodule: `gitdir: <dir>`, refs live in its commondir
+            with open(gd, encoding='utf-8') as f:
+                gd = os.path.join(repo, f.read().strip().partition('gitdir:')[2].strip())
+            cd = os.path.join(gd, 'commondir')
+            if os.path.isfile(cd):
+                with open(cd, encoding='utf-8') as f:
+                    gd = os.path.join(gd, f.read().strip())
+        if not os.path.isdir(gd):
+            return None
+        ref = 'refs/heads/' + branch(pid)
+        if os.path.isfile(os.path.join(gd, *ref.split('/'))):
+            return True
+        packed = os.path.join(gd, 'packed-refs')
+        if os.path.isfile(packed):
+            with open(packed, encoding='utf-8', errors='replace') as f:
+                return any(line.split()[1:2] == [ref] for line in f if not line.startswith(('#', '^')))
+        return False
+    except OSError:
+        return None
+
+
+def _branch_left(repo, pid, memo):
+    """has_branch, with "cannot tell" read as still there (not live yet is the safe thing to say)."""
+    key = (repo, pid)
+    if memo is not None and key in memo:
+        return memo[key]
+    v = has_branch(repo, pid) is not False
+    if memo is not None:
+        memo[key] = v
+    return v
+
+
+def merged_into(it, memo=None):
+    """R16254: the plan card id when `it` is merged into its plan's branch and that branch has not gone into base yet
+    (its merge record's base is plan/<P>, state merged, the branch still there), else None. The console then says
+    "merged into plan P (not live)" instead of a merge that is live. `memo`: {(repo, P): branch still there}."""
+    m = it.get('merge') or {}
+    pid = plan_id(m.get('base'))
+    if not pid or m.get('state') != 'merged':
+        return None
+    return pid if _branch_left(m.get('repo'), pid, memo) else None
+
+
+def pending_line(items, pid, on=False, memo=None):
+    """R16254 (R16191): what the console shows on plan card `pid` while its changes are not live yet ->
+    {'ready', 'blocking': its unsettled cards (status) not waiting for the user, without the plan card itself unless
+    it is the only one, 'waiting_user', 'branch'}. None when: it is not a plan; none of its cards went to the plan
+    branch and plan branches are off (`on`: policy plan_branches) or it has no card but itself; or it landed already
+    (every repo its cards merged into has lost plan/<pid>: R16253 deletes the branch once it is in base)."""
+    it = items.get(pid)
+    if not is_plan(it, items):
+        return None
+    ids = members(items, pid)
+    name = branch(pid)
+    repos = {(items[i].get('merge') or {}).get('repo') for i in ids
+             if (items[i].get('merge') or {}).get('base') == name}
+    if not repos and (not on or len(ids) < 2):
+        return None
+    if repos and not any(_branch_left(r, pid, memo) for r in repos):
+        return None
+    st = status(items, pid)
+    block = [i for i in st['blocking'] if i != pid] or st['blocking']
+    return {'ready': st['ready'], 'blocking': [i for i in block if i not in st['waiting_user']],
+            'waiting_user': [i for i in block if i in st['waiting_user']], 'branch': name}
 
 
 def ensure_branch(repo, pid, base, run):

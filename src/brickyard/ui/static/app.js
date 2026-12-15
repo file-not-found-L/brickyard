@@ -824,6 +824,7 @@ const OLD_BUCKETS = { unread: 'needs_you', cancelled: 'done', queued: 'in_progre
 // R747: where a waiting task's commit stands (views.merge_status): [label, badge class, tooltip]
 const MERGE_LABEL = {
   merged: ['merged', 'active', 'on master, loads at the next restart'], merging: ['merging', 'waiting', 'in this merge batch; goes into master once the full suite passes'],
+  in_plan: ['merged into plan (not live)', 'waiting', "in its plan's branch; goes into master with the whole plan (R16254)"],
   queued: ['queued to merge', 'question', 'not on master yet: the merge queue takes it once its instance is idle'],
   failed: ['merge failed', 'error', 'the merge queue could not land it; a repair card has it (R13204)'], missing: ['not merged', 'error', 'not on master, and no rewritten or redone commit found'],
   unknown: ['cannot tell', 'error', 'no exact record of the commit this card landed as: the daemon will not guess (R12137)'],
@@ -913,9 +914,19 @@ function fullCard(t) {
 }
 // R2537: a sub-item's completion status -> badge label + css class (b-<class>)
 const SUB_LBL = { done: 'done', cancelled: 'cancelled', working: 'working', queued: 'queued', waiting: 'waiting', needs_you: 'needs you',
-  awaiting_merge: 'awaiting merge', merge_failed: 'merge failed' };   // R8198
+  awaiting_merge: 'awaiting merge', merge_failed: 'merge failed',   // R8198
+  in_plan: 'merged into plan (not live)' };   // R16254
 const SUB_CLS = { done: 'done', cancelled: 'cancelled', working: 'running', queued: 'open', waiting: 'waiting', needs_you: 'question',
-  awaiting_merge: 'waiting', merge_failed: 'error' };
+  awaiting_merge: 'waiting', merge_failed: 'error', in_plan: 'waiting' };
+// R16254 (R16191): a plan card whose changes are not live yet (plans.pending_line): the cards it waits on, those that
+// wait for your answer named apart; '' once it landed
+function planLine(p) {
+  if (!p) return '';
+  const ids = l => l.map(i => cardLinks(esc(i))).join(', ');
+  const w = [p.blocking.length ? `waiting on ${ids(p.blocking)}` : '',
+    p.waiting_user.length ? `<b>waiting on your answer: ${ids(p.waiting_user)}</b>` : ''].filter(Boolean).join(' · ');
+  return `<div class="meta">plan: ${p.ready ? 'landing with the next train' : 'not live yet' + (w ? ': ' + w : '')}</div>`;
+}
 function subBadge(status, member) { return (status === 'queued' && member) ? memberBadge(member) : badge(SUB_LBL[status] || status, SUB_CLS[status]); }
 // R9168; R14501: red when the board service says that member's executor is offline / never came (queue.executor)
 function memberBadge(m, ex) {
@@ -943,6 +954,7 @@ function taskCard(t, drawer) {
   const stateBadge = (state === 'queued' && t.assignee) ? memberBadge(t.assignee, t.queue && t.queue.stuck && t.queue.executor) : state === 'queued' ? badge('queued', 'open')
     : (state === 'done' && t.merge === 'pending') ? badge('delivered · awaiting merge', 'waiting')
     : (state === 'done' && t.merge === 'failed') ? badge('delivered · merge failed', 'error')
+    : (state === 'done' && t.in_plan) ? badge(`merged into plan ${t.in_plan} (not live)`, 'waiting')   // R16254
     : (state === 'waiting' && t.waiting.verifying) ? badge('delivered · verifying', 'done')
     : t.kind === 'notice' ? '' : badge(state);   // R2053: a notice stays 'open' forever: no state badge
   const own = t.own !== false;
@@ -972,6 +984,7 @@ function taskCard(t, drawer) {
     const rows = (pg.items || []).map(s => `<a href="#sub-${esc(t.id)}-${esc(s.id)}"><b>${esc(s.id)}</b></a> ${subBadge(s.status)}`).join(' · ');
     out.push(`<div class="meta progress">subtasks ${pg.done}/${pg.total} done${rows ? ' · ' + rows : ''}</div>`);
   }
+  out.push(planLine(t.plan));
   if (fu.length) out.push(`<div class="meta">${badge('follow-up', 'claimed')} you answered ${fu.map(f => `<b>${esc(f.id)}</b>`).join(', ')}; waiting for <b>${esc(fu[0].from)}</b> to act on it</div>`);
   if (t.quoted && t.quoted.length) out.push(quotedHtml(t));
   else if (t.text && t.text.trim() !== t.title.trim()) {
@@ -1020,6 +1033,7 @@ function taskCard(t, drawer) {
   const mi = t.merge_info;   // R8198: where the delivered branch stands, and the step the board runs after it lands
   if (mi && t.state === 'done') {
     const where = mi.state === 'failed' ? `merge failed${mi.fix ? `, repair in ${esc(mi.fix)}` : ''}`
+      : mi.in_plan ? `merged into plan ${cardLinks(esc(mi.in_plan))} (not live)`   // R16254
       : mi.state === 'merged' ? 'merged into the base'
       : mi.state === 'dropped' ? `not merged (dropped${mi.superseded_by ? `, superseded by ${esc(mi.superseded_by)}` : ''}): ${esc(mi.reason || '')}`   // R8746
       : 'delivered, waiting for the merge queue to land it';
