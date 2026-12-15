@@ -10,6 +10,15 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-15 (GitHub `3878b84` → `14c964c`; 7 commits, 28 files, +1044 / −766 lines)
+- ab publish --tag vX.Y.Z: one annotated tag on the remote branch tip, for a user's item (the user's R13816=A) (`f87b580`)
+- gate_waits no longer re-parses rolled action-log day files each tick (`efdc868`)
+- mark worktree released only when its folder is gone (`b9b5387`)
+- tests never write the real global policy file outside conftest (`5b614f3`)
+- Plan rule's root-cause trigger also fires on a question back or an instance granting the fault; brief limits become a fixed budget (`93b2ccf`)
+- brief says each rule once: drop the head's 'you end when it is handed in', 'ab post prints how to wait', the split step's 'its output says how to go on', wait's --fields-file, the long done pointer, 'a refusal names the JSON path'; knowledge pointer names 'knowledge rules' only without the hook; Thread so far header drops 'ab show for the rest'; brief limits lowered to the new lengths (`2da4bf6`)
+- daemon status shows the current step and idle wake time instead of the last tick's age (`14c964c`)
+
 ### 2026-12-14 (GitHub `b26459c` → `61c661c`; 52 commits, 98 files, +8374 / −1252 lines)
 - the owner executor is started and kept: daemon tick (beside the board service), daemon start / watchdog (ownerexec.ensure); it runs under a launcher and restarts on new code (Keeper.restart_due), stops on terminate / policy owner_executor off / no daemon for 10m (Keeper.should_stop, power.terminate -> ownerexec.stop); restart:daemon is met once the daemon and the owner executor both run the commit (headclock.plan_restart_waits, loaded.check_now); the executor's pause wakes on an instance process exit (procwatch, cli._executor_wait); the console's Daemon card shows it and its last tick (`02037c3`)
 - merge queue: not_found() also reads pytest 'ERROR: file or directory not found: <file>' (a test file the branch adds), on top of R14830's probe; rebased onto master (R14849) (`1c28d7c`)
