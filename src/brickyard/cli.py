@@ -657,7 +657,10 @@ def main(argv=None):
                 raise BoardError(_USER_WAIT_NO_CARD.format(id=a.id))
             extra = gittrack.at_done(it0, autocommit_left=not getattr(a, 'no_autocommit', False),
                                      shared=gittrack.shared_repos(items, it0)) if mine else {}
-            merge = gittrack.merge_record(extra.get('commits'))      # R8198: shown once the card closes
+            # R16438: a repair card waiting on a question or a sub-card has not handed its branch in yet
+            handed = not it0.get('repairs') or any(x.startswith(('restart:', 'merges:', 'count:')) for x in on)
+            merge = gittrack.merge_record(extra.get('commits'),      # R8198: shown once the card closes
+                                          repair=bool(mine and it0.get('repairs'))) if handed else None
             if merge:
                 extra = dict(extra, merge=merge)
             if a.rewrite:          # R6617
@@ -703,7 +706,7 @@ def main(argv=None):
             mine = it['state'] == 'claimed' and it['instance'] == inst
             extra = gittrack.at_done(it, autocommit_left=not a.no_autocommit,
                                      shared=gittrack.shared_repos(items, it)) if mine else {}
-            merge = gittrack.merge_record(extra.get('commits'))      # R8198
+            merge = gittrack.merge_record(extra.get('commits'), repair=bool(mine and it.get('repairs')))     # R8198
             if merge:
                 extra = dict(extra, merge=merge)
             step = (a.after_merge or '').strip()

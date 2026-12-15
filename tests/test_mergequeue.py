@@ -195,15 +195,15 @@ class MergeBranchTest(unittest.TestCase):
         self.assertEqual(git('-C', self.wt, 'status', '--porcelain'), '')
         title, body = mergequeue.item_text({'id': 'i1', 'name': 'fam/w#1'}, self.info, res)
         self.assertIn('a.txt', title)
-        self.assertIn('cherry-pick', body)
+        self.assertNotIn('cherry-pick', body)       # R16438: the repair's branch has the commits
 
     def test_conflict_item_says_fix_in_place(self):
-        """R769: the fix is a rebase in the failed branch's own worktree; cherry-pick only as the fallback."""
+        """R769, R16438: the fix is a rebase in the worktree it is given, which has the failed commits."""
         commit(self.repo, 'a.txt', 'master side\n')
         commit(self.wt, 'a.txt', 'branch side\n')
         res = mergequeue.merge_branch(self.info)
         _, body = mergequeue.item_text({'id': 'i1', 'name': 'fam/w#1'}, self.info, res)
-        self.assertIn(f'git -C {self.wt} rebase master', body)
+        self.assertIn('git -C <wt> rebase master', body)
         self.assertIn('rebase --continue', body)
 
     def test_conflict_item_names_both_sides(self):

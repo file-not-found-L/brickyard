@@ -19,6 +19,8 @@ another's commit (and in its Rewind). With `worktrees` in policy.json the daemon
   owner has ended (core.take_worktree), rebases it onto base there and fixes it, like a GitHub merge queue /
   bors / GitLab merge train: one branch, no redo in a second worktree that the first one is left behind by.
   `rerere.enabled` is set on the repo then, so a resolved conflict is replayed when it comes back.
+  Its owner still there (or the worktree gone): a worktree of its own, whose branch starts from the failed
+  branch's tip, not from base (core_starts.repair_next, R16438): landing the repair lands the card it repairs.
 - end (stopped / failed, not handed to a successor): removed (`worktree remove` + `branch -D`) only when its
   branch's content is in base (content_in, R11095-4) and it has no uncommitted changes, or every card its
   instance worked on is settled: done and merged, or cancelled (R12436; then uncommitted changes go with it,
@@ -170,15 +172,17 @@ def git(args, cwd=None, timeout=60, env=None):
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
-def create(cfg, inst, wl, run=git):
-    """-> worktree info dict. Raises RuntimeError when git refuses."""
+def create(cfg, inst, wl, run=git, start=None):
+    """-> worktree info dict. Raises RuntimeError when git refuses. `start` (R16438): the commit the branch starts
+    from instead of base (a repair card: the failed branch's tip), kept in the info."""
     short = inst.replace('-', '')[:8]
     path = os.path.join(cfg['dir'], cfg['name'].format(short=short, workload=wl))
     branch = cfg['branch'].format(short=short, workload=wl)
-    rc, out = run(['-C', cfg['repo'], 'worktree', 'add', '-b', branch, path, cfg['base']])
+    rc, out = run(['-C', cfg['repo'], 'worktree', 'add', '-b', branch, path, start or cfg['base']])
     if rc != 0:
         raise RuntimeError(f'git worktree add {path} failed: {out[-300:]}')
-    return {'path': _posix(path), 'branch': branch, 'base': cfg['base'], 'repo': _posix(cfg['repo'])}
+    info = {'path': _posix(path), 'branch': branch, 'base': cfg['base'], 'repo': _posix(cfg['repo'])}
+    return dict(info, start=start) if start else info
 
 
 def env(info):
@@ -265,7 +269,7 @@ def release(info, run=git, dirty_ok=False, patch_dir=None):
     dirty = len(out.strip().splitlines()) if out.strip() else 0
     if dirty and not dirty_ok:
         return False, f'kept worktree {path}: {dirty} uncommitted change(s) on {info["branch"]}'
-    if not in_base(info, run):
+    if not in_base(info, run) and not untouched(info, run):
         return False, f'kept worktree {path}: branch {info["branch"]} has commits not merged into {info["base"]}'
     saved = ''
     if dirty and patch_dir:
@@ -435,6 +439,12 @@ def content_in(repo, base, ref, run=git):
     if rc != 0:
         return None
     return out.split()[0] == tree.strip()
+
+
+def untouched(info, run=git):
+    """R16438: a repair card's branch with nothing on it but the failed branch it started from."""
+    rc, out = run(['-C', info['repo'], 'rev-parse', '--verify', '-q', info['branch']])
+    return bool(info.get('start')) and rc == 0 and out.strip() == info['start']
 
 
 def in_base(info, run=git):

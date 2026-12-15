@@ -44,6 +44,7 @@ from .board_base import (  # noqa: F401
     is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX, member_wait)
 from . import board_cycle
 from . import board_overlap as overlap
+from . import board_repair as repair
 
 
 _LOG_SHARED = {}          # R15797: normcase(board.jsonl) -> (st_ino, bytes consumed, last bytes before that, events)
@@ -297,6 +298,13 @@ class Board:
         snap = self.snapshot()['items']
         items = {k: dict(v, children=[]) for k, v in snap.items()}   # shallow; deep-copied on first event
         owned = set()
+
+        def own(iid):                        # R16438: another item than the event's, about to be written
+            if iid in snap and iid not in owned:
+                items[iid] = dict(json.loads(json.dumps(snap[iid])), children=[])
+                _new_words(items[iid])
+                owned.add(iid)
+            return items[iid]
         for e in events:
             inst = e.get('instance')
             if inst:
@@ -329,6 +337,8 @@ class Board:
                 }
                 if e.get('discuss'):                # R7652: Discuss only (board_base.is_discuss)
                     items[e['id']]['discuss'] = True
+                if e.get('repairs'):                # R16438: the repair card of a failed merge (board_repair)
+                    repair.tag(items, own, e['id'], e['repairs'])
                 if e.get('needs_changes'):          # R14079: the answer box asks for Allow changes
                     items[e['id']]['needs_changes'] = True
                 if e.get('hands_over') in items:    # R3056: a forward item takes the answer to that question
@@ -413,7 +423,8 @@ class Board:
                 if e.get('recheck'):        # R2388: closed as delivered; its recheck runs on as a monitor
                     it['recheck'] = dict(e['recheck'], fired=None)
                 if e.get('merge'):          # R8198: delivered on a branch the merge queue has not landed yet
-                    it['merge'] = dict(e['merge'], state='pending', t=e['t'])
+                    it['merge'] = dict(e['merge'], state='pending', t=e['t'], handed_t=e['t'])
+                    repair.share(items, own, it, e['t'])
                 if e.get('after_merge'):    # R8198: the step the board hands on once that branch lands
                     it['after_merge'] = e['after_merge']
                 if e.get('delivery'):       # R9163: a member's branch + commit on GitHub (memberwork.done)
@@ -422,14 +433,20 @@ class Board:
                     it['timing'] = dict(e['timing'])
             elif op == 'merge':              # R8198: where the delivered branch stands (Board.mark_merge)
                 it['merge'] = dict(it.get('merge') or {}, state=e['state'], t=e['t'],
-                                   fix=e.get('fix') or ((it.get('merge') or {}).get('fix') if e['state'] == 'dropped' else None),
+                                   fix=e.get('fix') or (it.get('merge') or {}).get('fix'),
                                    followup=e.get('followup') or (it.get('merge') or {}).get('followup'),
                                    # R12135: the base commit that landed it, written once, with 'merged'
                                    landed=e.get('landed') or (it.get('merge') or {}).get('landed'))
                 if e.get('base'):            # R16253: its plan's branch went into base (Board.land_plan)
                     it['merge'].update(base=e['base'], plan=e.get('plan'))
-                if e['state'] == 'dropped':  # R8746: given up on (ab merge drop / its repair card cancelled)
+                if e['state'] == 'dropped':  # R8746: given up on (ab merge drop)
                     it['merge'].update(reason=e.get('reason'), by=e.get('by'), superseded_by=e.get('superseded_by'))
+                elif e['state'] == 'merged':
+                    repair.land(items, own, it)
+                elif e.get('fix') in items:  # R16438: a log from before the `repairs` field has the tag here
+                    repair.tag(items, own, e['fix'], repair.origins_of(items, [it['id']]))
+                    if items[e['fix']]['state'] not in LIVE:       # closed and compacted: its events come no more
+                        repair.share(items, own, items[e['fix']], e['t'])
             elif op == 'recheck_fired':      # R2388: the recheck's data is in (or its deadline passed): card posted
                 if it.get('recheck'):
                     it['recheck']['fired'] = {'t': e['t'], 'why': e.get('why'), 'card': e.get('card')}
@@ -449,7 +466,8 @@ class Board:
                 if 'commits' in e:       # R2708: a task delivered by `ab wait` (merges:/restart:) records them here
                     it['commits'] = _merge_commits(it.get('commits'), e['commits'])
                 if e.get('merge'):       # R8198: see done; shown once the card is closed
-                    it['merge'] = dict(e['merge'], state='pending', t=e['t'])
+                    it['merge'] = dict(e['merge'], state='pending', t=e['t'], handed_t=e['t'])
+                    repair.share(items, own, it, e['t'])
                 if e.get('delivery'):    # R14600: a member's restart wait hands its branch in (memberwork.wait)
                     it['delivery'] = dict(e['delivery'])
             elif op == 'wait_deadline':      # R2353: a deadline set on a wait already parked (from its start)
@@ -478,6 +496,7 @@ class Board:
                 it['git_error'] = e['git_error']
             elif op == 'cancel':
                 it.update(state='cancelled', result=e.get('reason'), closed_t=e['t'], cancel_by=e.get('instance'))
+                repair.share(items, own, it, e['t'])     # R16438: a repair called off gives the merge up
             elif op == 'read':
                 if e['by'] not in it['readers']:
                     it['readers'].append(e['by'])
@@ -543,8 +562,9 @@ class Board:
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None, wait=False,
              options=(), recommend=None, parent=None, route=None, model=None, trigger=None,
              hands_over=None, origin=None, modify=None, cross_family=False, effort=None, discuss=False,
-             assignee=None, touches=None, needs_changes=False):
-        """`needs_changes` (R14079, `ab post --needs-changes`): a worker's question to the user whose every
+             assignee=None, touches=None, needs_changes=False, repairs=None):
+        """`repairs` (R16438, the daemon's own cards only): the cards whose failed merge this one repairs (board_repair).
+        `needs_changes` (R14079, `ab post --needs-changes`): a worker's question to the user whose every
         answer means changing code; the console marks its answer box "tick Allow changes" (an answer without it
         authorizes nothing). Kept only on a request to a person from a non-person, dropped on a Plan card's question.
         `touches` (R13205): the repo paths this card will change (`ab post --touches`); [] = no code; None =
@@ -587,6 +607,8 @@ class Board:
               'type': type, 'wait': bool(wait)}
         if urgent:
             ev['urgent'] = True
+        if repairs and frm == 'daemon' and not instance:
+            ev['repairs'] = list(repairs)
         if model:
             ev['model'] = str(model)
         if effort:   # R4221: the effort picked for it in the console (like model)
@@ -717,6 +739,9 @@ class Board:
                 raise BoardError(f'{item_id} is not a card a worker takes; only those are assigned')
             if it['state'] not in LIVE:
                 raise Conflict(f'{item_id} is {it["state"]}; only a live card is assigned')
+            if member and it.get('repairs'):      # R16438: its branch starts from one only this machine has
+                raise BoardError(f'{item_id} repairs the merge of {", ".join(it["repairs"])}: the failed branch is on '
+                                 f'the owner\'s machine, so it stays with the owner\'s daemon')
             own = (it.get('trigger') or {}).get('member')
             if own and own == it.get('assignee') and (member or None) != own:
                 # R9168 (the user, R9104): no taking over a member's own card; the owner posts a card of their own

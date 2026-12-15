@@ -7,10 +7,10 @@ from ..board import AUTO, is_discuss, may_modify
 from ..control.common import iso
 from ..control.reconcile import decide
 from ..handoff import PRED_ENV, handoffs, successor_pending
-from .. import knowledge as kn
+from .. import board_repair, knowledge as kn
 from ..accounts import CLI_DEFAULT_MODEL
-from . import briefs, worktrees
-from .policy import CLASS_OF_KIND
+from . import briefs, mergequeue, worktrees
+from .policy import CLASS_OF_KIND, read_policy_raw
 from .registry import plan_limit_current, runtime_dir
 from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, MODEL_BLOCK_S, RESIDENT_KEYS, _posix, plan_dir_for)
 
@@ -350,6 +350,32 @@ class StartSteps:
                 return it, rec
         return None
 
+    def repair_next(self, wl):
+        """R16438: -> (item, its failed merge record) when the oldest ready item that may modify (the one preclaim
+        takes) is a repair card whose origin still awaits its merge (board_repair); else None. merge_fix, the
+        failed branch's own worktree, goes first."""
+        cands = [i for i in sorted(self.ready(wl), key=lambda i: i['seq']) if may_modify(i)]
+        m = board_repair.to_repair(self.items, cands[0]) if cands else None
+        return (cands[0], m) if m else None
+
+    def repair_worktree(self, wl, inst, m):
+        """R16438: a worktree for the repair of failed merge record `m`: its own branch, started from the failed
+        branch's tip (the last recorded commit when the branch is gone), never from base: it then has the change of
+        the card it repairs. RuntimeError when neither is there."""
+        from .. import plans
+        raw = read_policy_raw(self.family_dir)
+        cfg = worktrees.config(self.pol, raw if isinstance(raw, dict) else {}, wl)
+        if not cfg:
+            return None
+        tip = next((t for t in (mergequeue._sha(self.git, m['repo'], ref) for ref in
+                                [m['branch']] + list(m.get('shas') or [])[-1:]) if t), None)
+        if not tip:
+            raise RuntimeError(f'the failed branch {m["branch"]} and its commits are gone from {m["repo"]}')
+        root, pid = cfg['base'], plans.plan_id(m.get('base'))
+        info = worktrees.create(dict(cfg, repo=m['repo'], base=m.get('base') or root), inst, wl, run=self.git,
+                                start=tip)
+        return dict(info, plan=pid, root=root) if pid else info
+
     # ------------------------------------------------------------ 3/4. proposals
     def proposals(self, kinds=None):
         """Act on the reconcile proposals (all, or only `kinds`: the owner's executor takes start / scale, R14808)."""
@@ -673,9 +699,10 @@ class StartSteps:
         ro = None if fix else self.unauthorized_start(wl, pred, will_pre)
         # R14569: on a member's executor a fresh instance's worktree is its card's (ab/<id>): made once it is claimed
         per_card = self.member_exec and src is None
+        fork = self.repair_next(wl) if will_pre and src is None and not ro and not per_card else None     # R16438
         if not self.dry and not ro and not per_card:
             try:
-                wt = self.take_worktree(wl, inst, src)
+                wt = self.repair_worktree(wl, inst, fork[1]) if fork else self.take_worktree(wl, inst, src)
             except RuntimeError as e:   # no worktree, no start: it would edit a shared checkout (R261)
                 self.no_worktree(wl, inst, name, reason, e)
                 return None
@@ -684,7 +711,8 @@ class StartSteps:
         if will_pre:
             # R3556: an instance takes an item of its own kind only (with a worktree: one that may modify)
             # R16244: a worktree on a plan's branch takes a card of that plan only (plan_pick)
-            pre = self.preclaim(wl, inst, env, plan_dir, only=fix[0]['id'] if fix else None, modify=not ro,
+            pre = self.preclaim(wl, inst, env, plan_dir, only=(fix or fork)[0]['id'] if fix or fork else None,
+                                modify=not ro,
                                 plan=self.plan_pick(wt))
             if ro and not pre and pred is None:   # the unauthorized item went to someone else: start as any other
                 ro = None
@@ -711,6 +739,10 @@ class StartSteps:
                 worktrees.enable_rerere(wt['repo'], run=self.git)
                 self.log('worktree_adopted', workload=wl, instance=inst, owner=src['id'], item=fix[0]['id'],
                          branch=wt.get('branch'))
+            elif fork and wt and pre:
+                worktrees.enable_rerere(wt['repo'], run=self.git)
+                self.log('worktree_from_failed', workload=wl, instance=inst, item=fork[0]['id'],
+                         branch=wt.get('branch'), failed=fork[1]['branch'])
             if not pre and pred is None:   # R7216: every claim lost its race (or failed): no instance, the worktree goes back
                 self.unstart(wl, inst, name, reason, wt, src)
                 return None
@@ -740,7 +772,7 @@ class StartSteps:
                              'base': member_base(kn.knowledge_repo(plan_dir))}
                     env['AB_REMOTE'] = self.remote_file(inst, wt, kh, predecessor)   # R14555: + knowledge worktree
         wt_brief = dict(info=wt, merge_queue=bool(self.pol.get('merge_queue')),
-                        fix=fix[0]['id'] if fix else None) if wt else None
+                        fix=(fix or fork)[0]['id'] if fix or fork else None) if wt else None
         # R2049: the start skills, once the item and the worktree are known
         if ro:
             env['AB_MODIFY'] = 'no'     # as env_for gives it on later turns
@@ -909,13 +941,15 @@ class StartSteps:
         is ready or every claim lost its race; never raises (the instance then claims by itself).
         `only`: try just that item (R769: the [merge] item whose worktree it took over).
         `modify` (R3556): True / False = only items that may / may not modify (board.may_modify); None = any.
-        `plan` (R16244, plan_pick): only items of that plan (card_plan; '' = of none); Ellipsis = any."""
+        `plan` (R16244, plan_pick): only items of that plan (card_plan; '' = of none); Ellipsis = any.
+        R16438: a repair card only as `only`: its worktree starts from the failed branch (repair_next)."""
         from .. import gittrack
         from ..board import BoardError
         from ..itemview import cites_user_answer, item_lines, knowledge_related
         from ..knowledge import knowledge_dir
         cands = [i for i in sorted(self.ready(wl), key=lambda i: i['seq'])
                  if (modify is None or only or may_modify(i) == modify)
+                 and (only or not board_repair.to_repair(self.items, i))
                  and (only or plan is Ellipsis or (self.card_plan(i['id']) or '') == plan)]
         for it in ([i for i in cands if i['id'] == only] if only else cands[:3]):
             try:

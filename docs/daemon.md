@@ -433,8 +433,11 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   stack is `requeued` to the next round instead), a test failure
   (failed test names and the output's tail) or a refused merge becomes a request item (`[merge] …`; to the
   workload, a refused merge to the user). `merged` log lines carry `train` (branches in it) and `suite_runs`
-  (1 when it passed). The branch is not tried again until its tip changes; whoever takes the item redoes the
-  work in their own worktree (`cherry-pick`, now in the worktree git rights). While a branch is being merged
+  (1 when it passed). The branch is not tried again until its tip changes. The item is tagged
+  with the card it repairs (`repairs`, R16438; `board_repair.py`) and both have one merge record: the repair's
+  hand-in (`ab done`, or a wait on a restart) is the card's, so its landing marks both merged with the same commit,
+  and cancelling the repair gives the merge up. Whoever takes it gets the failed branch's worktree, or, while its
+  owner still holds that, a new one whose branch starts from the failed branch. While a branch is being merged
   its instance gets no turn (`merging` in the registry, with the branch tip it started from). A merge left by a
   process that is gone (the daemon restarted itself mid-merge) is finished as merged when that tip landed
   (`merge_recovered`), else dropped and retried (`merge_lost`). "Landed" / "merged" has one rule everywhere

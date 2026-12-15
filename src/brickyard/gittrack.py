@@ -111,6 +111,22 @@ def task_commits(repo, base, item_id):
     return out
 
 
+def branch_commits(env=None):
+    """R16438: what a repair card hands in: [[sha, subject], …] of everything on its worktree's branch beyond base,
+    whatever card a subject names (the branch starts from the failed one, board_repair). The branch is read, not
+    HEAD: in the middle of a rebase HEAD stands on base."""
+    env = os.environ if env is None else env
+    return [ln.split('\t', 1) for ln in _git(
+        env['AB_WORKTREE'], 'log', '--reverse', '--format=%H%x09%s', f'-{MAX_COMMITS}',
+        f'{env["AB_WORKTREE_BASE"]}..{env["AB_WORKTREE_BRANCH"]}').splitlines()]
+
+
+def _on_worktree(repo, env=None):
+    env = os.environ if env is None else env
+    return all(env.get(k) for k in ('AB_WORKTREE', 'AB_WORKTREE_BASE', 'AB_WORKTREE_BRANCH')) \
+        and _key(repo) == _key(env['AB_WORKTREE'])
+
+
 def at_claim(env=None):
     """Extra fields for the claim event."""
     if not enabled():
@@ -151,7 +167,8 @@ def at_done(item, autocommit_left=True, shared=()):
                     errs.append(f'{repo}: left uncommitted changes alone (another instance works in this repo)')
             elif autocommit_left:
                 autocommit(repo, item['id'], item.get('title') or '')
-            cs = task_commits(repo, sha, item['id'])
+            cs = branch_commits() if item.get('repairs') and _on_worktree(repo) else \
+                task_commits(repo, sha, item['id'])
             if cs:
                 commits[repo] = cs
         except Exception as e:
@@ -162,20 +179,26 @@ def at_done(item, autocommit_left=True, shared=()):
     return out
 
 
-def merge_record(commits, env=None):
+def merge_record(commits, env=None, repair=False):
     """R8198: the done / wait event's `merge` record when this task's commits sit on the instance's own worktree
     branch ($AB_WORKTREE*, set by the daemon), which the merge queue lands later: {repo, base, branch, path,
-    shas}. None when there is no worktree or no commit on it (the change is live already)."""
+    shas}. None when there is no worktree or no commit on it (the change is live already).
+    `repair` (R16438): a repair card with nothing left beyond base (base has the change already) still hands its
+    branch in, with base's tip as the commit it landed as: the card it repairs has landed there."""
     env = os.environ if env is None else env
     path = (env.get('AB_WORKTREE') or '').strip()
     if not path:
         return None
     mine = _key(path)
     shas = [sha for repo, cs in (commits or {}).items() if _key(repo) == mine for sha, _ in cs]
+    landed = None
     if not shas:
-        return None
-    return {'repo': env.get('AB_WORKTREE_REPO') or path, 'base': env.get('AB_WORKTREE_BASE') or 'HEAD',
-            'branch': env.get('AB_WORKTREE_BRANCH'), 'path': path, 'shas': shas}
+        if not repair or not _on_worktree(path, env) or branch_commits(env):
+            return None
+        landed = _git(path, 'rev-parse', env['AB_WORKTREE_BASE']).strip()
+    rec = {'repo': env.get('AB_WORKTREE_REPO') or path, 'base': env.get('AB_WORKTREE_BASE') or 'HEAD',
+           'branch': env.get('AB_WORKTREE_BRANCH'), 'path': path, 'shas': shas}
+    return dict(rec, landed=landed) if landed else rec
 
 
 def describe(commits):

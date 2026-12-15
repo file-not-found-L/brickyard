@@ -19,6 +19,7 @@ import os
 import threading
 
 from .. import wakeup
+from .. import board_repair
 from ..board import Conflict, merge_tracked
 from . import mergequeue
 
@@ -281,21 +282,9 @@ def apply_restart_waits(t, p):
             t.log('restart_waits_error', proc=proc, error=repr(e)[:200])
 
 
-# ------------------------------------------------------------------ merge_landings (R8198, R579, R8746, R9551)
-def repair_landed(t, fix):
-    """R16261: -> the commit base holds for the done repair card `fix` that has no merge record of its own: the
-    train that landed the worktree branch of the instance that handed it in, run after it closed; else None."""
-    if not fix or fix.get('state') != 'done':
-        return None
-    rec = t.reg.instances.get(fix.get('done_instance') or fix.get('instance') or '') or {}
-    last = rec.get('merge') or {}
-    if rec.get('merging') or last.get('status') != 'merged' or (last.get('t') or 0) < (fix.get('closed_t') or 0):
-        return None
-    return last.get('commit')
-
-
+# ------------------------------------------------------------------ merge_landings (R8198, R579, R9551, R16438)
 def plan_merge_landings(t):
-    """-> {'marks': [(kind, item, branch, fix)]}: kind 'merged' / 'dropped' / 'failed' (for 'merged', `fix` is the
+    """-> {'marks': [(kind, item, branch, fix)]}: kind 'merged' / 'failed' (for 'merged', `fix` is the
     commit base holds for it, or None: R12135). A dropped card is judged
     by the same rule (R11095-4: a drop only means "stop waiting"): merged once its content is in base."""
     items = t.board.fold()
@@ -316,9 +305,11 @@ def plan_merge_landings(t):
                 or ((t.reg.data.get('deliveries') or {}).get(it['id']) or {}).get('state') == 'merging'):
             continue    # R12135: its train runs; merge_done / delivery_done mark it with the commit it landed as
         last = max((r.get('merge') or {} for r in recs), key=lambda x: x.get('t') or 0, default={})
-        since = (last.get('t') or 0) >= (it.get('closed_t') or (it.get('waiting') or {}).get('t') or 0)
-        # R12135: the commit base holds for it, from the train of its branch that ran after it closed (or, still
-        # waiting, after its wait); None when its content got into base some other way (no train says which commit)
+        handed = m.get('handed_t') or it.get('closed_t') or (it.get('waiting') or {}).get('t') or 0
+        since = (last.get('t') or 0) >= handed
+        # R12135: the commit base holds for it, from the train of its branch that ran after it was handed in (by the
+        # card or its repair card: handed_t); None when its content got into base some other way (no train says
+        # which commit)
         landed = last.get('commit') if since and last.get('status') == 'merged' else None
         if landed:      # R12137: the train landed it as `landed`: merged, by the record, not by its content
             marks.append(('merged', it['id'], m.get('branch'), landed))
@@ -327,38 +318,22 @@ def plan_merge_landings(t):
             if mergequeue.card_merged(m['repo'], m.get('base') or 'HEAD', m['shas'], run=t.git):
                 marks.append(('merged', it['id'], m.get('branch'), landed))
             continue
+        if board_repair.being_repaired(items, it):
+            continue    # R16438: one record with its repair card: what that one hands in decides
         # R11095-4: the one rule: merging its commits into base would change nothing (however they got there)
-        fixm = (items.get(m.get('fix')) or {}).get('merge') or {}
-        fixed = m.get('state') == 'failed' and not fixm and repair_landed(t, items.get(m.get('fix')))
         if not m.get('shas') or mergequeue.card_merged(m['repo'], m.get('base') or 'HEAD', m['shas'], run=t.git):
-            marks.append(('merged', it['id'], m.get('branch'), landed))
-        elif fixed:
-            # R16261: the repair cherry-picked these commits into its own worktree; their subjects name this card,
-            # not the repair, so its done kept no commit and no merge record (gittrack.task_commits): the train of
-            # its instance's branch says which commit landed them. This card is landed as that commit.
-            marks.append(('merged', it['id'], m.get('branch'), fixed))
-        elif m.get('state') == 'failed' and fixm.get('state') == 'merged':
-            # R15023 (R14954 cause 1): the repair card exists to land this branch; it landed (rewritten in another
-            # worktree, so these commits never reach base as they are): this card is landed as the repair's commit
-            marks.append(('merged', it['id'], m.get('branch'), fixm.get('landed')))
-        elif m.get('state') == 'failed' and (items.get(m.get('fix')) or {}).get('state') == 'cancelled':
-            # R8746 B (game-family R1691/R1695): the repair was called off, so nothing will land this branch
-            marks.append(('dropped', it['id'], m.get('branch'), m.get('fix')))
+            marks.append(('merged', it['id'], m.get('branch'), m.get('landed')))
         elif since and last.get('status') in mergequeue.FAILED_STATES and m.get('state') == 'pending':
             marks.append(('failed', it['id'], m.get('branch'), last.get('item')))
     return {'marks': marks}
 
 
 def apply_merge_landings(t, p):
-    from ..board import AUTO
     for kind, iid, branch, fix in p['marks']:
         try:    # the board re-checks the card still awaits its merge (Conflict: someone marked it meanwhile)
             if kind == 'merged':
                 new = t.board.mark_merge(iid, 'merged', landed=fix)     # the 4th field: the landed commit
                 t.log('merge_landed', item=iid, branch=branch, followup=new, commit=fix)
-            elif kind == 'dropped':
-                t.board.drop_merge(iid, f'合并失败后修复卡 {fix} 已被取消，这个分支不会再合', 'daemon', AUTO)
-                t.log('merge_dropped', item=iid, branch=branch, fix=fix)
             elif kind == 'failed':
                 if ((t.board.fold().get(iid) or {}).get('merge') or {}).get('state') != 'pending':
                     continue

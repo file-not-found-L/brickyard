@@ -43,8 +43,9 @@ R769 (as GitHub merge queue, bors, GitLab merge trains do): the branch is fixed 
 second worktree that would leave the first behind: the new instance that takes the item gets the failed
 branch's worktree once its owner has ended (core.take_worktree), rebases it onto base, resolves, and the queue
 lands it again. The queue's own rebases run with rerere (replaying a resolution recorded in the repo). Only when
-the item goes to someone else (owner still live) is it cherry-picked; then the old worktree is removed once its
-content is in base (worktrees.content_in).
+its owner is still live does the repair get a worktree of its own, whose branch starts from the failed one
+(core_starts.repair_next); the old branch goes once the repair landed. R16438: the [merge] card is tagged with the
+card it repairs and shares its merge record (board_repair).
 
 Whether a card, a branch or a lost train is merged has one rule (R11095-4, worktrees.content_in): merging it into
 base would change nothing. It holds however the change got there; a Rewind of a rebased commit uses it too
@@ -1983,8 +1984,6 @@ def item_text(rec, info, res, items=None, how=None):
     br, base = info['branch'], info['base']
     st = res['status']
     commits = res.get('commits') or []
-    pick = f'`git -C <your worktree> cherry-pick {base}..{res.get("tip0") or res.get("tip") or br}`'
-    path = info['path']
     if st == 'conflict':
         title = f'[merge] {br} 和 {base} 冲突：{", ".join(res.get("files") or []) or "见正文"}'
         what = (f'合并队列把 {br}（{name} 的工作，{len(commits)} 个提交）rebase 到 {base} 时冲突，已 rebase --abort，'
@@ -1997,9 +1996,7 @@ def item_text(rec, info, res, items=None, how=None):
                  '不要只取自己一边；解完用 `git range-diff` 对照两边，确认对方的改动还在。\n'
                  '2) 两边目的本身矛盾（一个要 X，另一个要非 X），不存在同时满足两边的代码：不许自己选。'
                  '用 ab post --to user --kind request 把两边的条目和目的并排列出、给出选项，然后 ab wait <本卡> --on after:<问题卡>。\n'
-                 '若判定本方提交和对方已落地的是同一件事、用 rebase --skip 丢掉本方提交（R1963）：本方条目若在 '
-                 'ab wait --on restart:* --commit <被丢的提交> 上等，它永远等不到，要么把它的等待改指向对方提交'
-                 '（以本方条目的身份重新 ab wait … --commit <对方提交>），要么直接 ab done 本方条目并写明由对方哪个提交落地。')
+                 '若判定本方提交和对方已落地的是同一件事，用 rebase --skip 丢掉本方提交，再照常 ab done。')
     elif st == 'tests_failed':
         names = res.get('failed_names') or []
         q = res.get('quick')
@@ -2023,11 +2020,9 @@ def item_text(rec, info, res, items=None, how=None):
         title = f'[merge] {br} ff-only 合并被拒'
         what = f'合并队列把 {br}（{name} 的工作）rebase 并测试通过后，ff-only 合并进 {base} 被拒。'
     body = (what + _output_text(res, st == 'tests_failed') + (how or
-            f'怎么处理（R769，和 GitHub merge queue / bors 一样只修原分支）：{name} 结束后，守护进程会把 {path} '
-            f'交给接手这个条目的新实例（简报里写的工作树就是它）。在里面 `git -C {path} rebase {base}`，冲突就改文件、'
-            f'`git -C {path} add <文件>`、`git -C {path} rebase --continue`；测试没过就修好再 commit；跑相关测试文件后 '
-            f'ab done，合并队列会再合并这个分支，合进去后工作树自动删掉。\n'
-            f'只有你的工作树不是 {path} 时（例如 {name} 还没结束），才在你自己的 worktree 里用 {pick} 把提交拿过来再修；'
-            f'原条目的等待不用改：你的分支合进去后，守护进程把落地提交记成原条目的，它的 restart 等待按这个提交判断（R16261）。'
+            f'怎么处理：简报里给你的工作树（下面写作 <wt>）已经带着这个分支的全部提交，不用再复制。在里面 '
+            f'`git -C <wt> rebase {base}`，冲突就改文件、`git -C <wt> add <文件>`、`git -C <wt> rebase --continue`；'
+            f'测试没过就修好再 commit；跑相关测试文件后 ab done，合并队列会再合并，合进去后工作树自动删掉。\n'
+            f'本卡和原卡共用一份合并记录（R16438）：你的分支合进去，原卡就同时记成已合并；取消本卡，原卡的改动就不合了。'
             f'\n分支：{br}，worktree：{info["path"]}，实例：{name}（{rec["id"]}）。'))
     return title[:200], body

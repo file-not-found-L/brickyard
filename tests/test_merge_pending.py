@@ -7,13 +7,14 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 
 from brickyard import gittrack  # noqa: E402
-from brickyard.board import (AUTO, Board, Conflict, awaiting_merge, card_waits, deps_done,  # noqa: E402
+from brickyard.board import (AUTO, Board, BoardError, Conflict, awaiting_merge, card_waits, deps_done,  # noqa: E402
                              unmet_deps)
 from brickyard.ui.views_tasks import _sub_status, task_stage  # noqa: E402
 from test_board import Clock, ab, fields  # noqa: E402
@@ -305,7 +306,7 @@ class DaemonMergeLandingTest(Base):
         self.assertEqual(git('-C', self.repo, 'log', '--format=%s', '-1', 'master'), 'edit b.txt')
 
     def test_cancelled_repair_drops_the_merge(self):
-        # R8746 B: the repair card of a failed merge was cancelled: nothing will land the branch
+        # R8746 B, R16438: cancelling the repair card gives the merge up, with no step of the daemon in between
         a, wt = self.started()
         commit(self.repo, 'b.txt', 'master side\n')
         rid = self.done_on_branch(a, wt)
@@ -313,99 +314,183 @@ class DaemonMergeLandingTest(Base):
         self.acts(4)
         fix = self.board.fold()[rid]['merge']['fix']
         self.board.cancel(fix, AUTO, 'redone elsewhere')
-        self.acts(1)
         it = self.board.fold()[rid]
         self.assertIsNone(awaiting_merge(it))
         self.assertEqual(it['merge']['state'], 'dropped')
         self.assertIn(fix, it['merge']['reason'])
 
-    def test_merged_repair_redone_elsewhere_lands_the_card_and_frees_its_parent(self):
-        # R15023 (R14954 cause 1): the repair card rewrote the change in another worktree and merged it under its
-        # own name; the original commits never land as they are, yet the card is landed (as the repair's commit)
-        a, wt = self.started()
-        commit(self.repo, 'b.txt', 'master side\n')
-        par = self.board.post('request', 'scripts', 'user', 'sum up', modify=True)['id']
-        self.board.claim(par, 'scripts', 'p1')
-        rid = self.board.post('request', 'scripts', 'scripts', 'change b', parent=par, modify=True)['id']
-        self.board.wait(par, 'p1', [f'child:{rid}'], 'waiting for the change')
-        self.board.claim(rid, 'scripts', a)
-        sha = commit(wt, 'b.txt', 'branch side\n', msg=f'{rid}: edit b.txt')
-        self.board.done(rid, a, 'changed b', extra={'merge': {
-            'repo': self.repo, 'base': 'master', 'branch': self.inst(a)['worktree']['branch'], 'path': wt,
-            'shas': [sha]}})
-        self.rt.finish(a)
-        self.acts(4)
-        fix = self.board.fold()[rid]['merge']['fix']
-        self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'failed')
-        self.assertEqual(self.board.fold()[par]['waiting']['pending'], [f'child:{rid} (merge failed)'])
-        redo =commit(self.repo, 'b.txt', 'redone on master\n', msg=f'{fix}: redo the change')
-        f2 = self.board.fold()[fix]['instance']         # the instance the daemon started on the repair card
-        self.board.done(fix, f2, 'redone in another worktree', extra={'merge': {
-            'repo': self.repo, 'base': 'master', 'branch': 'brickyard/other', 'path': 'elsewhere', 'shas': [redo]}})
-        self.board.mark_merge(fix, 'merged', landed=redo)
-        self.acts(1)
-        items = self.board.fold()
-        self.assertIsNone(awaiting_merge(items[rid]))
-        self.assertEqual((items[rid]['merge']['state'], items[rid]['merge']['landed']), ('merged', redo))
-        self.board.settle()
-        self.assertFalse(self.board.fold()[par].get('waiting'))      # the parent no longer waits on child:rid
-
-    def test_repair_cherry_picked_into_its_own_worktree_lands_the_waiting_card(self):
-        # R16261 (R16228, R16035/R16044): the card waits on restart:daemon --commit A, its merge failed; the repair
-        # card cherry-picks A into its own worktree as B (subject still names the card, not the repair), so its
-        # done records no commit and no merge record; its train lands B. The card is landed as B and its restart
-        # wait is judged by B, not by A (which never reaches base).
-        from brickyard.daemon.loaded import card_loaded, restart_target
-        self.write_spec('| scripts | long | ai | running | 2 | | |')
+    # ---- R16438: the repair card is tagged with the card it repairs; both have one merge record (board_repair)
+    def failed(self, wait=False, live_owner=False):
+        """A card whose merge failed on a conflict -> (card, its instance, its worktree, its commit, repair card).
+        `wait`: it waits on restart:daemon instead of done; `live_owner`: its instance keeps its worktree."""
+        if live_owner:
+            self.write_spec('| scripts | long | ai | running | 2 | | |')
         a, wt = self.started()
         commit(self.repo, 'b.txt', 'master side\n')
         rid = self.board.post('request', 'scripts', 'user', 'change b', modify=True)['id']
         self.board.claim(rid, 'scripts', a)
         sha = commit(wt, 'b.txt', 'branch side\n', msg=f'{rid}: edit b.txt')
-        self.board.wait(rid, a, ['restart:daemon'], 'changed b', sha, extra={'merge': {
-            'repo': self.repo, 'base': 'master', 'branch': self.inst(a)['worktree']['branch'], 'path': wt,
-            'shas': [sha]}})
+        extra = {'merge': {'repo': self.repo, 'base': 'master', 'branch': self.inst(a)['worktree']['branch'],
+                           'path': wt, 'shas': [sha]}}
+        if wait:
+            self.board.wait(rid, a, ['restart:daemon'], 'changed b', sha, extra=extra)
+        else:
+            self.board.done(rid, a, 'changed b', extra=extra)
         self.rt.finish(a)
         for _ in range(6):
-            if (self.board.fold()[rid]['merge'] or {}).get('fix'):
+            if self.board.fold()[rid]['merge'].get('fix'):
                 break
             self.tick()
         fix = self.board.fold()[rid]['merge']['fix']
-        self.assertEqual(self.board.fold()[rid]['merge']['state'], 'failed')
-        self.assertEqual(self.board.fold()[fix]['state'], 'open')
-        reg = self.reg()        # its worktree is not handed over (R769 needs its owner ended: #1838 had not)
-        reg.data['instances'][a]['worktree_to'] = 'still-held'
-        reg.save()
-        self.acts(3)
-        f2 = self.board.fold()[fix]['instance']         # the instance the daemon started on the repair card
-        wt2 = self.inst(f2)['worktree']['path']
-        self.assertNotEqual(os.path.normcase(os.path.abspath(wt2)), os.path.normcase(os.path.abspath(wt)))
-        base2 = git('-C', wt2, 'rev-parse', 'HEAD')
-        commit(wt2, 'b.txt', 'branch side over master\n', msg=f'{rid}: edit b.txt')     # the cherry-pick, resolved
-        self.assertEqual(gittrack.task_commits(wt2, base2, fix), [])    # names rid only: the repair records none
-        self.board.done(fix, f2, 'resolved in my own worktree')
-        self.assertFalse(self.board.fold()[fix].get('merge'))
-        self.rt.finish(f2)
-        self.acts(4)
-        landed = git('-C', self.repo, 'rev-parse', 'master')
-        self.assertEqual(git('-C', self.repo, 'show', 'master:b.txt'), 'branch side over master')
-        it = self.board.fold()[rid]
-        self.assertEqual((it['merge']['state'], it['merge'].get('landed')), ('merged', landed))
-        self.assertEqual(restart_target(it), ('landed', [landed]))
-        self.assertTrue(card_loaded(it, {'head': landed}, repo=self.repo))
-        self.assertFalse(card_loaded(it, {'head': base2}, repo=self.repo))
+        self.assertEqual(self.board.fold()[fix]['repairs'], [rid])
+        if live_owner:
+            reg = self.reg()
+            reg.data['instances'][a]['worktree_to'] = 'still-held'
+            reg.save()
+        return rid, a, wt, sha, fix
 
-    def test_failed_card_landed_by_another_card_counts_merged(self):
-        # R15490 (R15470-3): merge failed, then a card that is not its repair landed the same change on master
-        # (under another sha and subject): landed by base's content (R11095-4), whoever landed it. A rewritten
-        # change is not in base's content; only `ab merge drop --by <card>` (or the repair record, R15023) says so.
-        a, wt = self.started()
-        commit(self.repo, 'b.txt', 'master side\n')
-        rid = self.done_on_branch(a, wt)
-        self.rt.finish(a)
+    def repairer(self, fix):
+        """-> (the instance the daemon started on repair card `fix`, its worktree info)."""
+        for _ in range(4):
+            if self.board.fold()[fix].get('instance'):
+                break
+            self.tick()
+        f = self.board.fold()[fix]['instance']
+        return f, self.inst(f)['worktree']
+
+    def hand_in(self, fix, f, w):
+        """`ab done` of the repair card, as its instance runs it (gittrack in its worktree)."""
+        env = {'AB_WORKTREE': w['path'], 'AB_WORKTREE_REPO': w['repo'], 'AB_WORKTREE_BASE': w['base'],
+               'AB_WORKTREE_BRANCH': w['branch']}
+        with mock.patch.dict(os.environ, env):
+            extra = gittrack.at_done(dict(self.board.fold()[fix], git_base={w['path']: 'HEAD'}))
+            extra['merge'] = gittrack.merge_record(extra.get('commits'), repair=True)
+        self.board.done(fix, f, 'repaired', extra=extra)
+        self.rt.finish(f)
+
+    def resolve(self, w, text='both sides\n'):
+        import subprocess
+        subprocess.run(['git', '-C', w['path'], 'rebase', 'master'], capture_output=True)
+        with open(os.path.join(w['path'], 'b.txt'), 'w', encoding='utf-8') as fh:
+            fh.write(text)
+        git('-C', w['path'], 'add', 'b.txt')
+        git('-C', w['path'], '-c', 'core.editor=true', 'rebase', '--continue')
+
+    def both_landed(self, *ids):
+        head = git('-C', self.repo, 'rev-parse', 'master')
+        items = self.board.fold()
+        self.assertEqual([(items[i]['merge']['state'], items[i]['merge'].get('landed')) for i in ids],
+                         [('merged', head)] * len(ids))
+        return head
+
+    def test_repair_in_the_failed_worktree_lands_both_cards_as_one_commit(self):
+        """R16144: its content was seen in base before the repair's record was read: merged, no commit, and its restart
+        wait could never be judged. R14812 / R14954: the repair rewrote the change, so content never matched."""
+        from brickyard.daemon.loaded import restart_target
+        rid, a, wt, sha, fix = self.failed(wait=True)
+        f, w = self.repairer(fix)
+        self.resolve(w, 'rewritten\n')
+        self.hand_in(fix, f, w)
+        items = self.board.fold()
+        self.assertEqual([items[i]['merge']['state'] for i in (rid, fix)], ['pending', 'pending'])
+        self.assertEqual(items[rid]['merge']['shas'], items[fix]['merge']['shas'])
         self.acts(4)
-        self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'failed')
-        sha = self.board.fold()[rid]['merge']['shas'][-1]
+        head = self.both_landed(rid, fix)
+        self.assertEqual(restart_target(self.board.fold()[rid]), ('landed', [head]))
+
+    def test_repair_while_the_owner_lives_starts_from_the_failed_branch(self):
+        """R16035 / R16044: the repair's own worktree came from base and the repair copied the commits by hand, so its
+        hand-in recorded nothing. Now its branch starts from the failed one, and goes with it once landed."""
+        rid, a, wt, sha, fix = self.failed(wait=True, live_owner=True)
+        f, w = self.repairer(fix)
+        self.assertNotEqual(os.path.normcase(os.path.abspath(w['path'])), os.path.normcase(os.path.abspath(wt)))
+        self.assertEqual(git('-C', w['path'], 'rev-parse', 'HEAD'), sha)
+        self.assertEqual(w['base'], 'master')
+        self.resolve(w)
+        self.hand_in(fix, f, w)
+        self.acts(4)
+        self.both_landed(rid, fix)
+        self.assertEqual(git('-C', self.repo, 'show', 'master:b.txt'), 'both sides')
+        self.assertEqual([h['shas'] for h in self.board.fold()[rid]['merge']['was']], [[sha]])
+
+    def test_repair_waiting_on_a_question_is_not_handed_in(self):
+        rid, a, wt, sha, fix = self.failed(live_owner=True)
+        f, w = self.repairer(fix)
+        q = self.board.post('request', 'user', 'scripts', 'which side?', instance=f)['id']
+        self.board.wait(fix, f, [f'after:{q}'], 'asked')
+        self.rt.finish(f)
+        acts = self.acts(4)
+        self.assertNotIn('merge_start', self.kinds(acts))        # its branch is still the failed one
+        self.assertEqual(self.board.fold()[rid]['merge']['state'], 'failed')
+
+    def test_failed_repair_is_repaired_under_the_first_card(self):
+        rid, a, wt, sha, fix = self.failed()
+        f, w = self.repairer(fix)
+        self.resolve(w)
+        commit(self.repo, 'b.txt', 'master moved again\n')
+        self.hand_in(fix, f, w)
+        self.acts(5)
+        items = self.board.fold()
+        fix2 = items[rid]['merge']['fix']
+        self.assertNotEqual(fix2, fix)
+        self.assertEqual((items[fix]['merge']['fix'], items[fix2]['repairs']), (fix2, [rid]))
+        self.assertEqual([items[i]['merge']['state'] for i in (rid, fix)], ['failed', 'failed'])
+        f2, w2 = self.repairer(fix2)
+        self.resolve(w2, 'third time\n')
+        self.hand_in(fix2, f2, w2)
+        self.acts(4)
+        self.both_landed(rid, fix2)
+        self.assertEqual(self.board.fold()[fix]['merge']['state'], 'merged')
+
+    def test_repair_with_nothing_left_to_merge_lands_the_card_at_base(self):
+        rid, a, wt, sha, fix = self.failed(wait=True)
+        commit(self.repo, 'b.txt', 'branch side\n', msg='another card did the same')
+        self.acts(1)
+        self.assertEqual(self.board.fold()[rid]['merge']['state'], 'failed')      # its repair card decides
+        f, w = self.repairer(fix)
+        git('-C', w['path'], 'reset', '-q', '--hard', 'master')           # rebase --skip: nothing of it is left
+        self.hand_in(fix, f, w)
+        self.acts(2)
+        self.both_landed(rid, fix)
+
+    def test_repair_lands_the_card_and_its_step_once(self):
+        """R15023 (R14954 cause 1): a parent waiting on the card is freed by the repair's landing."""
+        par = self.board.post('request', 'user', 'user', 'sum up')['id']
+        rid, a, wt, sha, fix = self.failed()
+        f, w = self.repairer(fix)
+        nxt = self.board.post('request', 'user', 'scripts', 'look at it', after=[rid], parent=par)['id']
+        items = self.board.fold()
+        self.assertEqual(unmet_deps(items[nxt], items), [rid])
+        self.resolve(w)
+        self.hand_in(fix, f, w)
+        self.acts(4)
+        items = self.board.fold()
+        self.assertEqual(unmet_deps(items[nxt], items), [])
+
+    def test_tag_read_from_a_log_without_it(self):
+        """A card posted before the field: the failed mark names its repair, so it is tagged there; and the commit
+        its repair landed as is the card's, also when the card was marked merged without one (R16144)."""
+        rid = self.board.post('request', 'w', 'user', 'x')['id']
+        self.board.claim(rid, 'w', 'i1')
+        self.board.done(rid, 'i1', 'x', extra={'merge': dict(MERGE)})
+        fix = self.board.post('request', 'w', 'daemon', '[merge] x')['id']
+        self.board.mark_merge(rid, 'failed', fix=fix)
+        self.assertEqual(self.board.fold()[fix]['repairs'], [rid])
+        self.board.claim(fix, 'w', 'i2')
+        self.board.mark_merge(rid, 'merged')
+        self.board.done(fix, 'i2', 'y', extra={'merge': dict(MERGE, branch='brickyard/y')})
+        self.board.mark_merge(fix, 'merged', landed='c0ffee1')
+        self.assertEqual(self.board.fold()[rid]['merge']['landed'], 'c0ffee1')
+        with self.assertRaises(BoardError):
+            self.board.assign(fix, 'someone', 'user')
+
+    def test_failed_card_without_a_live_repair_landed_by_another_counts_merged(self):
+        # R15490 (R15470-3): its repair card closed without a branch, then another card landed the same change on
+        # master (another sha and subject): landed by base's content (R11095-4), whoever landed it. A rewritten
+        # change is not in base's content; only `ab merge drop --by <card>` says so.
+        rid, a, wt, sha, fix = self.failed()
+        f, w = self.repairer(fix)
+        self.board.done(fix, f, 'no branch')
         git('-C', self.repo, 'merge', '-q', '-X', 'theirs', '-m', 'another card took it', sha)
         self.acts(1)
         it = self.board.fold()[rid]

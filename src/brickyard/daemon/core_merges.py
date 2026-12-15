@@ -8,7 +8,7 @@ import functools
 import os
 
 from ..board import AUTO, Conflict, merge_tracked
-from .. import knowledge as kn, release
+from .. import board_repair, knowledge as kn, release
 from ..procs import proc_ctime, proc_exe, same_process
 from . import console, headclock, mergequeue, worktrees
 from .policy import read_policy_raw
@@ -323,15 +323,17 @@ class MergeSteps:
         known, cand, merged, by_record = {}, {}, {}, {}
         for it in items.values():
             m = it.get('merge') or {}
-            br = m.get('branch')
-            if it.get('state') != 'done' or m.get('state') not in ('merged', 'dropped') or not br or br in live \
-                    or not m.get('repo') or br == m.get('base'):
+            if it.get('state') != 'done' or m.get('state') not in ('merged', 'dropped'):
                 continue
-            key = (m['repo'], br)
-            known.setdefault(key, []).extend(m.get('shas') or [])
-            cand.setdefault(key, m.get('base') or 'HEAD')
-            merged[key] = merged.get(key, True) and m['state'] == 'merged'
-            by_record[key] = by_record.get(key, True) and m['state'] == 'merged' and bool(m.get('landed'))
+            for h in [m] + list(m.get('was') or []):     # R16438 `was`: the failed branches its repair took over from
+                br = h.get('branch')
+                if not br or br in live or not h.get('repo') or br == h.get('base'):
+                    continue
+                key = (h['repo'], br)
+                known.setdefault(key, []).extend(h.get('shas') or [])
+                cand.setdefault(key, h.get('base') or 'HEAD')
+                merged[key] = merged.get(key, True) and m['state'] == 'merged'
+                by_record[key] = by_record.get(key, True) and m['state'] == 'merged' and bool(m.get('landed'))
         heads = {}
         for (repo, br), base in cand.items():
             if repo not in heads:
@@ -483,6 +485,12 @@ class MergeSteps:
             return None
         if state != 'ready':
             return None
+        # R16438: the failed branch a repair card works on goes again once that card hands it in, not while it waits
+        # on a question or went back to the queue (nor when it was cancelled, unless the user said merge anyway)
+        pre = self.items.get(rec.get('preclaimed') or '') or {}
+        if (pre.get('repairs') and pre['state'] != 'done' and not rec.get('cancelled')
+                and (pre.get('merge') or {}).get('branch') != wt['branch']):
+            return None
         if m.get('status') in mergequeue.FAILED_STATES and m.get('tip') == tip:
             return None    # failed at this tip and an item is out for it; a new commit on the branch tries again
         if m.get('status') == 'base_broken' and m.get('tip') == tip:
@@ -569,9 +577,14 @@ class MergeSteps:
         elif st in mergequeue.FAILED_STATES:
             title, body = mergequeue.item_text(rec, info, res, items=self.items)
             to = 'user' if st == 'merge_failed' else rec['workload']   # the main checkout's state is the user's
+            # R16438: the tag board_repair reads: whose branch it repairs (the first card, in a repair of a repair)
+            items = self.board.fold()
+            on = [i['id'] for i in items.values() if merge_tracked(i) and i['merge'].get('branch') == info.get('branch')
+                  and i['merge'].get('state') in ('pending', 'failed')]
             # R3556: repairing a branch is work its owner was allowed (only an instance that may modify has one)
             # R16253: a branch that goes into a plan's branch: its repair is a card of that plan (it lands there too)
-            ev = self.board.post('request', to, 'daemon', title, body, modify=True, parent=self.plan_parent(info))
+            ev = self.board.post('request', to, 'daemon', title, body, modify=True, parent=self.plan_parent(info),
+                                 **({'repairs': board_repair.origins_of(items, on)} if on and to != 'user' else {}))
             m['item'] = ev['id']
             self.log('merge_failed', item=ev['id'], files=res.get('files'), failed=res.get('failed_names'),
                      suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'),
