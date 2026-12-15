@@ -271,6 +271,28 @@ class MergeBranchTest(unittest.TestCase):
         self.assertEqual(res['status'], 'merge_failed', res)
         self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), git('-C', self.repo, 'rev-parse', 'other'))
 
+    def test_plan_branch_lands_by_update_ref_and_master_stays(self):
+        """R16244 (R16179-1): a branch whose base is a plan's branch lands there, checked out nowhere (update-ref);
+        master, what is live, does not move; base moved on while the suite ran: requeued, no ref moved."""
+        from brickyard import plans
+        before = self.master()
+        self.assertEqual(plans.ensure_branch(self.repo, 'R9', 'master', run=worktrees.git), 'plan/R9')
+        self.assertEqual(plans.ensure_branch(self.repo, 'R9', 'master', run=worktrees.git), 'plan/R9')   # kept
+        live = commit(self.repo, 'c.txt', 'c\n')           # master moves on: the plan branch stays where it began
+        git('-C', self.wt, 'reset', '-q', '--hard', 'plan/R9')
+        info = dict(self.info, base='plan/R9', plan='R9', root='master')
+        tip = commit(self.wt, 'b.txt', 'b\n')
+        res = mergequeue.merge_branch(info)
+        self.assertEqual(res['status'], 'merged', res)
+        self.assertEqual(git('-C', self.repo, 'rev-parse', 'plan/R9'), tip)
+        self.assertEqual(git('-C', self.repo, 'merge-base', 'plan/R9', 'master'), before)
+        self.assertEqual(self.master(), live)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, 'b.txt')))   # not live
+        self.assertEqual(git('-C', self.repo, 'symbolic-ref', '--short', 'HEAD'), 'master')
+        # forward only: a tip that does not build on the plan branch is refused
+        self.assertIn('not a fast-forward', mergequeue._ff(worktrees.git, self.repo, 'plan/R9', before))
+        self.assertIn('not in', mergequeue._ff(worktrees.git, self.repo, 'plan/R404', tip))
+
     def test_content_in_is_the_one_merged_rule(self):
         """R11095-4: merged = merging it into base would change nothing, under whatever sha it landed."""
         tip0 = commit(self.wt, 'b.txt', 'b\n')

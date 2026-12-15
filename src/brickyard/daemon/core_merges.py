@@ -118,13 +118,19 @@ class MergeSteps:
         if cad:                       # R837: this round's start; the next one is due a cadence later
             self.reg.data['merge_round'] = {'t': self.now, 'cadence': cad, 'next': self.now + cad, 'wait': None}
         self.save()
-        sync = members.cooperate_brief(self.family_dir)['enabled']    # R9012: pull/push only with Cooperate on
+        # R9012: pull/push only with Cooperate on; R16244: a train into a plan's branch joins nothing (only base
+        # has a remote side), and its privacy test scans against the base the plan goes into (`root`)
+        from .. import plans
+        sync = members.cooperate_brief(self.family_dir)['enabled'] and not (
+            train and plans.plan_id(train[0][1]['base']))   # an empty train: the Cooperate switch alone
         fn = self.merge_fn or (lambda infos, g=self.git, fd=self.family_dir: mergequeue.follow_release(
             infos, mergequeue.merge_train(
                 infos, run=g, timeout=max(i.get('test_timeout') or mergequeue.TEST_TIMEOUT for i in infos),
                 sync=sync,      # R12974: the suite's privacy test scans with this family's push_guard.json
-                tests=functools.partial(mergequeue.run_tests, env=mergequeue.guard_env(fd, infos[0]['base']))),
+                tests=functools.partial(mergequeue.run_tests, env=mergequeue.guard_env(
+                    fd, infos[0].get('root') or infos[0]['base']))),
             run=g))                   # R9157: merged = live, the run copy moves to the new base inside the train
+                                      # (a plan's branch: release.follow is no-op, it follows base only)
         if any(i.get('delivery') for _, i in train):
             fn = mergequeue.with_deliveries(fn, run=self.git)      # R9045-2: fetch those first, in the thread
         if sw == 'disable':

@@ -65,6 +65,9 @@ DEFAULT_POLICY = {
                                      # false: the whole brief is the first message, as before
     'merge_queue': True,             # the daemon lands worktree branches (rebase on base, full suite 0 failures,
                                      # ff-only; a conflict or failure becomes an item); instances only commit (R373)
+    'plan_branches': False,          # R16244 (R16179-1): a plan's cards start from and land in its own branch
+                                     # plan/<plan card>, which goes into base as a whole once the plan is done
+                                     # (plans.py). Off until that landing step is in (R16253)
     'scale_by_backlog': True,        # long-lived ai workloads follow their queue, 0..Max: one instance per ready item
                                      # not taken by an idle one, none when the queue is empty; Desired only says
                                      # running (>0) or paused (0) (R345). false: Desired is a warm instance count
@@ -198,6 +201,9 @@ POLICY_PANEL = {
                              'and it both run the commit.'),
     'merge_queue': _p('Merge and restart', 'bool','The daemon lands worktree branches (rebase, full suite, '
                       'fast-forward); instances only commit.'),
+    'plan_branches': _p('Merge and restart', 'bool', 'The cards of a plan start from and land in the plan\'s own '
+                        'branch, which goes live as a whole once the plan is done.',
+                        doc='R16179-1: plan/<plan card id>; cards in no plan land in base as before.'),
     'merge_cadence': _p('Merge and restart', 'duration', 'One merge round at most this often; 0 or empty = whenever '
                         'branches are ready.', nullable=True,
                         doc='R837: restarts happen in the gap after a round, without `restart_quiet`.'),

@@ -531,12 +531,31 @@ def quick(infos, stack, tests, timeout):
 
 
 def _ff(run, repo, base, tip):
-    """ff-only `base` (checked out in `repo`) to `tip`. -> None, or why not."""
+    """ff-only `base` (checked out in `repo`) to `tip`. -> None, or why not. R16244: a plan's branch (plans.py)
+    is checked out nowhere: it moves with `update-ref`, only from the sha it had and only forward."""
+    from .. import plans
+    if plans.plan_id(base):
+        return _ff_ref(run, repo, base, tip)
     rc, head = run(['-C', repo, 'symbolic-ref', '--short', '-q', 'HEAD'])
     if rc != 0 or head.strip() != base:
         return f'the main checkout {repo} is on {head.strip() or "a detached HEAD"}, not {base}; nothing merged'
     rc, out = run(['-C', repo, 'merge', '--ff-only', '-q', tip], timeout=120)
     return None if rc == 0 else (out[-OUTPUT_TAIL:] or 'git merge --ff-only failed')
+
+
+def _ff_ref(run, repo, base, tip):
+    """R16244: fast-forward branch `base`, checked out in no worktree, to `tip`: `git update-ref` with the old sha
+    (git refuses when the branch moved meanwhile), after `merge-base --is-ancestor` (forward only). -> None, or
+    why not."""
+    ref = f'refs/heads/{base}'
+    old = _sha(run, repo, ref)
+    if not old:
+        return f'branch {base} is not in {repo}; nothing merged'
+    rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', old, tip])
+    if rc != 0:
+        return f'{tip[:10]} does not build on {base} ({old[:10]}): not a fast-forward; nothing merged'
+    rc, out = run(['-C', repo, 'update-ref', '-m', 'merge queue: fast-forward', ref, tip, old])
+    return None if rc == 0 else (out[-OUTPUT_TAIL:] or f'git update-ref {ref} failed')
 
 
 def probe(info, path, tests, names, timeout):

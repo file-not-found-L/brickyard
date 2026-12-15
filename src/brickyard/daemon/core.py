@@ -261,10 +261,19 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
                         'looks a worktree up by workload name, so no instance gets a worktree for those repos. '
                         'Rename the key to the workload name (console: Settings > Code), then restart the daemon.')
 
-    def new_worktree(self, wl, inst):
+    def new_worktree(self, wl, inst, plan=None):
+        """R16244: `plan` (a plan card id) -> the worktree starts from and lands in that plan's branch (made from
+        the configured base when new); its info keeps `plan` and the configured base as `root`."""
         raw = read_policy_raw(self.family_dir)
         cfg = worktrees.config(self.pol, raw if isinstance(raw, dict) else {}, wl)
-        return worktrees.create(cfg, inst, wl, run=self.git) if cfg else None
+        if not cfg:
+            return None
+        if not plan:
+            return worktrees.create(cfg, inst, wl, run=self.git)
+        from .. import plans
+        root = cfg['base']
+        cfg = dict(cfg, base=plans.ensure_branch(cfg['repo'], plan, root, run=self.git))
+        return dict(worktrees.create(cfg, inst, wl, run=self.git), plan=plan, root=root)
 
     def drop_worktree(self, rec):
         """At the end of an instance whose worktree no successor took: remove it if clean and merged."""

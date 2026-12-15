@@ -683,6 +683,7 @@ here is this machine's run setting.
 | `eta_quiet` | `10m` | Timing | Stuck = slow and its instance did nothing for this long. |
 | `owner_executor` | true | Merge and restart | Instances are started and looked after by their own process (the owner executor, beside the board service); off: by the daemon itself. R14811: it restarts by itself on new code; `restart:daemon` is met once the daemon and it both run the commit. |
 | `merge_queue` | true | Merge and restart | The daemon lands worktree branches (rebase, full suite, fast-forward); instances only commit. |
+| `plan_branches` | false | Merge and restart | The cards of a plan start from and land in the plan's own branch, which goes live as a whole once the plan is done. R16179-1: plan/<plan card id>; cards in no plan land in base as before. |
 | `merge_cadence` | `3m` | Merge and restart | One merge round at most this often; 0 or empty = whenever branches are ready. R837: restarts happen in the gap after a round, without `restart_quiet`. |
 | `restart_quiet` | `3m` | Merge and restart | (merge_cadence off) restart once no code changed for this long. |
 | `restart_max_defer` | `30m` | Merge and restart | A restart waits for running turns at most this long; empty = no limit. |

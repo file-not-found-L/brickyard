@@ -427,6 +427,58 @@ class DaemonWorktreeTest(Base):
         self.assertNotIn('worktree', self.inst(s1['instance']))
 
 
+class PlanBranchTest(Base):
+    """R16244 (R16179-1, policy plan_branches): a plan's cards start from the plan's branch plan/<plan card> and
+    their worktrees land there; a card under no plan starts from base as before."""
+    rows = ('| scripts | long | ai | running | 3 | | |',)
+    policy = {'max_total': 3, 'max_concurrent_turns': 3, 'usd_per_day': 10.0, 'scale_by_backlog': True}
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_repo(os.path.join(self.tmp.name, 'repo'))
+
+    def tearDown(self):
+        try:
+            git('-C', self.repo, 'worktree', 'prune')
+        except Exception:
+            pass
+        super().tearDown()
+
+    def post_plan(self):
+        r1 = self.board.post('request', 'elsewhere', 'user', 'plan it', modify=False)['id']   # a Plan round
+        r2 = self.board.post('request', 'elsewhere', 'user', 'Authorized: make it', refs=[r1], modify=True)['id']
+        part = self.board.post('request', 'scripts', 'brickyard', 'part 1', parent=r2, modify=True)['id']
+        lone = self.board.post('request', 'scripts', 'user', 'a card under no plan', modify=True)['id']
+        return r2, part, lone
+
+    def started(self):
+        items = self.board.fold()
+        return {next(i for i in items.values() if i.get('instance') == s['instance'])['id']: s
+                for s in self.rt.started()}
+
+    def test_a_part_starts_on_its_plans_branch(self):
+        self.write_policy(**self.policy, plan_branches=True, worktrees={'scripts': {'repo': self.repo}})
+        r2, part, lone = self.post_plan()
+        self.tick()
+        got = self.started()
+        self.assertEqual(sorted(got), sorted([part, lone]))
+        reg = self.reg().data['instances']
+        wp, wl = reg[got[part]['instance']]['worktree'], reg[got[lone]['instance']]['worktree']
+        self.assertEqual((wp['base'], wp['plan'], wp['root']), (f'plan/{r2}', r2, 'master'))
+        self.assertEqual(got[part]['env']['AB_WORKTREE_BASE'], f'plan/{r2}')
+        self.assertEqual(git('-C', wp['path'], 'rev-parse', 'HEAD'), git('-C', self.repo, 'rev-parse', f'plan/{r2}'))
+        self.assertEqual(wl['base'], 'master')
+        self.assertEqual(wl.get('plan'), None)
+
+    def test_off_every_card_starts_from_base(self):
+        self.write_policy(**self.policy, worktrees={'scripts': {'repo': self.repo}})
+        r2, part, lone = self.post_plan()
+        self.tick()
+        reg = self.reg().data['instances']
+        self.assertEqual({reg[s['instance']]['worktree']['base'] for s in self.rt.started()}, {'master'})
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', f'plan/{r2}'), '')
+
+
 class UnauthorizedTest(Base):
     """R3556 / R3578: an item the user did not authorize (`modify: no`) starts without a worktree; once granted,
     a new instance with one goes on with it."""

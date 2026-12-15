@@ -278,7 +278,25 @@ class StartSteps:
         if pred and pred.get('worktree') and not pred.get('worktree_released'):
             pred['worktree_to'] = inst
             return pred['worktree']
-        return self.new_worktree(wl, inst)
+        return self.new_worktree(wl, inst, plan=self.start_plan(wl))
+
+    def start_plan(self, wl):
+        """R16244 (policy plan_branches): -> the plan card id (plans.plan_of) of the item a fresh instance with a
+        worktree will be given -- the oldest ready one that may modify, which preclaim then takes, as
+        unauthorized_start reads it -- or None (no plan: base, as before). preclaim takes only cards of that same
+        plan (plan_pick), so the branch the worktree starts from is the one the card lands in."""
+        if not self.pol.get('plan_branches'):
+            return None
+        from .. import plans
+        cands = [i for i in sorted(self.ready(wl), key=lambda i: i['seq']) if may_modify(i)]
+        return plans.plan_of(self.items, cands[0]['id']) if cands else None
+
+    def plan_pick(self, wt):
+        """R16244: the `plan` preclaim is held to for worktree `wt`: its plan card id, '' (cards in no plan: a
+        worktree on base), or Ellipsis (any card: plan_branches off, or no worktree)."""
+        if not self.pol.get('plan_branches') or not wt:
+            return Ellipsis
+        return wt.get('plan') or ''
 
     def unauthorized_start(self, wl, pred, fresh):
         """R3556: -> the id of the item that keeps the instance about to start without a worktree (it works
@@ -666,28 +684,30 @@ class StartSteps:
         pre = None
         if will_pre:
             # R3556: an instance takes an item of its own kind only (with a worktree: one that may modify)
-            pre = self.preclaim(wl, inst, env, plan_dir, only=fix[0]['id'] if fix else None, modify=not ro)
+            # R16244: a worktree on a plan's branch takes a card of that plan only (plan_pick)
+            pre = self.preclaim(wl, inst, env, plan_dir, only=fix[0]['id'] if fix else None, modify=not ro,
+                                plan=self.plan_pick(wt))
             if ro and not pre and pred is None:   # the unauthorized item went to someone else: start as any other
                 ro = None
                 if not per_card:
                     try:
-                        wt = self.new_worktree(wl, inst)
+                        wt = self.new_worktree(wl, inst, plan=self.start_plan(wl))
                     except RuntimeError as e:
                         self.no_worktree(wl, inst, name, reason, e)
                         return None
                     env = self.env_for(wl, inst, plan_dir, wt, predecessor)
-                pre = self.preclaim(wl, inst, env, plan_dir)
+                pre = self.preclaim(wl, inst, env, plan_dir, plan=self.plan_pick(wt))
             if fix and not pre:     # someone else got the [merge] item: give the worktree back, take a new one
                 fix[1].pop('worktree_to', None)
                 src = None
                 try:
-                    wt = self.new_worktree(wl, inst)
+                    wt = self.new_worktree(wl, inst, plan=self.start_plan(wl))
                 except RuntimeError as e:
                     self.no_worktree(wl, inst, name, reason, e)
                     return None
                 env = self.env_for(wl, inst, plan_dir, wt, predecessor)
                 fix = None
-                pre = self.preclaim(wl, inst, env, plan_dir)
+                pre = self.preclaim(wl, inst, env, plan_dir, plan=self.plan_pick(wt))
             elif fix:
                 worktrees.enable_rerere(wt['repo'], run=self.git)
                 self.log('worktree_adopted', workload=wl, instance=inst, owner=src['id'], item=fix[0]['id'],
@@ -884,18 +904,20 @@ class StartSteps:
             self.log('knowledge_worktree_failed', workload=wl, instance=inst, item=iid, error=str(e)[:300])
             return ''
 
-    def preclaim(self, wl, inst, env, plan_dir, only=None, modify=None):
+    def preclaim(self, wl, inst, env, plan_dir, only=None, modify=None, plan=Ellipsis):
         """R240: claim the oldest ready item for the instance about to start and hand back what its brief shows
         ({'id', 'lines', 'hints'}), so it starts work without an inbox -> claim -> show round. None when nothing
         is ready or every claim lost its race; never raises (the instance then claims by itself).
         `only`: try just that item (R769: the [merge] item whose worktree it took over).
-        `modify` (R3556): True / False = only items that may / may not modify (board.may_modify); None = any."""
-        from .. import gittrack
+        `modify` (R3556): True / False = only items that may / may not modify (board.may_modify); None = any.
+        `plan` (R16244, plan_pick): only items of that plan (plans.plan_of; '' = of none); Ellipsis = any."""
+        from .. import gittrack, plans
         from ..board import BoardError
         from ..itemview import cites_user_answer, item_lines, knowledge_related
         from ..knowledge import knowledge_dir
         cands = [i for i in sorted(self.ready(wl), key=lambda i: i['seq'])
-                 if modify is None or only or may_modify(i) == modify]
+                 if (modify is None or only or may_modify(i) == modify)
+                 and (only or plan is Ellipsis or (plans.plan_of(self.items, i['id']) or '') == plan)]
         for it in ([i for i in cands if i['id'] == only] if only else cands[:3]):
             try:
                 self.board.claim(it['id'], wl, inst, extra=gittrack.at_claim(dict(os.environ, **env)))
