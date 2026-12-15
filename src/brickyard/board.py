@@ -1697,9 +1697,8 @@ def plan_rechecks(items, now, facts, counted=True, default_deadline_s=None, meas
         state = (f'到期（{_dur_text(dl)}）仍未够数：{", ".join(unmet)}，按已有的数下结论' if unmet
                  else f'{", ".join(r["on"])} 已够数')
         again = (f'\n这是第 {len(earlier) + 1} 次复查（前面的复查卡：{"、".join(reversed(earlier))}）。'
-                 f'若仍没达到，先在结果里写明：这次没达到是新找到的原因，还是同一个做法又漏了新的例子'
-                 f'（补写法、补名单那类）。是新原因才发修复卡；是后者就不再补，改用 ab post --to user '
-                 f'--kind request 发问题卡，请用户在三条里选：退回更简单的做法、接受现状、换思路。'
+                 f'若仍没达到，问题卡里还要写明：前几次各改了什么，这次是新找到的原因，还是同一个做法又漏了新的例子'
+                 f'（补写法、补名单那类）；是后者时推荐项不能是接着补。'
                  if earlier else '')
         m = measure(r, it['id']) if measure else None
         if m and not m.get('figures'):      # e.g. its branch never landed: nothing after the change to count
@@ -1713,8 +1712,12 @@ def plan_rechecks(items, now, facts, counted=True, default_deadline_s=None, meas
                    '从一手记录（所有族的 _board 看板日志和 _runtime/actions.jsonl、git log）数改前和改后各一次，'
                    '两段时间一样长。\n')
         body = (f'{it["id"]} 的改动早已交付，那张卡已关闭；这张卡是它留下的复查：{state}。\n' + how +
-                f'在本卡结果里写明三者之一：达到；没达到（发修复卡，或建议回退那次提交）；'
-                f'量不出来（说明原因）。同期有别的改动落地，前后对比只算初步。'
+                f'在本卡结果里写明三者之一：达到；没达到；量不出来（说明原因）。'
+                # R16481 (user): whatever the round, a missed target is the user's to decide, never the worker's
+                f'没达到时，不论第几次，都先问用户：不要自己改代码、回退，也不要发修复卡（只加测量的也算）；'
+                f'用 ab post --to user --kind request 发一张问题卡，写清差多少、原因查到哪一步（量到的还是猜的），'
+                f'选项写几种改法，以及退回那次提交、接受现状，并给出推荐；本卡等它的回答，用户选了才照选的做。'
+                f'同期有别的改动落地，前后对比只算初步。'
                 f'本卡是 {it["id"]} 的子卡，结论会自动贴回 {it["id"]}、让它对用户变回未读。{again}\n\n'
                 f'{it["id"]}（{it.get("title") or ""}）的原结果：\n{it.get("result") or ""}')
         # R3464 (user, R3466): the recheck card is a child of the card it checks, so its conclusion is

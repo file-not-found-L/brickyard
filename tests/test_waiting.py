@@ -1023,16 +1023,19 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual([(a, why) for a, _, why in fired], [(rid, 'expired')])
         self.assertIsNotNone(fired[0][1])
 
-    def test_second_round_recheck_card_asks_new_cause_or_same_approach(self):
-        """R12172 (R12126): the fix card a recheck card posted gets its own recheck; that second recheck card says
-        it is round 2, names the earlier recheck card, and says: same approach missing new examples -> ask the
-        user (back to simpler / accept / rethink), not another fix. A first recheck card says none of it."""
+    def test_recheck_card_asks_the_user_when_the_target_is_missed(self):
+        """R16481: every recheck card, first or later, says a missed target goes to the user as a question card
+        before any fix. R12172 (R12126): a second one (the fix card a recheck card posted has its own recheck) also
+        names its round and the earlier recheck card, and has the question say: new cause, or same approach."""
         rid = self.user_item()
         self.clock.t += 10
         self.b.wait(rid, 'i1', ['merges:1'], 'stats\n复查: 次数 | 现在 3 | 预期 0 | 何时 1 次合并\n' + V,
                     deadline_s=86400)
         first = self.b.fire_rechecks(self.clock.t, lambda t, i=None: 1)[0][1]
+        ask = '没达到时，不论第几次，都先问用户'
         self.assertNotIn('次复查（', self.b.fold()[first]['body'])
+        self.assertIn(ask, self.b.fold()[first]['body'])
+        self.assertIn('ab post --to user --kind request', self.b.fold()[first]['body'])
         fix = self.b.post('request', 'w', 'w', 'fix', parent=first)['id']
         self.b.claim(fix, 'w', 'i3')
         self.clock.t += 10
@@ -1042,7 +1045,8 @@ class WaitingTests(unittest.TestCase):
         body = self.b.fold()[second]['body']
         self.assertIn(f'第 2 次复查（前面的复查卡：{first}）', body)
         self.assertIn('同一个做法又漏了新的例子', body)
-        self.assertIn('退回更简单的做法、接受现状、换思路', body)
+        self.assertIn(ask, body)
+        self.assertNotIn('才发修复卡', body)
 
     def test_policy_default_deadline_only_for_merges_gate(self):
         """The policy default deadline falls back only to merges gates; a `user` wait keeps never-lapsing."""
