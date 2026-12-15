@@ -2154,5 +2154,54 @@ class MemberSeesNoPlanFilesTest(ServerBase):
             self.assertIn(s, js)
 
 
+class DaemonIdleStepTest(unittest.TestCase):
+    """R16111-1 (R16140): the Daemon card judges an idle daemon by the ring / wake records (wakeup.unanswered), not
+    by how long it has slept; a working step is still slow / stuck by its age."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.fdir = make_family(self.tmp)
+        self.rt = os.path.join(self.fdir, '_runtime')
+        os.makedirs(self.rt, exist_ok=True)
+        self.now = time.time()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def mark(self, step, since, until=None):
+        from brickyard.daemon import progress
+        progress.enable(self.fdir)
+        try:
+            progress.mark(self.fdir, step, until=until, now=since)
+        finally:
+            progress.disable(self.fdir)
+
+    def step(self):
+        from brickyard.ui.views_sessions import _daemon
+        with mock.patch('brickyard.ui.views_sessions.daemon_running', return_value=True):
+            return _daemon(views.Snapshot(self.fdir, now=self.now))['step']
+
+    def test_long_idle_sleep_is_neither_stuck_nor_unwoken(self):
+        from brickyard import wakeup
+        self.mark('idle', self.now - 3300, until=self.now + 300)       # 55 minutes into its hourly sleep
+        wakeup._record(self.rt, wakeup.PORT_FILE, wakeup.WOKE, {'rung': False}, now=self.now - 3300)
+        s = self.step()
+        self.assertEqual((s['stuck'], s['slow'], s['unwoken']), (False, False, None))
+
+    def test_rung_and_not_woken_is_marked(self):
+        from brickyard import wakeup
+        self.mark('idle', self.now - 600, until=self.now + 3000)
+        wakeup._record(self.rt, wakeup.PORT_FILE, wakeup.WOKE, {'rung': False}, now=self.now - 600)
+        wakeup._record(self.rt, wakeup.PORT_FILE, wakeup.RUNG, {}, now=self.now - 120)
+        s = self.step()
+        self.assertEqual(s['unwoken'], {'why': 'rung', 'at': self.now - 120})
+        self.assertFalse(s['stuck'])
+
+    def test_working_step_is_still_stuck_by_its_age(self):
+        self.mark('merges', self.now - 3300)
+        s = self.step()
+        self.assertEqual((s['stuck'], s['slow'], s['unwoken']), (True, True, None))
+
+
 if __name__ == '__main__':
     unittest.main()

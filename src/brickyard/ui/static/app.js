@@ -774,6 +774,9 @@ function daemonLines(d) {
   if (d.terminated) lines.push(`daemon: ${badge('terminated', 'idle')}`);
   else if (d.late) lines.push(`daemon: ${badge(d.last_tick ? 'daemon down' : 'never ticked', 'error')}` +
     (d.last_tick ? ` <span class="tick-late">last tick <b>${age(d.last_tick)} ago</b></span>` : ''));
+  // R16111-1 (R16140): idle is never slow / stuck; it is red only when rung (or its wake time came) and no wake since
+  else if (d.step && d.step.unwoken)
+    lines.push(`daemon: ${badge('rung, not woken', 'error')} ${d.step.unwoken.why === 'rung' ? 'rung' : 'due to wake'} <b>${age(d.step.unwoken.at)} ago</b>, no wake since`);
   else if (d.step && (d.step.slow || d.step.stuck))
     lines.push(`daemon: ${badge(d.step.stuck ? 'stuck' : 'slow step', d.step.stuck ? 'error' : 'warn')} <b>${esc(d.step.name)}</b> running for ${age(d.step.since)}`);
   return lines.map(l => `<div class="kv daemon-line"><span>${l}</span></div>`).join('');

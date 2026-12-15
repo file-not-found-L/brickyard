@@ -3258,6 +3258,44 @@ class PokeTests(unittest.TestCase):
             daemon.close()
             con.close()
 
+    def test_ring_and_wake_are_recorded_and_judged(self):
+        # R16111-1 (R16140): the ringer records its ring, the listener each wake; unanswered() compares the two
+        from brickyard import wakeup
+        rt = os.path.join(self.tmp.name, 'rt')
+        os.makedirs(rt)
+        me = os.getpid()
+        self.assertFalse(wakeup.ring(rt))
+        self.assertIsNone(wakeup.last_rung(rt))                      # no port file: nobody to ring, nothing recorded
+        lst = wakeup.Listener([rt])
+        try:
+            start = wakeup.last_woke(rt)
+            self.assertEqual((start['pid'], start['rung']), (me, False))   # awake from the moment it listens
+            self.assertTrue(wakeup.ring(rt))
+            rung = wakeup.last_rung(rt)['t']
+            self.assertGreaterEqual(rung, start['t'])
+            self.assertTrue(lst.wait(None))
+            woke = wakeup.last_woke(rt)
+            self.assertTrue(woke['rung'])
+            self.assertGreaterEqual(woke['t'], rung)
+            self.assertFalse(lst.wait(0))
+            self.assertFalse(wakeup.last_woke(rt)['rung'])           # a timed-out wait is a wake too
+        finally:
+            lst.close()
+        u = wakeup.unanswered
+        t = 1000.0
+        wakeup._record(rt, wakeup.PORT_FILE, wakeup.WOKE, {'rung': False}, now=t)
+        self.assertIsNone(u(rt, t + 3000, me, since=t, until=t + 3600))      # asleep 50m, nobody rang: fine
+        wakeup._record(rt, wakeup.PORT_FILE, wakeup.RUNG, {}, now=t + 100)
+        self.assertIsNone(u(rt, t + 150, me, since=t, until=t + 3600))       # within the grace
+        self.assertEqual(u(rt, t + 200, me, since=t, until=t + 3600), {'why': 'rung', 'at': t + 100})
+        self.assertIsNone(u(rt, t + 200, me + 1, since=t, until=t + 3600))   # no wake record of that pid: untold
+        # rung during its work, asleep since t+150: the grace counts from when it could wake
+        self.assertIsNone(u(rt, t + 200, me, since=t + 150, until=t + 3600))
+        self.assertEqual(u(rt, t + 250, me, since=t + 150, until=t + 3600), {'why': 'rung', 'at': t + 150})
+        wakeup._record(rt, wakeup.PORT_FILE, wakeup.WOKE, {'rung': True}, now=t + 101)
+        self.assertIsNone(u(rt, t + 200, me, since=t, until=t + 3600))       # woke after the ring
+        self.assertEqual(u(rt, t + 3700, me, since=t, until=t + 3600), {'why': 'due', 'at': t + 3600})
+
     def test_claim_ending_ops_advance_poke_token(self):
         # R2856: done/release free a slot a queued item waits for -> they poke too; note does not
         from brickyard.board import read_poke

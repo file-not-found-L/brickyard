@@ -81,7 +81,7 @@ def current_step(fdir, now, rec=None, last_tick=None):
     cur = progress.read(fdir) or {'step': None, 'since': last_tick or 0, 'until': None}
     since = max(cur['since'] or 0, (rec or {}).get('started_t') or 0)
     return {'step': cur['step'], 'since': since or None, 'until': cur.get('until'),
-            'age': (now - since) if since else None}
+            'age': (now - since) if since else None, 'pid': cur.get('pid')}
 
 
 def daemon_state(fdir, now=None, pol=None, held=None):

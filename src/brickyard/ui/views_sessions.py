@@ -266,10 +266,9 @@ def _daemon(snap):
            'late': not held and not terminated(snap), 'running': running,
            # R10370-1: what its run loop does now and for how long; the watchdog restarts it only past stuck_s in
            # one step, so a long step is shown here, not called down. R15724: the card shows it only slow or stuck
-           # (no idle wake time: a new card is the proposer's, not the next tick's)
-           'step': step and {'name': step['step'], 'since': step['since'],
-                             'slow': bool(step['step'] != 'idle' and step['age'] and step['age'] > SLOW_STEP_S),
-                             'stuck': bool(step['age'] and step['age'] > stuck_s)},
+           # (no idle wake time: a new card is the proposer's, not the next tick's). R16111-1 (R16140): an idle
+           # step is never slow or stuck however long it sleeps; it is wrong only when rung (or due) and not woken
+           'step': step and _step_view(snap, step, stuck_s),
            'has_policy': policy_configured(snap.fdir),   # R4805: the policy file exists
            # only the limits that are set: an unset one (null) is not a limit and is not shown (board R264)
            'policy': {k: pol[k] for k in ('max_total', 'max_concurrent_turns', 'usd_per_day',
@@ -292,6 +291,20 @@ def _daemon(snap):
     out['restart_why'] = {p: restart_why(snap, p, merging=False) for p in ('console', 'daemon') if rs.get(p)}
     out['owner_executor'] = owner_executor(snap)
     out['proposals'] = proposals_handed(snap)
+    return out
+
+
+def _step_view(snap, step, stuck_s):
+    """The Daemon card's current step: {name, since, slow, stuck, unwoken}. A working step: slow / stuck by how long
+    it has run. Idle: neither; `unwoken` = wakeup.unanswered ({why: rung|due, at}) when it was rung or due and has
+    no later wake record, else None."""
+    from .. import wakeup
+    out = {'name': step['step'], 'since': step['since'], 'slow': False, 'stuck': False, 'unwoken': None}
+    if step['step'] == 'idle':
+        out['unwoken'] = wakeup.unanswered(runtime_dir(snap.fdir), snap.now, step.get('pid'), since=step['since'],
+                                           until=step.get('until'))
+    elif step['age']:
+        out.update(slow=step['age'] > SLOW_STEP_S, stuck=step['age'] > stuck_s)
     return out
 
 
