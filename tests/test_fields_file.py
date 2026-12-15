@@ -40,7 +40,8 @@ class FieldsFileTests(unittest.TestCase):
 
     def card(self, discuss=True):
         rid = Board(self.dir).post('request', 'scripts', 'user', 'plan it', instance='ui', discuss=discuss)['id']
-        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        rc, out = ab(self.dir, 'scripts', 's1', 'claim', rid)
+        self.assertEqual(rc, 0, out)     # R16285: a failed claim showed later only as 'open' != 'claimed'
         return rid
 
     def file(self, data):

@@ -229,7 +229,9 @@ class LiveLauncherTest(unittest.TestCase):
             with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=0.5):
                 pass
         log = self.read_log()
-        self.assertEqual(log.count('daemon: '), 2, log)              # both headers: appended, not overwritten
+        heads = [x for x in log.splitlines() if x.startswith('daemon: ') and ' with runtime ' in x]
+        self.assertEqual(len(heads), 2, log)     # both headers: appended, not overwritten (R16285: a loaded
+        #                                          machine also logs "<time> daemon: slow tick ...": not a header)
         self.assertIn(f'took over from pid {rec["pid"]}', log)       # no cold startup tick after a restart
         acts = [json.loads(x) for x in open(os.path.join(self.fdir, '_runtime', 'actions.jsonl'), encoding='utf-8')]
         self.assertTrue(any(a['action'] == 'daemon_restart' and a.get('ok') for a in acts))
