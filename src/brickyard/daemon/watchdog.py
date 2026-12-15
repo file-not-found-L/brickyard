@@ -9,7 +9,8 @@ tree); for 3.5 hours nothing ran and nothing noticed. Parts:
   `watchdog`  the same check for one family (ensure): the daemon counts as down when nobody holds
               _runtime/run.lock (started again at once), or stuck when the step its run loop is in
               (_runtime/daemon_step.json, daemon/progress.py) has run longer than policy watchdog_stale (30m;
-              R10370-1), then it is stopped and started again, and the user gets a board notice and a Windows
+              R10370-1), or idle and rung (or due) with no wake record a minute later (wakeup.unanswered, R16144),
+              then it is stopped and started again, and the user gets a board notice and a Windows
               notification. The console is started again when its process is gone, and beside it the board service
               and the owner executor.
   the machine's check (run_machine, R14498)  ONE scheduled task per machine ("brickyard watchdog", every 5 minutes
@@ -66,8 +67,8 @@ def lock_held(fdir):
 
 def stuck_after(pol):
     """R10370-1: one step of the run loop running longer than this = stuck (policy watchdog_stale, 30m). R14207: no
-    longer at least 3 x policy `interval`: that is the hourly safety net now, not how long a step may take (an idle
-    wait counts from its wake time instead, daemon_state)."""
+    longer at least 3 x policy `interval`: that is the hourly safety net now, not how long a step may take. An idle
+    wait is never judged by this (R16144: rung and not woken instead, daemon_state)."""
     return float(pol.get('watchdog_stale') or STUCK_DEFAULT)
 
 
@@ -103,9 +104,18 @@ def daemon_state(fdir, now=None, pol=None, held=None):
     cur = current_step(fdir, now, rec, last)
     st.update(step=cur['step'], step_since=cur['since'], step_age=cur['age'], step_until=cur['until'])
     name = cur['step'] or 'its tick'
+    if cur['step'] == 'idle':
+        # R16121-2 (R16144): asleep, how long never counts; stuck = rung (or due) and no wake record since
+        # (wakeup.unanswered, R16140), found a minute after the ring instead of 30m after its wake time
+        from .. import wakeup
+        miss = wakeup.unanswered(runtime_dir(fdir), now, cur['pid'], since=cur['since'], until=cur['until'])
+        if miss:
+            st.update(ok=False, alive=True, unwoken=miss,
+                      why=f'stuck: idle, {miss["why"]} {_fmt(now - miss["at"])} ago and not woken')
+        else:
+            st.update(ok=True, why='running' + (f' (idle for {_fmt(cur["age"])})' if cur['age'] is not None else ''))
+        return st
     age = cur['age']
-    if cur['step'] == 'idle' and isinstance(cur['until'], (int, float)) and age is not None:
-        age = max(0.0, now - cur['until'])   # R14207: sleeping until a wake time (up to the hourly net) is not stuck
     if age is None or age <= st['stuck_s']:
         st.update(ok=True, why='running' + (f' ({name} for {_fmt(cur["age"])})' if cur['age'] is not None else ''))
     else:

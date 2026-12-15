@@ -252,6 +252,45 @@ class WatchdogTests(unittest.TestCase):
             res = watchdog.ensure(self.fdir, spawn=self.spawn, kill=lambda r: self.fail('killed'))
         self.assertEqual([r['action'] for r in res if r['proc'] == 'daemon'], ['ok'])
 
+    def test_idle_daemon_rung_and_not_woken_is_stuck_however_far_its_wake_time(self):
+        """R16121-2 (R16144): an idle daemon rung 10 minutes ago with no wake record since is stuck now, not 30 minutes
+        after its own wake time (up to ~1.5h); asleep long with nothing rung is fine (no duration counts)."""
+        from brickyard import wakeup
+        from brickyard.lock import FileLock
+        now = time.time()
+        rt = os.path.join(self.fdir, '_runtime')
+        self.write_daemon_rec(os.getpid(), started=now - 7200)
+        self.mark('idle', now - 1200, until=now + 3000)
+        wakeup._record(rt, wakeup.PORT_FILE, wakeup.WOKE, {'rung': False}, now=now - 1200)
+        with FileLock(os.path.join(rt, 'run.lock'), timeout=1):
+            self.assertTrue(watchdog.daemon_state(self.fdir, now=now)['ok'])     # asleep 20m, nothing rung
+            self.mark('idle', now - 5000, until=now + 3000)
+            wakeup._record(rt, wakeup.PORT_FILE, wakeup.WOKE, {'rung': False}, now=now - 5000)
+            self.assertTrue(watchdog.daemon_state(self.fdir, now=now)['ok'])     # asleep 83m: still fine
+            wakeup._record(rt, wakeup.PORT_FILE, wakeup.RUNG, {}, now=now - 600)
+            st = watchdog.daemon_state(self.fdir, now=now)
+            self.assertFalse(st['ok'], st)
+            self.assertTrue(st['alive'])
+            self.assertIn('rung 10m00s ago and not woken', st['why'])
+            killed = []
+            res = watchdog.ensure(self.fdir, now=now, spawn=self.spawn, kill=lambda r: killed.append(r['pid']) or True)
+            self.assertEqual((killed, res[0]['action']), ([os.getpid()], 'start'))
+            wakeup._record(rt, wakeup.PORT_FILE, wakeup.WOKE, {'rung': True}, now=now - 599)
+            self.assertTrue(watchdog.daemon_state(self.fdir, now=now)['ok'])     # it answered
+            self.mark('idle', now - 4000, until=now - 120)                       # own wake time 2m past, none since
+            st = watchdog.daemon_state(self.fdir, now=now)
+            self.assertFalse(st['ok'], st)
+            self.assertIn('due 2m00s ago and not woken', st['why'])
+
+    def test_idle_daemon_without_wake_records_is_left_alone(self):
+        """A daemon from before R16140 writes no wake record: it cannot be told, so it is not restarted."""
+        from brickyard.lock import FileLock
+        now = time.time()
+        self.write_daemon_rec(os.getpid(), started=now - 7200)
+        self.mark('idle', now - 5400, until=now - 3600)
+        with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=1):
+            self.assertTrue(watchdog.daemon_state(self.fdir, now=now)['ok'])
+
     def test_step_left_by_a_predecessor_counts_from_the_new_process_start(self):
         self.write_daemon_rec(os.getpid(), started=time.time() - 60)
         self.mark('reconcile', time.time() - 3 * 3600)    # written by the daemon before this one
