@@ -55,9 +55,6 @@ def runtime_dir(family_dir):
     return os.path.join(os.path.abspath(family_dir), '_runtime')
 
 
-FAMILY_STALE_S = 900   # R3143: another family whose daemon has not ticked this long holds no turn slot
-
-
 def sibling_registries(family_dir):
     """R3143: usd_per_day and max_concurrent_turns are limits over ALL families (R3124=A), not per daemon.
     -> [(family_dir, registry data)] of the other families next to this one: the directories beside it (or
@@ -85,21 +82,15 @@ def sibling_registries(family_dir):
     return out
 
 
-def daemon_ticking(family_dir, data, now, stale_s):
-    """-> True when the family's daemon ticked within `stale_s` (registry data `last_tick`), or its run loop is idle
-    now (progress record 'idle', its process alive) and meant to wake no more than `stale_s` ago. R14207: an idle
-    daemon sleeps until it is woken or the hourly safety net, so a quiet hour without a tick is not a dead one."""
-    last = data.get('last_tick') if isinstance(data, dict) else None
-    if isinstance(last, (int, float)) and not isinstance(last, bool) and now - last <= stale_s:
-        return True
+def daemon_running(family_dir):
+    """R16142: -> True when a process holds the family's `_runtime/run.lock` (watchdog.lock_held, the same test as
+    the watchdog's and the console's "down"). Never by how long ago it last ticked: since R14207 a daemon ticks on
+    events, sleeps up to the hourly net when idle and may run one step for many minutes, so no time window tells
+    a live daemon from a dead one; the lock does. A stuck one (holding it) is the watchdog's to restart."""
     if not family_dir:
         return False
-    from . import progress
-    from ..procs import pid_alive
-    cur = progress.read(family_dir) or {}
-    until = cur.get('until')
-    return (cur.get('step') == 'idle' and isinstance(until, (int, float)) and now - until <= stale_s
-            and bool(pid_alive(cur.get('pid'))))
+    from .watchdog import lock_held
+    return lock_held(family_dir)
 
 
 def others_spent_on(others, day):
@@ -108,12 +99,12 @@ def others_spent_on(others, day):
                      if isinstance(s, dict) and s.get('day') == day), 6)
 
 
-def others_running(others, now, stale_s=FAMILY_STALE_S):
-    """Turns running now in the families in `others`; a family whose daemon last ticked over `stale_s` ago
-    is left out (its records can no longer be trusted to end, so they would hold slots forever)."""
+def others_running(others):
+    """Turns running now in the families in `others`; a family whose daemon is not running (daemon_running) is
+    left out (its records can no longer be trusted to end, so they would hold slots forever)."""
     n = 0
     for fd, d in others:
-        if not daemon_ticking(fd, d, now, stale_s):
+        if not daemon_running(fd):
             continue
         n += sum(1 for r in (d.get('instances') or {}).values() if isinstance(r, dict)
                  and r.get('state') not in TERMINAL and (r.get('turn') or {}).get('running'))

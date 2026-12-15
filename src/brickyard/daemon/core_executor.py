@@ -105,7 +105,7 @@ class ExecutorSteps:
             self.timed(name, getattr(self, name))
         if not self.member_exec:
             # R14783: the owner's registry is the daemon's too: its held actions (proposals, merges ...) are not
-            # this tick's to drop, and `last_tick` stays the daemon's (memberwork.merge_state reads it). R14808:
+            # this tick's to drop, and `last_tick` stays the daemon's. R14808:
             # the start / scale proposals' holds are this tick's (owner_starts), as rotate: / wake: are
             pre = tuple(clocks.HOLD_PREFIX.values()) + START_HOLDS
             self.held_seen.update(k for k in self.reg.data['held'] if not k.startswith(pre))

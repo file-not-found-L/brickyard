@@ -1913,19 +1913,36 @@ class GlobalLimitTests(Base):   # R3143: usd_per_day / max_concurrent_turns coun
         os.environ.pop('AB_FAMILIES_ROOT', None)   # R12171: conftest sets 'off'; these test the families beside it
         super().setUp()
 
-    def other(self, last_tick, running=True, spend=0.0):
+    def other(self, alive=True, running=True, spend=0.0, last_tick=None):
+        """The family 'other' beside this one; alive = its run.lock is held (R16142: how its daemon counts as running)."""
         d = os.path.join(self.root, '.planning', 'other', '_runtime')
         os.makedirs(d, exist_ok=True)
-        data = {'last_tick': last_tick, 'spend': [{'usd': spend, 'day': day_of(self.now + M), 't': self.now}],
+        data = {'last_tick': self.now if last_tick is None else last_tick,
+                'spend': [{'usd': spend, 'day': day_of(self.now + M), 't': self.now}],
                 'instances': {'o1': {'id': 'o1', 'state': 'active', 'turn': {'running': running}}}}
         with open(os.path.join(d, 'instances.json'), 'w', encoding='utf-8') as fh:
             json.dump(data, fh)
+        if alive and not getattr(self, 'other_lock', None):
+            from brickyard.lock import FileLock
+            self.other_lock = FileLock(os.path.join(d, 'run.lock'), timeout=1)
+            self.other_lock.__enter__()
+        elif not alive:
+            self.other_down()
+
+    def tearDown(self):
+        self.other_down()     # before Base.tearDown removes the folder (Windows keeps a locked file)
+        super().tearDown()
+
+    def other_down(self):
+        lock, self.other_lock = getattr(self, 'other_lock', None), None
+        if lock:
+            lock.__exit__(None, None, None)
 
     def test_a_turn_running_in_another_family_takes_the_slot(self):
-        self.other(last_tick=self.now)
+        self.other()
         self.tick()
         self.assertEqual(self.rt.started(), [])
-        self.other(last_tick=self.now, running=False)
+        self.other(running=False)
         self.tick()
         self.assertEqual(len(self.rt.started()), 1)
 
@@ -1948,7 +1965,7 @@ class GlobalLimitTests(Base):   # R3143: usd_per_day / max_concurrent_turns coun
     def test_console_queue_line_shows_the_daemons_reason(self):   # R2658
         from brickyard.ui import views
         rid = self.board.post('request', 'scripts', 'user', 'do it')['id']
-        self.other(last_tick=self.now + M)
+        self.other()
         self.tick()
         self.assertEqual(self.rt.started(), [])
         self.assertEqual(self.reg().data['not_started'],
@@ -1957,22 +1974,38 @@ class GlobalLimitTests(Base):   # R3143: usd_per_day / max_concurrent_turns coun
         with FileLock(os.path.join(self.fam, '_runtime', 'run.lock'), timeout=1):
             why = views.queue_lines(views.Snapshot(self.fam, now=self.now))[rid]['why']
             self.assertEqual(why, ['all 1 turn slots busy (0 here, 1 in other families)'])   # was: 'starts at its next tick'
-            self.other(last_tick=self.now + M, running=False, spend=1.5)   # the budget counts every family too
+            self.other(running=False, spend=1.5)   # the budget counts every family too
             self.tick()
             why = views.queue_lines(views.Snapshot(self.fam, now=self.now))[rid]['why']
             self.assertIn('spend_over_budget: $1.50', why[0])
-        self.other(last_tick=self.now + M, running=False)
+        self.other(running=False)
         self.tick()
         self.assertEqual(len(self.rt.started()), 1)
         self.assertEqual(self.reg().data['not_started'], {})   # rewritten every tick: no stale reason
 
-    def test_a_family_whose_daemon_stopped_ticking_holds_no_slot(self):
-        self.other(last_tick=self.now - 3600)
+    def test_a_family_whose_daemon_is_not_running_holds_no_slot(self):
+        self.other(alive=False)     # R16142: even with a tick just now: no process holds its run.lock
+        self.tick()
+        self.assertEqual(len(self.rt.started()), 1)
+
+    def test_a_family_whose_daemon_runs_a_long_step_still_holds_its_slot(self):
+        # R16142: alive = a process holds its run.lock, however long ago it last ticked (a 20-minute merges step)
+        from brickyard.daemon import registry
+        ofam = os.path.join(self.root, '.planning', 'other')
+        self.other(last_tick=self.now - 1200)
+        with open(os.path.join(ofam, '_runtime', 'daemon_step.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'pid': os.getpid(), 'step': 'merges', 'since': self.now - 1200, 'until': None}, fh)
+        self.assertTrue(registry.daemon_running(ofam))
+        self.assertEqual(registry.others_running(registry.sibling_registries(self.fam)), 1)
+        self.tick()
+        self.assertEqual(self.rt.started(), [])
+        self.other(alive=False, last_tick=self.now - 1200)    # the lock let go: its records hold no slot
+        self.assertFalse(registry.daemon_running(ofam))
         self.tick()
         self.assertEqual(len(self.rt.started()), 1)
 
     def test_spend_of_another_family_counts_against_the_budget(self):
-        self.other(last_tick=self.now - 3600, running=False, spend=1.5)
+        self.other(alive=False, running=False, spend=1.5)
         self.tick()
         self.assertEqual(self.rt.started(), [])
         self.assertIn('spend_over_budget: $1.50', self.reg().data['held']['start:scripts']['reason'])
@@ -1981,7 +2014,7 @@ class GlobalLimitTests(Base):   # R3143: usd_per_day / max_concurrent_turns coun
     def test_families_root_off_counts_only_this_family(self):
         os.environ['AB_FAMILIES_ROOT'] = 'off'
         self.addCleanup(os.environ.pop, 'AB_FAMILIES_ROOT', None)
-        self.other(last_tick=self.now, spend=5.0)
+        self.other(spend=5.0)
         self.tick()
         self.assertEqual(len(self.rt.started()), 1)
 

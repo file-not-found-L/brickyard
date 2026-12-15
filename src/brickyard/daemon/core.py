@@ -204,7 +204,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         if cap is None:
             return 10 ** 6
         mine = sum(1 for r in self.reg.active() if r['turn'].get('running'))
-        return cap - mine - others_running(self.others(), self.now) - self.dry_starts   # R3143: all families
+        return cap - mine - others_running(self.others()) - self.dry_starts   # R3143: all families
 
     def no_slot(self):
         """R2658: why no turn can start now, in one line (the plan usage limit holds / every turn slot is
@@ -216,7 +216,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             return None
         mine = sum(1 for r in self.reg.active() if r['turn'].get('running'))
         return (f'all {self.pol["max_concurrent_turns"]} turn slots busy ({mine} here, '
-                f'{others_running(self.others(), self.now)} in other families)')
+                f'{others_running(self.others())} in other families)')
 
     def no_start(self, wl, reason):
         """R2658: why ready work of `wl` got no session this tick. Saved as registry `not_started`

@@ -512,17 +512,21 @@ class MergeStateTest(ServerBase):
     runtime = False
 
     def test_states(self):
-        self.assertEqual(memberwork.merge_state(self.fdir, {})['state'], 'stopped')
+        from brickyard.lock import FileLock
         reg = Registry(self.fdir)
-        reg.data['last_tick'] = time.time()
+        reg.data['last_tick'] = time.time()     # R16142: a recent tick without run.lock held is not running
         reg.save()
-        self.assertEqual(memberwork.merge_state(self.fdir, {})['state'], 'running')
-        cid = self.board.post('request', 'scripts', 'daemon', 'master is broken')['id']
-        reg.data['base_broken'] = {'repo|master': {'item': cid}}
+        self.assertEqual(memberwork.merge_state(self.fdir, {})['state'], 'stopped')
+        reg.data['last_tick'] = time.time() - 3600   # and one long step (no tick for an hour) holding it is
         reg.save()
-        st = memberwork.merge_state(self.fdir, self.board.fold())
-        self.assertEqual(st['state'], 'blocked')
-        self.assertIn(cid, st['why'])
+        with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=1):
+            self.assertEqual(memberwork.merge_state(self.fdir, {})['state'], 'running')
+            cid = self.board.post('request', 'scripts', 'daemon', 'master is broken')['id']
+            reg.data['base_broken'] = {'repo|master': {'item': cid}}
+            reg.save()
+            st = memberwork.merge_state(self.fdir, self.board.fold())
+            self.assertEqual(st['state'], 'blocked')
+            self.assertIn(cid, st['why'])
 
 
 class CloneBaseTest(unittest.TestCase):

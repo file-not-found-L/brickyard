@@ -137,22 +137,16 @@ def _row(it):
                                    'modify', 'parent')}
 
 
-DAEMON_STALE_S = 600   # no daemon tick this long: the merge queue is not running
-
-
-def merge_state(fdir, items, now=None):
-    """R9179: -> {'state': running|stopped|blocked, 'why'} of the owner's merge queue, for a member's runner."""
-    import time
+def merge_state(fdir, items):
+    """R9179: -> {'state': running|stopped|blocked, 'why'} of the owner's merge queue, for a member's runner.
+    R16142: stopped when no process holds the daemon's run.lock (daemon_running), not by how long since a tick."""
     from .daemon import power
-    from .daemon.registry import Registry, daemon_ticking
-    now = time.time() if now is None else now
+    from .daemon.registry import Registry, daemon_running
     if power.is_shutdown(fdir):
         return {'state': 'stopped', 'why': 'the owner terminated the family: nothing merges until they start it'}
+    if not daemon_running(fdir):
+        return {'state': 'stopped', 'why': "the owner's daemon is not running: branches wait to be merged"}
     data = Registry(fdir).data
-    last = data.get('last_tick')
-    if not daemon_ticking(fdir, data, now, DAEMON_STALE_S):   # R14207: idle until woken is not down
-        return {'state': 'stopped', 'why': "the owner's daemon is not running (no tick for "
-                + (f'{int((now - last) // 60)} min' if last else 'ever') + '): branches wait to be merged'}
     broken = [e.get('item') for e in (data.get('base_broken') or {}).values()
               if isinstance(e, dict) and (items.get(e.get('item')) or {}).get('state') not in (None, 'done', 'cancelled')]
     if broken:
