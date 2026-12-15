@@ -1172,7 +1172,7 @@ function followUp(t, drawer) {
   // the quoted task's authorization; R8385: Plan when the quoted task is a Plan, else Default.
   return rst + `<details class="followup"${fold(`d-${k}`)}><summary>quote</summary>` + quoteDupNote(t) +
     composerBox({ key: k, send: 'quote', qid: t.id, rows: 2, small: true, modify: t.discuss ? 'discuss' : '',
-      placeholder: 'Quote: what to do next with this result (Enter sends; empty + Allow changes = make what it proposed).',
+      placeholder: 'Quote: what to do next with this result (Enter sends; empty + Plan = go with its recommendation; empty + Allow changes = make what it proposed).',
       label: 'Quote', title: 'Send this as a new task that quotes the result' }) + `</details>` +
     (t.unread || rw ? `<div class="row"><span class="grow"></span>${rw}${t.unread ? `<button class="small ok" data-read="${esc(t.id)}">Mark read</button>` : ''}</div>` : '');
 }
@@ -1383,8 +1383,9 @@ async function sendBox(box, btn, e) {
   const modify = modifyValue($('select.modify', box).value);   // R3576/R7652: true / false / 'discuss'
   const eff = $('input.effort', box), model = $('select.model', box).value || null, effort = eff && eff.value || null;   // R883 / R4221
   // R7440: images alone are enough (actions.IMAGE_TEXT); R3663: so is an empty Quote with Allow changes (actions.quote GRANT_TEXT)
-  if (!text.trim() && !images.length && !(quote && modify === true)) {
-    toast(quote ? 'Write what to do with this result first (or attach an image, or set Allow changes to have its proposal made)' : 'Empty task', true); return;
+  // R16196-1: and an empty Quote with Plan (actions.quote PLAN_TEXT: go with the recommendation); Default still refuses it
+  if (!text.trim() && !images.length && !(quote && (modify === true || modify === 'discuss'))) {
+    toast(quote ? 'Write what to do with this result first (or attach an image; empty + Plan = go with its recommendation, empty + Allow changes = make what it proposed)' : 'Empty task', true); return;
   }
   const trigger = Object.assign(clickTrigger(e), { focused: document.activeElement === ta, text_len: text.length },   // R2717
     quote ? {} : { composer_age_ms: Date.now() - (+box.dataset.born || TRIG.load) });

@@ -666,6 +666,10 @@ def _follow_up(fdir, snap, it, title, body, type=None, model=None, trigger=None,
 
 GRANT_TEXT = 'Authorized: make the change proposed in the quoted result.'
 IMAGE_TEXT = 'See the attached image(s).'   # R7440: the words of a New task / Quote sent with images and no text
+# R16196-1: an empty Quote sent with Plan = "go with what you recommend" (Default still refuses an empty Quote, R16208);
+# English only (R16215); no extra rule on the answer's language, as GRANT_TEXT has none (R16234).
+PLAN_TEXT = ('Go with your recommendation: settle each open question in the quoted result as it recommends '
+             '(if it asked nothing and only advised, take the next step it suggests) and plan on from there.')
 
 
 def _askers(snap, q):
@@ -694,12 +698,15 @@ def quote(fdir, item_id, text, now=None, images=None, model=None, trigger=None, 
     """A new task to the same workload that builds on a finished one: refs it and quotes its result.
     A task waiting to go live (ab wait: claimed + waiting) counts as finished here (R771): its result is written.
     `modify` (R3556): the Quote box's own switch, never inherited from the quoted task. With it on
-    an empty `text` is GRANT_TEXT (R3663: make the change the quoted result proposed; no Authorize button).
+    an empty `text` is GRANT_TEXT (R3663: make the change the quoted result proposed; no Authorize button);
+    with Plan it is PLAN_TEXT (R16196-1: go with the recommendation); with Default it is refused (R16208).
     `images`: optional base64 data-URL images, saved to _board/attachments/ and appended to the body (R2855)."""
     modify = _modify(modify)
     if not (text or '').strip():
         if modify is True:
             text = GRANT_TEXT
+        elif modify == DISCUSS:
+            text = PLAN_TEXT    # R16196-1: Plan + empty = go with the recommendation
         elif images:
             text = IMAGE_TEXT   # R7440: images alone are what to do next
         else:

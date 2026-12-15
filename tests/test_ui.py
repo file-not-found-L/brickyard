@@ -1008,6 +1008,19 @@ class ServerTest(ServerBase):
         from brickyard.itemview import item_lines   # R4233: the proposal reaches the instance at claim
         self.assertIn('plan: add a retry to run.py', '\n'.join(item_lines(new, self.items())))
 
+    def test_empty_quote_with_plan_goes_with_the_recommendation(self):   # R16196-1; Default still refused (R16208)
+        _, res, _ = self.c.post('/api/submit', {'text': '@scripts which retry?', 'modify': 'discuss'})
+        self.board.claim(res['id'], res['to'], 's1')
+        self.board.done(res['id'], 's1', 'options A/B, recommend A')
+        self.assertEqual(self.c.post('/api/quote', {'id': res['id'], 'text': '', 'modify': None})[0], 400)
+        code, g, _ = self.c.post('/api/quote', {'id': res['id'], 'text': '  ', 'modify': 'discuss'})
+        self.assertEqual(code, 200, g)
+        new = self.items()[g['id']]
+        self.assertEqual((new['modify'], new.get('discuss'), new['refs']), (False, True, [res['id']]))
+        self.assertTrue(new['body'].startswith('Go with your recommendation'), new['body'])
+        js = self.c.get('/app.js')[1]
+        self.assertIn("modify === true || modify === 'discuss'", js)
+
     def test_images_only_submit_and_quote(self):   # R7440: an image with no words is enough for both
         import base64
         png = 'data:image/png;base64,' + base64.b64encode(b'img').decode()
@@ -1181,7 +1194,8 @@ class ServerTest(ServerBase):
         self.assertIn("{ id: d.answer, text, modify,", js)             # so does a typed answer
         for gone in ('grantButton', '/api/grant', 'Authorize changes', 'd.grant'):
             self.assertNotIn(gone, js)
-        self.assertIn("if (!text.trim() && !images.length && !(quote && modify === true)) {", js)   # an empty Quote goes when Allow changes is on
+        # an empty Quote goes when Allow changes is on (R3663) or Plan (R16196-1)
+        self.assertIn("if (!text.trim() && !images.length && !(quote && (modify === true || modify === 'discuss'))) {", js)
 
     def test_submit_records_trigger(self):   # R2717: what in the page sent it is kept on the post / done event
         from brickyard.itemview import item_lines
