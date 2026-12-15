@@ -350,6 +350,51 @@ class DaemonMergeLandingTest(Base):
         self.board.settle()
         self.assertFalse(self.board.fold()[par].get('waiting'))      # the parent no longer waits on child:rid
 
+    def test_repair_cherry_picked_into_its_own_worktree_lands_the_waiting_card(self):
+        # R16261 (R16228, R16035/R16044): the card waits on restart:daemon --commit A, its merge failed; the repair
+        # card cherry-picks A into its own worktree as B (subject still names the card, not the repair), so its
+        # done records no commit and no merge record; its train lands B. The card is landed as B and its restart
+        # wait is judged by B, not by A (which never reaches base).
+        from brickyard.daemon.loaded import card_loaded, restart_target
+        self.write_spec('| scripts | long | ai | running | 2 | | |')
+        a, wt = self.started()
+        commit(self.repo, 'b.txt', 'master side\n')
+        rid = self.board.post('request', 'scripts', 'user', 'change b', modify=True)['id']
+        self.board.claim(rid, 'scripts', a)
+        sha = commit(wt, 'b.txt', 'branch side\n', msg=f'{rid}: edit b.txt')
+        self.board.wait(rid, a, ['restart:daemon'], 'changed b', sha, extra={'merge': {
+            'repo': self.repo, 'base': 'master', 'branch': self.inst(a)['worktree']['branch'], 'path': wt,
+            'shas': [sha]}})
+        self.rt.finish(a)
+        for _ in range(6):
+            if (self.board.fold()[rid]['merge'] or {}).get('fix'):
+                break
+            self.tick()
+        fix = self.board.fold()[rid]['merge']['fix']
+        self.assertEqual(self.board.fold()[rid]['merge']['state'], 'failed')
+        self.assertEqual(self.board.fold()[fix]['state'], 'open')
+        reg = self.reg()        # its worktree is not handed over (R769 needs its owner ended: #1838 had not)
+        reg.data['instances'][a]['worktree_to'] = 'still-held'
+        reg.save()
+        self.acts(3)
+        f2 = self.board.fold()[fix]['instance']         # the instance the daemon started on the repair card
+        wt2 = self.inst(f2)['worktree']['path']
+        self.assertNotEqual(os.path.normcase(os.path.abspath(wt2)), os.path.normcase(os.path.abspath(wt)))
+        base2 = git('-C', wt2, 'rev-parse', 'HEAD')
+        commit(wt2, 'b.txt', 'branch side over master\n', msg=f'{rid}: edit b.txt')     # the cherry-pick, resolved
+        self.assertEqual(gittrack.task_commits(wt2, base2, fix), [])    # names rid only: the repair records none
+        self.board.done(fix, f2, 'resolved in my own worktree')
+        self.assertFalse(self.board.fold()[fix].get('merge'))
+        self.rt.finish(f2)
+        self.acts(4)
+        landed = git('-C', self.repo, 'rev-parse', 'master')
+        self.assertEqual(git('-C', self.repo, 'show', 'master:b.txt'), 'branch side over master')
+        it = self.board.fold()[rid]
+        self.assertEqual((it['merge']['state'], it['merge'].get('landed')), ('merged', landed))
+        self.assertEqual(restart_target(it), ('landed', [landed]))
+        self.assertTrue(card_loaded(it, {'head': landed}, repo=self.repo))
+        self.assertFalse(card_loaded(it, {'head': base2}, repo=self.repo))
+
     def test_failed_card_landed_by_another_card_counts_merged(self):
         # R15490 (R15470-3): merge failed, then a card that is not its repair landed the same change on master
         # (under another sha and subject): landed by base's content (R11095-4), whoever landed it. A rewritten

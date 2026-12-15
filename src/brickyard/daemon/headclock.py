@@ -282,6 +282,18 @@ def apply_restart_waits(t, p):
 
 
 # ------------------------------------------------------------------ merge_landings (R8198, R579, R8746, R9551)
+def repair_landed(t, fix):
+    """R16261: -> the commit base holds for the done repair card `fix` that has no merge record of its own: the
+    train that landed the worktree branch of the instance that handed it in, run after it closed; else None."""
+    if not fix or fix.get('state') != 'done':
+        return None
+    rec = t.reg.instances.get(fix.get('done_instance') or fix.get('instance') or '') or {}
+    last = rec.get('merge') or {}
+    if rec.get('merging') or last.get('status') != 'merged' or (last.get('t') or 0) < (fix.get('closed_t') or 0):
+        return None
+    return last.get('commit')
+
+
 def plan_merge_landings(t):
     """-> {'marks': [(kind, item, branch, fix)]}: kind 'merged' / 'dropped' / 'failed' (for 'merged', `fix` is the
     commit base holds for it, or None: R12135). A dropped card is judged
@@ -315,8 +327,14 @@ def plan_merge_landings(t):
             continue
         # R11095-4: the one rule: merging its commits into base would change nothing (however they got there)
         fixm = (items.get(m.get('fix')) or {}).get('merge') or {}
+        fixed = m.get('state') == 'failed' and not fixm and repair_landed(t, items.get(m.get('fix')))
         if not m.get('shas') or mergequeue.card_merged(m['repo'], m.get('base') or 'HEAD', m['shas'], run=t.git):
             marks.append(('merged', it['id'], m.get('branch'), landed))
+        elif fixed:
+            # R16261: the repair cherry-picked these commits into its own worktree; their subjects name this card,
+            # not the repair, so its done kept no commit and no merge record (gittrack.task_commits): the train of
+            # its instance's branch says which commit landed them. This card is landed as that commit.
+            marks.append(('merged', it['id'], m.get('branch'), fixed))
         elif m.get('state') == 'failed' and fixm.get('state') == 'merged':
             # R15023 (R14954 cause 1): the repair card exists to land this branch; it landed (rewritten in another
             # worktree, so these commits never reach base as they are): this card is landed as the repair's commit

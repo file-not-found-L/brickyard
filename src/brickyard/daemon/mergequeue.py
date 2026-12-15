@@ -2007,6 +2007,7 @@ def item_text(rec, info, res, items=None):
             f'交给接手这个条目的新实例（简报里写的工作树就是它）。在里面 `git -C {path} rebase {base}`，冲突就改文件、'
             f'`git -C {path} add <文件>`、`git -C {path} rebase --continue`；测试没过就修好再 commit；跑相关测试文件后 '
             f'ab done，合并队列会再合并这个分支，合进去后工作树自动删掉。\n'
-            f'只有你的工作树不是 {path} 时（例如 {name} 还没结束），才在你自己的 worktree 里用 {pick} 把提交拿过来再修。'
+            f'只有你的工作树不是 {path} 时（例如 {name} 还没结束），才在你自己的 worktree 里用 {pick} 把提交拿过来再修；'
+            f'原条目的等待不用改：你的分支合进去后，守护进程把落地提交记成原条目的，它的 restart 等待按这个提交判断（R16261）。'
             f'\n分支：{br}，worktree：{info["path"]}，实例：{name}（{rec["id"]}）。')
     return title[:200], body
