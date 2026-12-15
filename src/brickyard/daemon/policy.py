@@ -65,9 +65,9 @@ DEFAULT_POLICY = {
                                      # false: the whole brief is the first message, as before
     'merge_queue': True,             # the daemon lands worktree branches (rebase on base, full suite 0 failures,
                                      # ff-only; a conflict or failure becomes an item); instances only commit (R373)
-    'plan_branches': False,          # R16244 (R16179-1): a plan's cards start from and land in its own branch
+    'plan_branches': True,           # R16244 (R16179-1): a plan's cards start from and land in its own branch
                                      # plan/<plan card>, which goes into base as a whole once the plan is done
-                                     # (plans.py). Off until that landing step is in (R16253)
+                                     # (plans.py, core_plans.py; R16253). false: every card lands in base by itself
     'scale_by_backlog': True,        # long-lived ai workloads follow their queue, 0..Max: one instance per ready item
                                      # not taken by an idle one, none when the queue is empty; Desired only says
                                      # running (>0) or paused (0) (R345). false: Desired is a warm instance count

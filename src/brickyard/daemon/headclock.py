@@ -302,7 +302,9 @@ def plan_merge_landings(t):
     # R12137: a card waiting (on a restart) with its branch recorded is marked too: its wait reads `landed`
     cards = [it for it in items.values() if merge_tracked(it) and (
         (it.get('merge') or {}).get('state') in ('pending', 'failed')
-        or ((it.get('merge') or {}).get('state') == 'dropped' and it['merge'].get('shas') and it['merge'].get('repo')))]
+        # (R16253: not one thrown away with its cancelled plan: its train landed it in the plan's branch only)
+        or ((it.get('merge') or {}).get('state') == 'dropped' and it['merge'].get('shas') and it['merge'].get('repo')
+            and not it['merge'].get('plan')))]
     marks = []
     if not cards:
         return {'marks': marks}

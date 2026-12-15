@@ -397,6 +397,9 @@ class RemoteBoard:
     def mark_merge(self, item_id, state, fix=None, landed=None):
         return self._global('mark_merge', item_id, state, fix=fix, landed=landed)
 
+    def land_plan(self, item_id, base, landed=None, reason=None):
+        return self._global('land_plan', item_id, base, landed=landed, reason=reason)
+
     def drop_merge(self, item_id, reason, by, instance, superseded_by=None):
         return self._global('drop_merge', item_id, reason, by, instance, superseded_by=superseded_by)
 

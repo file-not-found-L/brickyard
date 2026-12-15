@@ -70,13 +70,14 @@ from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, DENIALS_V, ENDED_WITH_HO
                        _span, _unpicked, _user_pending, hit_plan_limit, plan_dir_for, project_root)
 from .core_lifecycle import LifecycleSteps
 from .core_merges import MergeSteps
+from .core_plans import PlanSteps
 from .core_starts import StartSteps
 from .core_waits import WaitSteps
 from .core_wakes import WakeSteps
 
 
-class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, ConsoleSteps, MergeSteps, CloudSteps,
-           ExecutorSteps):
+class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, ConsoleSteps, MergeSteps, PlanSteps,
+           CloudSteps, ExecutorSteps):
     """R11632: the tick's state, helpers and dispatch (run). The steps of whole blocks live in mixins next to it
     (core_<block>.py), sharing this object's state; module-level helpers and constants in core_lib."""
     def __init__(self, family_dir, runtime, now=None, dry_run=False, policy=None, startup=False, gated=False,

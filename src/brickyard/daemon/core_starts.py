@@ -281,15 +281,14 @@ class StartSteps:
         return self.new_worktree(wl, inst, plan=self.start_plan(wl))
 
     def start_plan(self, wl):
-        """R16244 (policy plan_branches): -> the plan card id (plans.plan_of) of the item a fresh instance with a
+        """R16244 (policy plan_branches): -> the plan card id (card_plan) of the item a fresh instance with a
         worktree will be given -- the oldest ready one that may modify, which preclaim then takes, as
         unauthorized_start reads it -- or None (no plan: base, as before). preclaim takes only cards of that same
         plan (plan_pick), so the branch the worktree starts from is the one the card lands in."""
         if not self.pol.get('plan_branches'):
             return None
-        from .. import plans
         cands = [i for i in sorted(self.ready(wl), key=lambda i: i['seq']) if may_modify(i)]
-        return plans.plan_of(self.items, cands[0]['id']) if cands else None
+        return self.card_plan(cands[0]['id']) if cands else None
 
     def plan_pick(self, wt):
         """R16244: the `plan` preclaim is held to for worktree `wt`: its plan card id, '' (cards in no plan: a
@@ -910,14 +909,14 @@ class StartSteps:
         is ready or every claim lost its race; never raises (the instance then claims by itself).
         `only`: try just that item (R769: the [merge] item whose worktree it took over).
         `modify` (R3556): True / False = only items that may / may not modify (board.may_modify); None = any.
-        `plan` (R16244, plan_pick): only items of that plan (plans.plan_of; '' = of none); Ellipsis = any."""
-        from .. import gittrack, plans
+        `plan` (R16244, plan_pick): only items of that plan (card_plan; '' = of none); Ellipsis = any."""
+        from .. import gittrack
         from ..board import BoardError
         from ..itemview import cites_user_answer, item_lines, knowledge_related
         from ..knowledge import knowledge_dir
         cands = [i for i in sorted(self.ready(wl), key=lambda i: i['seq'])
                  if (modify is None or only or may_modify(i) == modify)
-                 and (only or plan is Ellipsis or (plans.plan_of(self.items, i['id']) or '') == plan)]
+                 and (only or plan is Ellipsis or (self.card_plan(i['id']) or '') == plan)]
         for it in ([i for i in cands if i['id'] == only] if only else cands[:3]):
             try:
                 self.board.claim(it['id'], wl, inst, extra=gittrack.at_claim(dict(os.environ, **env)))

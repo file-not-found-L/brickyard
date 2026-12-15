@@ -40,6 +40,9 @@ class MergeSteps:
             if inst.startswith('member:'):
                 self.delivery_done(inst[len('member:'):], res)
                 continue
+            if inst.startswith('plan:'):           # R16253: a whole plan's branch (core_plans)
+                self.plan_done(inst[len('plan:'):], res)
+                continue
             if inst.startswith('cloud:'):          # R10653: the train that only joined the cloud (join_train)
                 continue
             self.merge_done(inst, res)
@@ -54,6 +57,7 @@ class MergeSteps:
         rewind.recover(self.family_dir, {i[len('rewind:'):] for i in mine if i.startswith('rewind:')}, run=self.git,
                        alive=elsewhere)
         other = any(e.get('state') == 'merging' and elsewhere(e) for e in rewind.load(self.family_dir).values())
+        other = self.plans_recover(mine, elsewhere) or other
         for rec in self.reg.instances.values():
             m = rec.get('merging')
             if not m or rec['id'] in mine:
@@ -90,6 +94,11 @@ class MergeSteps:
         for rec, info in self.delivery_candidates():  # R9045-2: members' card branches, fetched in the train
             if not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base']):
                 train.append((rec, info))
+        for rec, info in self.plan_candidates():      # R16253: a finished plan's branch, into base as a whole
+            if not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base']):
+                info = self.plan_worktree(rec, info)
+                if info:
+                    train.append((rec, info))
         if sw == 'disable':
             if not self.cooperate_switch(runner, train, check_only=True):
                 return                # refused (members' cards): the switch stays on, merging goes on next tick
@@ -102,6 +111,12 @@ class MergeSteps:
                 rewind.update(self.family_dir, rec['id'][len('rewind:'):], state='merging', info=info,
                               pid=os.getpid(), ctime=proc_ctime(os.getpid()), exe=proc_exe(os.getpid()))
                 self.log('merge_start', workload='rewind', instance=rec['id'], branch=info['branch'], train=len(train))
+                continue
+            if rec['id'].startswith('plan:'):
+                self.plan_entry(rec['id'][len('plan:'):])['merging'] = {
+                    'pid': os.getpid(), 'ctime': proc_ctime(os.getpid()), 'exe': proc_exe(os.getpid()), 't': self.now}
+                self.log('merge_start', workload=rec['workload'], instance=rec['id'], branch=info['branch'],
+                         train=len(train), plan=info['plan'])
                 continue
             if rec['id'].startswith('member:'):
                 self.reg.data.setdefault('deliveries', {})[info['item']] = {
@@ -329,7 +344,8 @@ class MergeSteps:
                 continue
             recorded = lambda: mergequeue.only_recorded(repo, base, br, known[(repo, br)], run=self.git)
             if by_record[(repo, br)]:            # R12137: landed by the record
-                if not recorded():
+                # R16253: a plan's card also has its plan's commits below its own: then by content
+                if not recorded() and worktrees.content_in(repo, base, br, run=self.git) is not True:
                     continue
                 landed = True
             else:                                # merged before R12137 / another way, or dropped: by content
@@ -470,15 +486,18 @@ class MergeSteps:
         if m.get('status') in mergequeue.FAILED_STATES and m.get('tip') == tip:
             return None    # failed at this tip and an item is out for it; a new commit on the branch tries again
         if m.get('status') == 'base_broken' and m.get('tip') == tip:
-            # R8890: base itself failed; the branch stays queued: tried again once base moved (the fix landed)
-            # or the base item is closed (an environment fix has no commit)
-            # R9565: the item is posted by merge_done in this very tick, after self.items was folded: read the board
-            # (else the branches went straight into the next train, R9564)
-            it = self.items.get(m.get('item') or '') or self.board.fold().get(m.get('item') or '')
-            if (it and it['state'] not in ('done', 'cancelled')
-                    and mergequeue._sha(self.git, info['repo'], info['base']) == m.get('base_sha')):
+            if self.base_still_broken(m, info):
                 return None
         return dict(info, tip0=tip)
+
+    def base_still_broken(self, m, info):
+        """R8890: base itself failed (merge result `m`); the branch stays queued: tried again once base moved (the fix
+        landed) or the base item is closed (an environment fix has no commit)."""
+        # R9565: the item is posted by merge_done in this very tick, after self.items was folded: read the board
+        # (else the branches went straight into the next train, R9564)
+        it = self.items.get(m.get('item') or '') or self.board.fold().get(m.get('item') or '')
+        return bool(it and it['state'] not in ('done', 'cancelled')
+                    and mergequeue._sha(self.git, info['repo'], info['base']) == m.get('base_sha'))
 
     def half_done_spent(self, rec):
         """-> True when what rec's ended instance left uncommitted is of no use, so it may go with its worktree
@@ -551,7 +570,8 @@ class MergeSteps:
             title, body = mergequeue.item_text(rec, info, res, items=self.items)
             to = 'user' if st == 'merge_failed' else rec['workload']   # the main checkout's state is the user's
             # R3556: repairing a branch is work its owner was allowed (only an instance that may modify has one)
-            ev = self.board.post('request', to, 'daemon', title, body, modify=True)
+            # R16253: a branch that goes into a plan's branch: its repair is a card of that plan (it lands there too)
+            ev = self.board.post('request', to, 'daemon', title, body, modify=True, parent=self.plan_parent(info))
             m['item'] = ev['id']
             self.log('merge_failed', item=ev['id'], files=res.get('files'), failed=res.get('failed_names'),
                      suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'),
@@ -648,7 +668,8 @@ class MergeSteps:
         if it and it['state'] not in ('done', 'cancelled') and names <= set(e.get('names') or []):
             return e['item']
         title, body = mergequeue.base_item_text(info, res, info.get('branch'))
-        ev = self.board.post('request', rec['workload'], 'daemon', title, body, modify=True)
+        ev = self.board.post('request', rec['workload'], 'daemon', title, body, modify=True,
+                             parent=self.plan_parent(info))
         known[key] = {'item': ev['id'], 'names': sorted(names), 'base_sha': res.get('base_sha'), 't': self.now}
         self.changed = True
         return ev['id']

@@ -5,6 +5,7 @@ import re
 
 from .board_base import COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, HUMAN, ITEM_ID_RE, Conflict, _get
 from .board_text import answer_taken, delivered_to, links  # noqa: F401  (delivered_to: re-exported)
+from .plans import in_plan_branch, parked, plan_of
 
 
 def shown_items(items, keep, hops=4):
@@ -218,16 +219,25 @@ class WaitFacts:
         return r if isinstance(r, tuple) else (r, None)
 
 
-def dep_met(o, human=HUMAN):
+def dep_met(o, human=HUMAN, it=None, items=None):
     """R7525 = A: does the --after dependency `o` (an item, or None when missing) let its card start? Done, or a
     question to the user that was cancelled: cancelling a question means nobody waits for the answer any more.
     A cancelled task card still holds its card (cancelling a task often means what follows is not wanted
     either); `ab cancel` lists the cards it holds (waiting_on).
     R9554: a done card whose branch is not on the base yet (awaiting merge / merge failed) still holds it: the
     next card starts from master and would not see the change (R6307 merged the earlier branch in as its base).
-    Merged, dropped, or nothing to merge lets it go, as for a children wait (R8973)."""
+    Merged, dropped, or nothing to merge lets it go, as for a children wait (R8973).
+    R16253: merged into a plan's branch is not on base. With the dependent card `it` (and the board's `items`)
+    given: a card of the same plan starts from that branch, so it goes as soon as `o` is merged there (also while
+    `o` waits on the restart that only the whole plan's landing can bring); any other card waits for the landing."""
     if not o:
         return False
+    pid = in_plan_branch(o) if it else None
+    if pid:
+        if plan_of(items or {}, it['id']) != pid:
+            return False
+        if parked(items, o):
+            return True
     if o.get('state') == 'done':
         return not awaiting_merge(o)
     return o.get('state') == 'cancelled' and o.get('to') in human
@@ -239,7 +249,10 @@ def dep_word(o):
     if not o:
         return 'missing'
     am = awaiting_merge(o)
-    return MERGE_WORDS[am] if am else o['state']
+    if am:
+        return MERGE_WORDS[am]
+    pid = in_plan_branch(o)
+    return f'merged, live once plan {pid} lands' if pid else o['state']
 
 
 MERGE_HOLD_ALERT_S = 7200     # R9806: a card held this long by an awaiting-merge card is shown red
@@ -270,18 +283,18 @@ def merge_holds(items, it, now, alert_s=MERGE_HOLD_ALERT_S):
 
 def deps_done(it, items, human=HUMAN):
     """An open card posted with --after may start once every dependency is met (dep_met)."""
-    return all(dep_met(items.get(d), human) for d in it.get('after') or [])
+    return all(dep_met(items.get(d), human, it, items) for d in it.get('after') or [])
 
 
 def unmet_deps(it, items, human=HUMAN):
     """The --after ids of `it` that still hold it (dep_met false), in order."""
-    return [d for d in it.get('after') or [] if not dep_met(items.get(d), human)]
+    return [d for d in it.get('after') or [] if not dep_met(items.get(d), human, it, items)]
 
 
 def waiting_on(items, dep_id, human=HUMAN):
     """R7525: the open cards still held by `dep_id` through --after (what `ab cancel` lists)."""
     return [i for i in sorted(items.values(), key=lambda i: i['seq'])
-            if i['state'] == 'open' and dep_id in (i.get('after') or []) and not dep_met(items.get(dep_id), human)]
+            if i['state'] == 'open' and dep_id in (i.get('after') or []) and not dep_met(items.get(dep_id), human, i, items)]
 
 
 def wait_deadline_s(w, default_deadline_s=None):

@@ -471,7 +471,7 @@ class PlanBranchTest(Base):
         self.assertEqual(wl.get('plan'), None)
 
     def test_off_every_card_starts_from_base(self):
-        self.write_policy(**self.policy, worktrees={'scripts': {'repo': self.repo}})
+        self.write_policy(**self.policy, plan_branches=False, worktrees={'scripts': {'repo': self.repo}})
         r2, part, lone = self.post_plan()
         self.tick()
         reg = self.reg().data['instances']

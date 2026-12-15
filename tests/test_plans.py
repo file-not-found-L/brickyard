@@ -10,7 +10,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 
-from brickyard import plans  # noqa: E402
+from brickyard import board_waits, plans  # noqa: E402
 
 
 def card(iid, seq, state='open', parent=None, refs=(), modify=True, **kw):
@@ -66,10 +66,36 @@ class PlansTest(unittest.TestCase):
         self.items['R5'].update(state='claimed', merge=None, waiting={'on': ['user']})
         self.assertEqual(plans.status(self.items, 'R2')['waiting_user'], ['R5'])
         # R16179 basis 3: merged counts, though it still waits on a restart
-        self.items['R5'].update(merge=dict(merged), waiting={'on': ['restart:daemon']})
+        self.items['R5'].update(merge=dict(merged), waiting={'on': ['restart:daemon'], 'pending': ['restart:daemon']})
         self.assertEqual(plans.status(self.items, 'R2')['blocking'], ['R2'])
         self.items['R2'].update(state='done', waiting=None)
         self.assertEqual(plans.status(self.items, 'R2'), {'ready': True, 'blocking': [], 'waiting_user': []})
+        self.items['R2'].update(state='cancelled')          # R16253: never by itself: the user is asked
+        self.assertFalse(plans.status(self.items, 'R2')['ready'])
+
+    def test_a_restart_wait_does_not_hold_the_plan_it_waits_for(self):
+        """R16253: a part waiting on a restart can only be met once the plan is live; its parent and the plan card
+        wait for it, so they do not hold the plan either. A part that waits for anything else does."""
+        merged = {'state': 'merged', 'branch': 'w/x', 'base': 'plan/R2'}
+        self.items['R5'].update(state='claimed', merge=dict(merged), waiting={'pending': ['restart:daemon']})
+        self.items['R3'].update(waiting={'pending': ['child:R5 (claimed)']})
+        self.items['R4'].update(state='done')
+        self.items['R2'].update(waiting={'pending': ['child:R3 (claimed)']})
+        self.assertEqual(plans.status(self.items, 'R2'), {'ready': True, 'blocking': [], 'waiting_user': []})
+        self.items['R5']['waiting'] = {'pending': ['restart:daemon', 'count:board:3']}
+        self.assertEqual(plans.status(self.items, 'R2')['blocking'], ['R2', 'R3', 'R5'])
+
+    def test_a_dependency_merged_into_the_plan_frees_only_the_plans_own_cards(self):
+        """R16253: R6 (no plan) --after R3 starts from base, which lacks R3 until the plan lands; R4 starts from the
+        plan's branch, which has it."""
+        self.items['R3'].update(state='done', merge={'state': 'merged', 'base': 'plan/R2'})
+        self.items['R4']['after'] = self.items['R6']['after'] = ['R3']
+        self.assertTrue(board_waits.deps_done(self.items['R4'], self.items))
+        self.assertFalse(board_waits.deps_done(self.items['R6'], self.items))
+        self.items['R3'].update(state='claimed', waiting={'pending': ['restart:daemon']})
+        self.assertTrue(board_waits.deps_done(self.items['R4'], self.items))
+        self.items['R3'].update(state='done', waiting=None, merge={'state': 'merged', 'base': 'master'})
+        self.assertTrue(board_waits.deps_done(self.items['R6'], self.items))
 
     def test_a_question_to_the_user_under_the_plan_holds_it(self):
         self.items['R9'] = card('R9', 9, to='user', parent='R3')

@@ -21,6 +21,7 @@ import os
 
 from .. import knowcheck
 from .. import knowledge as kn
+from .. import plans
 from . import worktrees
 
 LAND, DROP, WAIT = 'land', 'drop', 'wait'
@@ -89,6 +90,8 @@ def verdict(it):
     if it.get('state') != 'done':
         return WAIT
     m = it.get('merge') or {}
+    if plans.in_plan_branch(it):
+        return WAIT                 # R16253: it takes effect when its plan goes live
     return LAND if not m or m.get('state') == 'merged' else WAIT
 
 

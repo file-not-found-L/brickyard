@@ -4,8 +4,8 @@ A plan card is the round that makes a plan (thread_context.makes_plan: authorize
 Its cards -- the plan card itself and every card under it along `parent` -- start from the plan's own branch
 `plan/<plan card id>` and the merge queue lands them there, not in base; master (what is live) does not move
 until the whole plan is done (status(): every card of it closed, and each done one with a branch merged into the
-plan branch or dropped), then the plan branch goes into base in one train (R16253). A card under no plan lands in
-base as before. Plans are independent: one plan's branch never carries another's cards.
+plan branch or dropped), then the plan branch goes into base in one train (R16253: daemon/core_plans). A card under
+no plan lands in base as before. Plans are independent: one plan's branch never carries another's cards.
 
 The daemon policy `plan_branches` turns it on (daemon/core_starts: the worktree a fresh instance gets; the merge
 queue groups a train by its (repo, base), and lands a train whose base is a plan branch with `git update-ref`,
@@ -74,24 +74,50 @@ def _on_user(it):
     return any(o == 'user' or str(o).startswith('user:') for o in ons)
 
 
-def settled(it):
+def in_plan_branch(it):
+    """R16253: -> the plan card id when `it` is merged into its plan's branch but that branch has not gone into base
+    yet (what it changed is not live), else None. The landing rewrites the record's base (Board.land_plan)."""
+    m = (it or {}).get('merge') or {}
+    return plan_id(m.get('base')) if m.get('state') == 'merged' else None
+
+
+def parked(items, it, _seen=()):
+    """R16253: `it` waits for nothing but the plan going live: its branch (if any) is merged or dropped, and every
+    pending part of its wait is a restart, or a card that is itself parked (a parent of such a card, the plan card
+    too). Without this a plan whose card waits on a restart would wait for itself: the restart can only load what
+    the plan brings into base."""
+    w = it.get('waiting')
+    if it['state'] != 'claimed' or not w or it['id'] in _seen:
+        return False
+    if it.get('merge') and it['merge'].get('state') not in ('merged', 'dropped'):
+        return False
+    pend = [p.split(' ', 1)[0] for p in w.get('pending') or ()]
+    for p in pend:
+        kind, _, ref = p.partition(':')
+        if kind == 'restart':
+            continue
+        o = items.get(ref) if kind in ('child', 'after') else None
+        if not o or not parked(items, o, (*_seen, it['id'])):
+            return False
+    return bool(pend)
+
+
+def settled(items, it):
     """A plan's card holds nothing back: cancelled, or done with no branch to land or one merged into the plan
     branch (or dropped). R16179 basis 3: merged, not done -- a card waiting on a restart counts once merged."""
-    if it['state'] == 'cancelled':
-        return True
-    st = (it.get('merge') or {}).get('state')
-    if it.get('merge') and st in ('merged', 'dropped'):
-        return it['state'] == 'done' or bool(it.get('waiting'))
-    return it['state'] == 'done' and not it.get('merge')
+    if it['state'] == 'done':
+        return (it.get('merge') or {}).get('state') in (None, 'merged', 'dropped')
+    return it['state'] == 'cancelled' or parked(items, it)
 
 
 def status(items, pid):
     """-> {'ready': the plan's branch may go into base now, 'blocking': ids of its cards not settled (board order),
     'waiting_user': those of them that wait for the user (R16191: the console names them)}. The plan card itself
-    must be done (it sums its children up after they all closed) or cancelled."""
-    block = [i for i in members(items, pid) if not settled(items[i])]
+    must be done (it sums its children up after they all closed) or parked; a cancelled plan is never ready by
+    itself (daemon/core_plans asks the user)."""
+    block = [i for i in members(items, pid) if not settled(items, items[i])]
     plan = items.get(pid)
-    ready = bool(plan) and plan['state'] == 'done' and not block
+    ready = bool(plan) and plan['state'] != 'cancelled' and not block
     return {'ready': ready, 'blocking': block, 'waiting_user': [i for i in block if _on_user(items[i])]}
 
 

@@ -1975,9 +1975,10 @@ def base_item_text(info, res, branch):
     return title[:200], body
 
 
-def item_text(rec, info, res, items=None):
+def item_text(rec, info, res, items=None, how=None):
     """-> (title, body) of the request item for a failed merge. `items`: the board's items by id (R1151: a
-    conflict item names both sides' items, their titles and results, so the taker resolves by intent)."""
+    conflict item names both sides' items, their titles and results, so the taker resolves by intent). `how`
+    (R16253): the how-to-repair part, instead of the one for an instance's branch (its worktree is taken over)."""
     name = rec.get('name') or rec['id']
     br, base = info['branch'], info['base']
     st = res['status']
@@ -2021,12 +2022,12 @@ def item_text(rec, info, res, items=None):
     else:
         title = f'[merge] {br} ff-only 合并被拒'
         what = f'合并队列把 {br}（{name} 的工作）rebase 并测试通过后，ff-only 合并进 {base} 被拒。'
-    body = (what + _output_text(res, st == 'tests_failed') +
+    body = (what + _output_text(res, st == 'tests_failed') + (how or
             f'怎么处理（R769，和 GitHub merge queue / bors 一样只修原分支）：{name} 结束后，守护进程会把 {path} '
             f'交给接手这个条目的新实例（简报里写的工作树就是它）。在里面 `git -C {path} rebase {base}`，冲突就改文件、'
             f'`git -C {path} add <文件>`、`git -C {path} rebase --continue`；测试没过就修好再 commit；跑相关测试文件后 '
             f'ab done，合并队列会再合并这个分支，合进去后工作树自动删掉。\n'
             f'只有你的工作树不是 {path} 时（例如 {name} 还没结束），才在你自己的 worktree 里用 {pick} 把提交拿过来再修；'
             f'原条目的等待不用改：你的分支合进去后，守护进程把落地提交记成原条目的，它的 restart 等待按这个提交判断（R16261）。'
-            f'\n分支：{br}，worktree：{info["path"]}，实例：{name}（{rec["id"]}）。')
+            f'\n分支：{br}，worktree：{info["path"]}，实例：{name}（{rec["id"]}）。'))
     return title[:200], body

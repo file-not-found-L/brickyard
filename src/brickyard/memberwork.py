@@ -1001,7 +1001,8 @@ OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadli
                # wakes and user waits, gate / deadline / restart waits (judged on the daemon's side, written here:
                # resolve_met, apply_rechecks), merge records, board upkeep (R14986: `ab compact` too)
                'grant', 'reopen', 'release_user_wait', 'settle', 'resolve_met', 'apply_rechecks',
-               'resolve_expired_waits', 'release_dropped_waits', 'mark_merge', 'compact', 'resolve_proc', 'retire_alive')
+               'resolve_expired_waits', 'release_dropped_waits', 'mark_merge', 'land_plan', 'compact', 'resolve_proc',
+               'retire_alive')
 
 
 def select_items(items, to=None, kind=None, type=None, state='live'):

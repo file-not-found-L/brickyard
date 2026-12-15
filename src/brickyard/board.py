@@ -118,6 +118,7 @@ from .board_waits import (  # noqa: F401
     count_since, delivered_to, dep_met, dep_word, deps_done, merge_holds, merges_after, own_merge_start, pending_waits, unmet_deps, waiting_on,
     settled_result, shown_items, unread_answer, user_has_read, wait_deadline_at, wait_deadline_s, wait_gate,
     waits_for, woken_by_answers)
+from .plans import plan_id
 from .board_options import bundled_options, option_answer, parse_option, picked_option  # noqa: F401
 
 
@@ -425,6 +426,8 @@ class Board:
                                    followup=e.get('followup') or (it.get('merge') or {}).get('followup'),
                                    # R12135: the base commit that landed it, written once, with 'merged'
                                    landed=e.get('landed') or (it.get('merge') or {}).get('landed'))
+                if e.get('base'):            # R16253: its plan's branch went into base (Board.land_plan)
+                    it['merge'].update(base=e['base'], plan=e.get('plan'))
                 if e['state'] == 'dropped':  # R8746: given up on (ab merge drop / its repair card cancelled)
                     it['merge'].update(reason=e.get('reason'), by=e.get('by'), superseded_by=e.get('superseded_by'))
             elif op == 'recheck_fired':      # R2388: the recheck's data is in (or its deadline passed): card posted
@@ -1316,7 +1319,17 @@ class Board:
             return None
         it = self.fold().get(item_id) or {}
         check({item_id: it} if it else {})
-        new = None
+        # R16253: merged into its plan's branch only: the step waits until the plan goes live (land_plan)
+        new = None if plan_id((it.get('merge') or {}).get('base')) else self._after_merge(it)
+        ev = {'op': 'merge', 'id': item_id, 'instance': AUTO, 'state': 'merged', 'followup': new}
+        if landed:
+            ev['landed'] = landed
+        self.append(ev, check)
+        return new
+
+    def _after_merge(self, it):
+        """Post the step card `it` named for after its merge (`ab done --after-merge`), once. -> its id, or None."""
+        item_id, new = it['id'], None
         step = (it.get('after_merge') or '').strip()
         if step and not (it.get('merge') or {}).get('followup'):
             body = (f'{item_id} 的分支已合进主分支。交卡时写明合并后要做的事：\n{step}\n\n'
@@ -1325,9 +1338,30 @@ class Board:
             new = self.post('request', it.get('by') or it['to'], 'daemon',
                             f'合并后 {item_id}: {step}'[:200], body, refs=[item_id], parent=item_id,
                             modify=it.get('modify') is not False)['id']    # R8894: a value always
-        ev = {'op': 'merge', 'id': item_id, 'instance': AUTO, 'state': 'merged', 'followup': new}
-        if landed:
-            ev['landed'] = landed
+        return new
+
+    def land_plan(self, item_id, base, landed=None, reason=None):
+        """R16253: card `item_id`, merged into (or dropped from) its plan's branch, as that branch leaves: `landed` =
+        the commit the whole plan went into `base` as. The record then says base and that commit, as if the card had
+        landed there by itself (its restart wait is judged by it, loaded.restart_target), and its --after-merge step
+        goes out. `landed` None: the user threw the cancelled plan's branch away (`reason`): the card is marked
+        dropped. A dropped card stays dropped. -> the follow-up item id, or None."""
+        def check(items):
+            m = _get(items, item_id).get('merge') or {}
+            if not plan_id(m.get('base')) or m.get('state') not in ('merged', 'dropped'):
+                raise Conflict(f'{item_id} is not merged into a plan branch')
+        it = self.fold().get(item_id) or {}
+        check({item_id: it} if it else {})
+        m = it['merge']
+        ev = {'op': 'merge', 'id': item_id, 'instance': AUTO, 'base': base, 'plan': plan_id(m['base'])}
+        new = None
+        if landed and m['state'] == 'merged':
+            new = self._after_merge(it)
+            ev.update(state='merged', landed=landed, followup=new)
+        else:
+            old = m['state'] == 'dropped'
+            ev.update(state='dropped', reason=m.get('reason') if old else reason, by=m.get('by') if old else 'user',
+                      superseded_by=m.get('superseded_by'))
         self.append(ev, check)
         return new
 
