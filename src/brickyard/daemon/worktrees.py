@@ -33,6 +33,9 @@ local branch, else the `origin/ab/<id>` an earlier run pushed, else origin/<base
 of `worktrees` is every workload's (the executor does not know the host's workload names in advance):
     "worktrees": {"*": {"repo": "<home>/repo", "dir": "<home>/wt", "base": "main"}}
 (`dir` default <repo's folder>/wt; `base` default origin's default branch; a base origin has becomes origin/<base>).
+R16255 (R16179-1d): a card of plan P (the host's items reply names it, memberwork.items_view) starts from
+`origin/plan/<P>` instead, when the clone has it (the host's git service shows it, gitserve.refresh_plans), else
+from card_base as before; its info's `base` (AB_WORKTREE_BASE, the AB_REMOTE file, `ab done`'s base..HEAD) follows.
 """
 import os
 import subprocess
@@ -94,13 +97,27 @@ def card_path(cfg, iid):
     return _posix(os.path.join(cfg['card_dir'], iid))
 
 
-def card_create(cfg, iid, run=None):
+def card_start(cfg, plan=None, run=None):
+    """R16255 -> what a card worktree of plan `plan` (None: of none) starts from and is compared with:
+    origin/plan/<plan> when the clone has it, else card_base."""
+    run = run or git
+    if plan:
+        ref = 'origin/plan/' + plan
+        if _has(cfg['repo'], 'refs/remotes/' + ref, run):
+            return ref
+    return card_base(cfg, run)
+
+
+def card_create(cfg, iid, run=None, plan=None):
     """R14569 (memberhome.Repo.worktree's rule) -> the worktree info of card `iid` ({path, branch: ab/<iid>, base,
     repo, card}): the one a stopped run left (still on ab/<iid>), else made from the local branch ab/<iid>, else from
-    origin/ab/<iid> (an earlier run pushed it), else from card_base. Raises RuntimeError when git refuses."""
+    origin/ab/<iid> (an earlier run pushed it), else from card_start (R16255: the plan's branch for a card of
+    `plan`). Raises RuntimeError when git refuses."""
     run = run or git
     repo, branch, path = cfg['repo'], CARD_BRANCH + iid, card_path(cfg, iid)
-    info = {'path': path, 'branch': branch, 'base': card_base(cfg, run), 'repo': _posix(repo), 'card': iid}
+    info = {'path': path, 'branch': branch, 'base': card_start(cfg, plan, run), 'repo': _posix(repo), 'card': iid}
+    if plan:
+        info['plan'] = plan
     if os.path.isdir(path) and not is_shell(path):
         rc, out = run(['-C', path, 'rev-parse', '--abbrev-ref', 'HEAD'])
         if rc == 0 and out.strip() == branch:
@@ -142,11 +159,12 @@ def stray_keys(pol, workloads):
                   if k not in names and k != ANY and isinstance(c, dict) and c.get('repo'))
 
 
-def git(args, cwd=None, timeout=60):
-    """-> (returncode, combined output)."""
+def git(args, cwd=None, timeout=60, env=None):
+    """-> (returncode, combined output). `env` (R16255): the whole environment of the git process (a fetch from
+    the host's git service carries the member token, gitserve.auth_env)."""
     try:
         p = subprocess.run(['git'] + list(args), cwd=cwd, capture_output=True, text=True, encoding='utf-8',
-                           errors='replace', timeout=timeout, stdin=subprocess.DEVNULL, **quiet_kw())
+                           errors='replace', timeout=timeout, stdin=subprocess.DEVNULL, env=env, **quiet_kw())
     except (OSError, subprocess.SubprocessError) as e:
         return 1, str(e)
     return p.returncode, (p.stdout + p.stderr).strip()

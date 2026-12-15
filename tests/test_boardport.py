@@ -364,6 +364,45 @@ class ExecutorWorktreeTests(ExecutorBase):
         self.tick()
         self.assertEqual(git('-C', self.wt(rid), 'rev-parse', 'HEAD'), git('-C', seed, 'rev-parse', 'HEAD'))
 
+    def plan_part(self, **policy):
+        """The host's policy with its code repository and `policy`; -> (the plan card, ann's part of it)."""
+        write_policy(self.api.fdir, dict({'worktrees': {'scripts': {'repo': self.code}}}, **policy))
+        r1 = self.host.post('request', 'elsewhere', 'user', 'plan it', modify=False)['id']
+        pid = self.host.post('request', 'elsewhere', 'user', 'make it', refs=[r1], modify=True)['id']
+        return pid, self.card('part', parent=pid, modify=True)
+
+    def test_a_plans_card_starts_from_the_plans_branch(self):
+        """R16255 (the host's policy plan_branches): the claim makes plan/<P> on the host, the executor fetches it
+        (its clone was pulled before) and the card's base is origin/plan/<P>, in the brief and AB_REMOTE too."""
+        import json
+        pid, rid = self.plan_part(plan_branches=True)
+        seed = self.code + '-seed'
+        git('-C', seed, 'commit', '-q', '--allow-empty', '-m', 'an earlier part')
+        git('-C', seed, 'push', '-q', self.code, f'HEAD:refs/heads/plan/{pid}')
+        self.tick()
+        wt = self.reg().instances['fake-1']['worktree']
+        self.assertEqual((wt['base'], wt['plan'], wt['branch']), (f'origin/plan/{pid}', pid, f'ab/{rid}'))
+        self.assertEqual(git('-C', self.wt(rid), 'rev-parse', 'HEAD'), git('-C', seed, 'rev-parse', 'HEAD'))
+        call = [c for c in self.rt.calls if c['op'] == 'start'][0]
+        self.assertEqual(call['env']['AB_WORKTREE_BASE'], f'origin/plan/{pid}')
+        self.assertIn(f'origin/plan/{pid}', call['brief'])
+        with open(call['env']['AB_REMOTE'], encoding='utf-8') as fh:
+            self.assertEqual(json.load(fh)['base'], f'origin/plan/{pid}')
+
+    def test_a_plans_card_falls_back_to_the_base(self):
+        pid, rid = self.plan_part(plan_branches=True)
+        git('-C', self.clone, 'remote', 'set-url', 'origin', self.code + '-gone')     # the fetch fails
+        acts = self.tick()
+        self.assertEqual([a['item'] for a in acts if a['action'] == 'plan_fetch'], [rid])
+        self.assertEqual(self.reg().instances['fake-1']['worktree']['base'], 'origin/master')
+
+    def test_plan_branches_off_on_the_host_changes_nothing(self):
+        pid, rid = self.plan_part()
+        self.tick()
+        wt = self.reg().instances['fake-1']['worktree']
+        self.assertEqual((wt['base'], 'plan' in wt), ('origin/master', False))
+        self.assertNotIn(f'plan/{pid}', self.branches(self.code))
+
     def test_a_done_cards_worktrees_and_branches_go_when_its_instance_ends(self):
         rid = self.card()
         self.tick()

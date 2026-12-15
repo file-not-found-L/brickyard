@@ -1597,7 +1597,7 @@ def fetch_delivery(run, d):
         return None, {'status': 'rejected', 'why': 'missing'}
     if got != want:
         return None, {'status': 'rejected', 'why': 'mismatch', 'got': got}
-    info = {k: d.get(k) for k in ('item', 'repo', 'base', 'branch', 'path', 'test', 'test_timeout', 'commit')}
+    info = {k: d.get(k) for k in ('item', 'repo', 'base', 'root', 'branch', 'path', 'test', 'test_timeout', 'commit')}
     info['host_ref'] = href
     drop_delivery(run, info)    # one a lost thread left behind
     rc, out = run(['-C', repo, 'update-ref', MEMBER_REF + d['item'], want])

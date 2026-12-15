@@ -138,6 +138,46 @@ class GitServeTest(ServerBase):
         refs = self.ls(self.code, gitserve.auth_env(self.url, self.bob))
         self.assertEqual(refs, ['HEAD', 'refs/heads/master'], 'bob sees only the base branch')
 
+    def test_a_plans_branch_is_shown_to_a_member_with_an_unfinished_card_of_it(self):
+        """R16255 (policy plan_branches): claiming a plan's card makes plan/<P>; the member's fetches show it while
+        they have a card of that plan, and nobody else's; with the policy off nothing is made or shown."""
+        from brickyard.daemon.policy import read_policy_raw
+        from polfile import write_policy
+        r1 = self.board.post('request', 'elsewhere', 'user', 'plan it', modify=False)['id']
+        pid = self.board.post('request', 'elsewhere', 'user', 'Authorized: make it', refs=[r1], modify=True)['id']
+
+        def part():
+            cid = self.board.post('request', 'scripts', 'user', 'a part', parent=pid, modify=True)['id']
+            self.board.assign(cid, 'alice', 'ui')
+            memberwork.claim(self.fdir, 'alice', cid, 'pc')
+            return cid
+        off = part()
+        self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])
+        self.assertEqual(git(self.host, 'branch', '--list', 'plan/*'), '')
+        row = {r['id']: r for r in memberwork.items_view(self.fdir, 'alice', {})['items']}[off]
+        self.assertNotIn('plan', row)
+        self.board.cancel(off, 'user', 'x')
+
+        write_policy(self.fdir, dict(read_policy_raw(self.fdir), plan_branches=True))
+        cid = part()
+        row = {r['id']: r for r in memberwork.items_view(self.fdir, 'alice', {})['items']}[cid]
+        self.assertEqual(row['plan'], pid)
+        self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master', f'refs/heads/plan/{pid}'])
+        self.assertEqual(self.ls(self.code, gitserve.auth_env(self.url, self.bob)), ['HEAD', 'refs/heads/master'])
+        dst = os.path.join(self.tmp.name, 'clone')
+        git(self.tmp.name, 'clone', '-q', self.code, dst, env=self.env)
+        new = git(self.host, 'commit-tree', '-p', 'master', '-m', 'a part landed', 'master^{tree}',
+                  env=dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t',
+                           GIT_COMMITTER_EMAIL='t@t'))
+        git(self.host, 'update-ref', f'refs/heads/plan/{pid}', new)
+        git(dst, 'fetch', '-q', 'origin', env=self.env)
+        self.assertEqual(git(dst, 'rev-parse', f'origin/plan/{pid}'), new)     # follows the host's
+        p = git(dst, 'push', '-f', 'origin', f'HEAD:refs/heads/plan/{pid}', env=self.env, check=False)
+        self.assertIn('you may push only', p.stderr)
+        self.assertEqual(git(self.host, 'rev-parse', f'plan/{pid}'), new)
+        self.board.cancel(cid, 'user', 'x')
+        self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])    # no card of the plan left
+
     def test_no_held_card_no_push(self):
         dst = os.path.join(self.tmp.name, 'clone')
         git(self.tmp.name, 'clone', '-q', self.code, dst, env=self.env)

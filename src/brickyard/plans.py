@@ -203,6 +203,7 @@ def ensure_branch(repo, pid, base, run):
     if rc == 0:
         return name
     rc, out = run(['-C', repo, 'branch', '--no-track', name, base])
-    if rc != 0:
+    # R16255: the daemon and the board service (a member's claim) may both make it: the other one's is as good
+    if rc != 0 and run(['-C', repo, 'rev-parse', '--verify', '--quiet', f'refs/heads/{name}'])[0] != 0:
         raise RuntimeError(f'git branch {name} {base} failed: {out[-300:]}')
     return name

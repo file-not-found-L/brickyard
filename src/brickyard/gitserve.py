@@ -10,7 +10,8 @@ owner at loopback has no use for it and is refused, as on /api/member/*.
 
 What a member sees: each member has a git namespace of their own in each repository (namespace(): refs/namespaces/
 m-<name>/). It holds a copy of the host's base branch (refreshed on every fetch, refresh()) as its only branch and
-HEAD, plus the card branches that member pushed. upload-pack advertises only those refs and, in the stateless
+HEAD, plus the card branches that member pushed and (R16255, policy `plan_branches`) the branch plan/<P> of each plan
+they have an open or claimed card of (refresh_plans: what that card starts from). upload-pack advertises only those refs and, in the stateless
 protocol v0 used here (GIT_PROTOCOL is not passed on), accepts only wants reachable from them: the host's other
 branches, instance branches, the old development history (refs/dev/*) and other members' branches stay out of reach.
 
@@ -147,6 +148,39 @@ def refresh(repo, base, ns):
         raise GitServeError(f'could not show {base}: {out[-300:]}', 500)
 
 
+def plan_ids(fdir, items_of, member):
+    """R16255: -> the plans (plans.plan_of) of the cards this member has open or claimed, when the family's policy
+    `plan_branches` is on; else none, and the board is not read."""
+    from . import plans
+    from .daemon.policy import load_policy
+    if not load_policy(fdir).get('plan_branches'):
+        return []
+    items = items_of()
+    got = {plans.plan_of(items, i) for i, it in items.items() if it.get('state') in ('open', 'claimed')
+           and member in (it.get('assignee'), it.get('member'))}
+    return sorted(got - {None})
+
+
+def refresh_plans(repo, ns, pids):
+    """R16255: the member's namespace holds the branch plan/<P> of each plan in `pids` as the host has it now
+    (their cards start from it), and no other plan's."""
+    from . import plans
+    top = f'refs/namespaces/{ns}/refs/heads/'
+    want = {}
+    for pid in pids:
+        rc, sha = _git(repo, 'rev-parse', '--verify', '-q', f'refs/heads/{plans.branch(pid)}^{{commit}}')
+        if rc == 0:             # not made yet: no card of it was claimed
+            want[top + plans.branch(pid)] = sha
+    rc, out = _git(repo, 'for-each-ref', '--format=%(refname)', top + plans.PREFIX)
+    for ref in out.split() if rc == 0 else ():
+        if ref not in want:
+            _git(repo, 'update-ref', '-d', ref)
+    for ref, sha in want.items():
+        rc, out = _git(repo, 'update-ref', ref, sha)
+        if rc:
+            raise GitServeError(f'could not show {ref[len(top):]}: {out[-300:]}', 500)
+
+
 def held_refs(items, member):
     """-> the refs this member may push: refs/heads/ab/<id> of every card their runner holds now."""
     return sorted(f'refs/heads/ab/{it["id"]}' for it in items.values()
@@ -244,7 +278,7 @@ def slots():
 
 def serve(h, fdir, family, which, tail, query, member, items_of, cooperate_on, slots):
     """One /git/ request from member `member` on handler `h` (BaseHTTPRequestHandler): checks, then the
-    http-backend child streams the reply. `items_of()` -> the folded board (asked only for a push);
+    http-backend child streams the reply. `items_of()` -> the folded board (asked for a push, and for a fetch of the code with `plan_branches` on);
     `cooperate_on` = the board shares now (a fetch needs it; a push of a held card does not, like `done`);
     `slots` = the serving console's transfer slots (slots()). GitServeError before anything was sent; after that a
     failure only ends the connection."""
@@ -264,6 +298,8 @@ def serve(h, fdir, family, which, tail, query, member, items_of, cooperate_on, s
     try:
         if tail == '/info/refs' or svc == 'git-upload-pack':
             refresh(repo, base, ns)
+            if which == 'code':
+                refresh_plans(repo, ns, plan_ids(fdir, items_of, member))
         _run(h, cgi_env(repo, ns, member, h.command, tail, query, h.headers, allow, hooks))
     finally:
         slots.release()

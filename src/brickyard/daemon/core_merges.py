@@ -590,6 +590,7 @@ class MergeSteps:
         trigger: nothing scans the remote. Not taken again: a delivery whose commit was already turned back
         (registry `deliveries`), or one another live daemon process is merging. One this process lost mid-train
         (a restart) is taken again; fetch_delivery clears what it left."""
+        from .. import plans
         known = self.reg.data.get('deliveries') or {}
         raw = None
         out = []
@@ -613,6 +614,8 @@ class MergeSteps:
                     'base': m.get('base') or 'master', 'branch': d['branch'], 'commit': d['commit'],
                     'path': mergequeue.delivery_path(m['repo'], it['id']),
                     'test': cfg.get('test'), 'test_timeout': cfg.get('test_timeout')}
+            if plans.plan_id(info['base']):     # R16255: lands in its plan's branch (memberwork.merge_record);
+                info['root'] = cfg.get('base') or 'master'      # `root` as new_worktree's
             out.append(({'id': 'member:' + it['id'], 'workload': it['to']}, info))
         return out
 

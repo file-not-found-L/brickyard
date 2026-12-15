@@ -1696,10 +1696,10 @@ class DaemonMergeQueueTest(Base):
         self.acts(2)
         self.assertTrue(members.cooperate_brief(self.fam)['enabled'])
 
-    def member_card(self, name, text, push=True, sha=None, onto='origin/master'):
+    def member_card(self, name, text, push=True, sha=None, onto='origin/master', **kw):
         """alice's runner: claim, commit on ab/<id> in her clone, push it, hand the card in. -> card id."""
         from brickyard import memberwork
-        cid = self.board.post('request', 'scripts', 'user', f'alice: {name}', assignee='alice')['id']
+        cid = self.board.post('request', 'scripts', 'user', f'alice: {name}', assignee='alice', **kw)['id']
         memberwork.claim(self.fam, 'alice', cid, 'r1')
         git('-C', self.clone, 'fetch', '-q', 'origin')
         git('-C', self.clone, 'checkout', '-q', '-B', f'ab/{cid}', onto)
@@ -1749,6 +1749,29 @@ class DaemonMergeQueueTest(Base):
         m = self.board.fold()[cid]['merge']
         self.assertEqual((m['state'], m['landed']), ('merged', git('-C', self.repo, 'rev-parse', 'master')))  # R12135
         self.assertNotIn('merge_start', self.kinds(self.acts(4)))   # nothing left to land
+
+    def test_member_branch_of_a_plans_card_lands_in_the_plans_branch(self):
+        """R16255 (policy plan_branches): the hand-in's merge record names plan/<P>; the train lands it there, and
+        neither master nor its remote moves. A member's card of no plan still lands in master."""
+        self.member_setup()
+        from brickyard.daemon.policy import read_policy_raw
+        self.write_policy(**dict(read_policy_raw(self.fam), plan_branches=True))
+        r1 = self.board.post('request', 'elsewhere', 'user', 'plan it', modify=False)['id']
+        pid = self.board.post('request', 'elsewhere', 'user', 'make it', refs=[r1], modify=True)['id']
+        master = git('-C', self.repo, 'rev-parse', 'master')
+        cid = self.member_card('m.txt', 'from alice\n', parent=pid, modify=True)
+        self.assertEqual(self.board.fold()[cid]['merge']['base'], f'plan/{pid}')
+        acts = self.acts(4)
+        self.assertEqual([e['instance'] for e in acts if e['action'] == 'merged'], [f'member:{cid}'], acts)
+        self.assertEqual(git('-C', self.repo, 'show', f'plan/{pid}:m.txt'), 'from alice')
+        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), master)
+        self.assertEqual(git('-C', self.remote, 'rev-parse', 'master'), master)
+        m = self.board.fold()[cid]['merge']
+        self.assertEqual((m['state'], m['landed']), ('merged', git('-C', self.repo, 'rev-parse', f'plan/{pid}')))
+        lone = self.member_card('n.txt', 'no plan\n', modify=True)
+        self.assertEqual(self.board.fold()[lone]['merge']['base'], 'master')
+        self.acts(4)
+        self.assertEqual(git('-C', self.repo, 'show', 'master:n.txt'), 'no plan')
 
     def test_member_branch_with_another_commit_is_turned_back(self):
         self.member_setup()

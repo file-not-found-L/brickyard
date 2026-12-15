@@ -59,6 +59,7 @@ from ..resident import TURN_POKE_FILE, read_turn_poke
 
 SETTLED = ('done', 'cancelled')
 REMOTE_DIR = 'remote'       # _runtime/remote/<inst>.json: the AB_REMOTE file of each live member instance
+PLAN_FETCH_S = 120          # R16255: one fetch of a plan's branch before its card's worktree is made, at most
 START_KINDS = ('start', 'scale')
 START_HOLDS = tuple(k + ':' for k in START_KINDS)   # held-action keys of the start / scale proposals (their ids)
 
@@ -321,9 +322,26 @@ class ExecutorSteps:
 
     def card_worktree(self, wl, iid):
         """-> card `iid`'s worktree info (worktrees.card_create), None when no `worktrees` entry names a clone.
-        Raises RuntimeError when git refuses."""
+        Raises RuntimeError when git refuses. R16255: a card of a plan (its row's `plan`, sent by the host) starts
+        from the plan's branch, fetched now: the clone's last pull may be older than the claim that made it."""
         cfg = self.worktree_config(wl)
-        return worktrees.card_create(cfg, iid, run=self.git) if cfg else None
+        if not cfg:
+            return None
+        plan = (self.items.get(iid) or {}).get('plan')
+        if plan:
+            self.fetch_plan(cfg['repo'], plan, wl, iid)
+        return worktrees.card_create(cfg, iid, run=self.git, plan=plan)
+
+    def fetch_plan(self, repo, plan, wl, iid):
+        """R16255: origin/plan/<plan> of the clone as the host has it now. A failed fetch is logged: the card then
+        starts from the copy the clone has, else from the base (worktrees.card_start); it lands in the plan's
+        branch either way, rebased by the host's train."""
+        from .. import gitserve, plans
+        br = plans.branch(plan)
+        rc, out = self.git(['-C', repo, 'fetch', '-q', 'origin', f'+refs/heads/{br}:refs/remotes/origin/{br}'],
+                           timeout=PLAN_FETCH_S, env=gitserve.auth_env(self.board.cfg['url'], self.board.cfg['token']))
+        if rc != 0:
+            self.log('plan_fetch', workload=wl, item=iid, ok=False, reason=f'{br}: {out[-300:]}')
 
     def card_settled(self, iid):
         return (self.items.get(iid) or {}).get('state') in SETTLED

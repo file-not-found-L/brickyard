@@ -56,6 +56,7 @@ import threading
 from . import members
 from .board import (AUTO, CLAIMABLE,DEFAULT_LEASE_S, HUMAN, KINDS, Board, Conflict, _safe, basis_problem,
                     compose_fields, conclusion_problem, deps_done, FIELDS)
+from .board_base import may_modify
 
 API_VERSION = 3     # 2 (R9045-4): /api/member/show, `fields` on done; 3 (R14518): items, wait, hand_over, note,
 #                     read, heartbeat with `instances`
@@ -247,10 +248,13 @@ def claim(fdir, member, item_id, inst, lease_s=None):
     if not isinstance(lease, int) or isinstance(lease, bool) or not LEASE_MIN <= lease <= LEASE_MAX:
         raise MemberApiError(f'lease_s: a whole number of seconds, {LEASE_MIN}..{LEASE_MAX}', 400)
     b = _board(fdir)
-    it = _item(b.fold(), item_id)
+    items = b.fold()
+    it = _item(items, item_id)
     if it.get('assignee') != member:
         raise MemberApiError(f'{it["id"]} is not yours: a member claims only the cards they posted or the owner '
                              'assigned to them', 403)
+    if may_modify(it):      # R16255: the plan's branch is there before the member's machine fetches it
+        card_base(fdir, items, it)
     b.claim(it['id'], it['to'], instance, lease, extra={'member': member})
     b.touch(instance)
     got = b.fold()[it['id']]
@@ -306,7 +310,8 @@ def done(fdir, member, body):
     knowledge repository when the card takes effect, as a host card's is."""
     instance = instance_of(member, body.get('instance'))
     b = _board(fdir)
-    it = _held(b.fold(), instance, body.get('id'))
+    items = b.fold()
+    it = _held(items, instance, body.get('id'))
     fields = body.get('fields')
     if fields is not None:      # R9045-4: a worker's fields file (the member's `ab done --fields-file`)
         from . import result_schema
@@ -334,7 +339,7 @@ def done(fdir, member, body):
         more = body.get('extra')
         extra.update({k: v for k, v in (more if isinstance(more, dict) else {}).items() if k not in extra})
     else:
-        extra.update(delivery_of(fdir, member, it, body.get('branch'), body.get('commit')))
+        extra.update(delivery_of(fdir, member, it, body.get('branch'), body.get('commit'), items))
     know = body.get('knowledge_delivery') if not is_owner(member) else None       # not `knowledge`: that is the result field of the same name
     if know is not None:
         if not (isinstance(know, dict) and know.get('branch') == f'ab/{it["id"]}'
@@ -397,7 +402,7 @@ def show(fdir, member, item_id):
     return {'id': it['id'], 'text': no_paths('\n'.join(item_lines(it, items))), 'item': out}
 
 
-def delivery_of(fdir, member, it, branch, commit):
+def delivery_of(fdir, member, it, branch, commit, items):
     """-> the event fields of a hand-in's card branch: {} without one, else `delivery` {member, branch, commit} and
     a pending `merge` record (merge_record). `done` takes one; R14600: so does a `wait` on a restart (wait)."""
     if not (branch or commit):
@@ -409,22 +414,47 @@ def delivery_of(fdir, member, it, branch, commit):
     if not (isinstance(commit, str) and SHA_RE.fullmatch(commit.lower())):
         raise MemberApiError('commit: the full 40-character sha at the tip of that branch', 400)
     return {'delivery': {'member': member, 'branch': branch, 'commit': commit.lower()},
-            'merge': merge_record(fdir, it, branch, commit.lower())}
+            'merge': merge_record(fdir, it, branch, commit.lower(), items)}
 
 
-def merge_record(fdir, it, branch, commit):
-    """R9045-2: the done event's `merge` record for a member's branch: the card is "delivered, awaiting merge"
-    (as an owner's worker's card on its worktree branch, gittrack.merge_record) and the daemon's merge queue
-    fetches it (core.delivery_candidates). The repo and base are the card's workload's (policy `worktrees`); a
-    card whose workload has no code repo here has nothing to merge into: refused."""
+def member_plan(pol, items, iid):
+    """R16255: -> the plan card id whose branch card `iid` starts from and lands in (plans.plan_of), None for a card
+    in no plan or with the host's policy `plan_branches` off."""
+    from . import plans
+    return plans.plan_of(items, iid) if pol.get('plan_branches') else None
+
+
+def card_base(fdir, items, it):
+    """R16255: -> (the worktrees config of card `it`'s workload or None, the branch the card lands in): its plan's
+    plan/<P>, made from the configured base when it is not there yet, else that base."""
+    from . import plans
     from .daemon import worktrees
     from .daemon.policy import load_policy, read_policy_raw
-    raw = read_policy_raw(fdir)
-    cfg = worktrees.config(load_policy(fdir), raw if isinstance(raw, dict) else {}, it['to'])
+    pol, raw = load_policy(fdir), read_policy_raw(fdir)
+    cfg = worktrees.config(pol, raw if isinstance(raw, dict) else {}, it['to'])
+    if not cfg:
+        return None, None
+    plan = member_plan(pol, items, it['id'])
+    if not plan:
+        return cfg, cfg['base']
+    try:
+        return cfg, plans.ensure_branch(cfg['repo'], plan, cfg['base'], run=worktrees.git)
+    except RuntimeError as e:
+        raise MemberApiError(no_paths(f'{it["id"]}: the host could not make the branch of plan {plan}: {e}'), 503)
+
+
+def merge_record(fdir, it, branch, commit, items):
+    """R9045-2: the done event's `merge` record for a member's branch: the card is "delivered, awaiting merge"
+    (as an owner's worker's card on its worktree branch, gittrack.merge_record) and the daemon's merge queue
+    fetches it (core.delivery_candidates). The repo and base are the card's workload's (policy `worktrees`;
+    R16255: the base of a plan's card is the plan's branch, card_base); a card whose workload has no code repo here
+    has nothing to merge into: refused."""
+    from .daemon import worktrees
+    cfg, base = card_base(fdir, items, it)
     if not cfg:
         raise MemberApiError(f'{it["id"]} goes to {it["to"]}, which has no code repo on this board: hand it in '
                              'without branch and commit', 400)
-    return {'repo': worktrees._posix(cfg['repo']), 'base': cfg['base'], 'branch': branch, 'shas': [commit],
+    return {'repo': worktrees._posix(cfg['repo']), 'base': base, 'branch': branch, 'shas': [commit],
             'member': it.get('assignee')}
 
 
@@ -617,7 +647,14 @@ def items_view(fdir, member, body):
                 i in touched or items[i]['state'] == 'claimed' or items[i].get('expired_from'))),
                 key=lambda it: it.get('updated') or it['seq'])
         return {'seq': b.last_seq(evs), 'items': rows, 'events': new if body.get('events', True) else []}
-    return {'seq': b.last_seq(evs), 'items': [item_view(it) for it in rows], 'events': events}
+    # R16255: a plan's card says which plan (its claim sends the row again, so the executor reads it fresh)
+    from .daemon.policy import load_policy
+    pol = load_policy(fdir) if rows else {}
+    out = []
+    for it in rows:
+        row, plan = item_view(it), member_plan(pol, items, it['id'])
+        out.append(dict(row, plan=plan) if plan else row)
+    return {'seq': b.last_seq(evs), 'items': out, 'events': events}
 
 
 def _log_stamp(root):
@@ -766,7 +803,7 @@ def wait(fdir, member, body):
     if owner and isinstance(body.get('extra'), dict):
         extra.update({k: v for k, v in body['extra'].items() if k not in extra})
     if restarts and not owner:    # R14600: as done: the merge train takes it while the card waits (core_merges.delivery_candidates)
-        extra.update(delivery_of(fdir, member, it, dlv['branch'], dlv['commit']))
+        extra.update(delivery_of(fdir, member, it, dlv['branch'], dlv['commit'], items))
     deadline = body.get('deadline_s')
     if deadline is not None and (not isinstance(deadline, int) or isinstance(deadline, bool) or deadline <= 0):
         raise MemberApiError('deadline_s: whole seconds > 0', 400)
