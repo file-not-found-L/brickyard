@@ -703,6 +703,23 @@ def _owner_wait(fdir, rt, listener, since, check, keep_every=KEEP_EVERY):
             return None
 
 
+def _step_line(fdir, now):
+    """R16146: what the daemon is doing now, from its current-step record (watchdog.daemon_state): idle with its
+    wake time, or the step and how long it has run. Not the last tick's age: ticks come on events (R14207), so a
+    healthy idle daemon can be an hour past its last tick."""
+    from .watchdog import daemon_state
+    st = daemon_state(fdir, now)
+    if not st['running']:
+        return 'daemon restarting' if st.get('alive') else 'daemon not running'
+    until = st.get('step_until')
+    if st.get('step') == 'idle' and isinstance(until, (int, float)):
+        line = f'daemon idle, wakes {time.strftime("%H:%M", time.localtime(until))} (in {fmt_age(until - now)})'
+    else:
+        line = f'daemon {st.get("step") or "ticking"}' + (f' for {fmt_age(st["step_age"])}'
+                                                          if st.get('step_age') is not None else '')
+    return line + ('' if st['ok'] else f' ({st["why"]})')
+
+
 def cmd_status(a, fdir):
     s = summary(fdir)
     if a.json:
@@ -712,7 +729,7 @@ def cmd_status(a, fdir):
     budget = f'${s["spent_today"]:.2f}' + (f' of ${s["usd_per_day"]:.2f}' if s['usd_per_day'] is not None else '')
     pu = plan_usage_current(s['plan_usage'], now, load_policy(fdir)['plan_usage_max_age'])
     print(f'family {s["family_dir"]}')
-    print(f'last tick {fmt_age(now - s["last_tick"]) + " ago" if s["last_tick"] else "never"}; spent today {budget}'
+    print(f'{_step_line(fdir, now)}; spent today {budget}'
           + (f'; account {s["account"]}' if s.get('account') else '')   # R478: whose plan the next figures are
           + (f'; plan usage {_plan_pcts(pu)} ({fmt_age(now - pu["t"])} ago)' if pu else '')
           + (f'; plan limit, resumes {time.strftime("%H:%M", time.localtime(s["plan_limit"]["until"]))}'

@@ -259,6 +259,36 @@ class WatchdogTests(unittest.TestCase):
         with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=1):
             self.assertTrue(watchdog.daemon_state(self.fdir)['ok'])
 
+    def status_out(self):
+        import argparse
+        import contextlib
+        import io
+        from brickyard.daemon.cli import cmd_status
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_status(argparse.Namespace(json=False), self.fdir)
+        return buf.getvalue()
+
+    def test_status_shows_the_current_step_and_wake_time_not_the_last_tick_age(self):
+        """R16146: ticks are event-driven (R14207); an idle daemon 50 minutes after its last tick is healthy, so
+        `status` says what step it is in and, idle, when it wakes, instead of "last tick 50m ago"."""
+        now = time.time()
+        self.write_daemon_rec(os.getpid(), started=now - 7200)
+        self.set_tick(now - 3000)
+        self.mark('idle', now - 2990, until=now + 600)
+        from brickyard.lock import FileLock
+        with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=1):
+            out = self.status_out()
+        self.assertNotIn('last tick', out)
+        wake = time.strftime('%H:%M', time.localtime(now + 600))
+        self.assertIn(f'daemon idle, wakes {wake}', out)
+        self.mark('reconcile', now - 90)
+        with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=1):
+            self.assertIn('daemon reconcile for 1m', self.status_out())
+        self.assertIn('daemon restarting', self.status_out())     # no lock, its recorded process still alive
+        self.write_daemon_rec()
+        self.assertIn('daemon not running', self.status_out())
+
     def test_record_written_only_by_an_enabled_run_loop(self):
         from brickyard.daemon import progress
         progress.mark(self.fdir, 'tick')
