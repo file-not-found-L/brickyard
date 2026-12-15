@@ -217,13 +217,14 @@ class ExecutorSteps:
         """The owner's executor starts what the daemon would (owner_starts), so it sees the workloads as the
         daemon's reconcile does: the plan's rows (kind, executor, Desired -- 0 when paused --, Max) for the
         workloads in it, executor None for one that is not (do_start holds it), and as live every instance whose
-        status file reports it live (reconcile.analyze: statuses within stale_after) besides the registry's. The
+        status file reports it live (reconcile.analyze: the registry's record and process, else statuses within
+        stale_after) besides the registry's. The
         proposals are the ones the daemon's last reconcile wrote (proposals.json, with the user's decisions and
         the cleared ones carry_approval reads)."""
         from ..control.common import paths, read_json
         from ..control.reconcile import load_policy as control_policy
         from ..control.spec import load_spec
-        from ..control.status import classify, read_statuses
+        from ..control.status import classify_all, read_statuses
         doc = read_json(paths(self.family_dir)['proposals'], None)
         if isinstance(doc, dict) and isinstance(doc.get('proposals'), list):
             self.doc = doc
@@ -233,8 +234,8 @@ class ExecutorSteps:
             self.wls[wl] = {'name': wl, 'kind': sw.get('kind'), 'executor': sw.get('executor'),
                             'desired': sw.get('desired'), 'max': sw.get('max'), 'live': []}
         stale = control_policy(self.family_dir)['stale_after']
-        for s in read_statuses(self.family_dir):
-            s = classify(s, self.now, stale)
+        # R16145: an instance this registry has is live by its record and process, not its status's report time
+        for s in classify_all(read_statuses(self.family_dir), self.now, stale, self.reg.instances):
             if s['live'] and s['workload'] in self.wls:
                 self.wls[s['workload']]['live'].append(s)
                 self.live.setdefault(s['workload'], set()).add(s['instance'])

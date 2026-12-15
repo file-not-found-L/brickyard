@@ -332,12 +332,11 @@ class LifecycleSteps:
         return bool(h and h.get('process'))
 
     def write_statuses(self):
-        """R10659: a status file is rewritten only when what it says changes, or its report time nears
-        `stale_after` (the report time is the heartbeat that keeps the instance live): every tick calls this
-        twice, and most ticks change nothing."""
+        """R10659/R16145: a status file is rewritten only when what it says changes (every tick calls this twice,
+        and most ticks change nothing). Its report time is no heartbeat: readers judge the daemon's instances by
+        the registry record and the supervisor process (control.status.classify)."""
         if self.dry:
             return
-        refresh = float((getattr(self, 'pol', None) or {}).get('stale_after') or 1800.0) / 3
         for rec in self.reg.instances.values():
             if rec['state'] in ('stopped', 'failed'):
                 if rec.get('status_closed'):
@@ -348,7 +347,7 @@ class LifecycleSteps:
                 state = 'running' if rec['turn'].get('running') else 'idle'
             write_status(self.family_dir, rec['workload'], rec['id'], state=state,
                          context_pct=rec.get('context_pct'), tokens=rec.get('tokens'), cost_usd=rec.get('cost_usd'),
-                         note=f'daemon: {rec["state"]}', now=self.now, refresh_after=refresh)
+                         note=f'daemon: {rec["state"]}', now=self.now, keep_same=True)
 
     def stopping(self):
         for rec in self.reg.active():

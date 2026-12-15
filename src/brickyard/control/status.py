@@ -8,7 +8,10 @@ an atomic replace, so readers never see a torn file. Fields:
   started_t     first report of this instance
   context_pct, note, tokens, cost_usd   optional telemetry
 
-A status older than the policy's `stale_after` is stale: the instance is
+Liveness (R16145): an instance the daemon runs (a record in `_runtime/instances.json`) is live while that
+record is not stopped/failed and its resident supervisor process still runs; the time of its last report
+says nothing (the daemon writes a status only when it changes, and its ticks are not periodic). Any other
+instance reports itself: its status older than the policy's `stale_after` is stale, the instance is
 presumed gone and does not count as live.
 """
 import os
@@ -24,10 +27,10 @@ def status_path(family_dir, workload, instance):
 
 
 def write_status(family_dir, workload, instance, state='running', context_pct=None, note=None,
-                 tokens=None, cost_usd=None, now=None, refresh_after=None):
-    """refresh_after (R10659, the daemon's per-tick report): leave the file alone (no write, mtime kept) when
-    everything but the report time would stay the same and the last report is under refresh_after seconds old.
-    `t` doubles as the heartbeat (`stale_after`), so an unchanged status is still re-reported that often."""
+                 tokens=None, cost_usd=None, now=None, keep_same=False):
+    """keep_same (R10659/R16145, the daemon's report): leave the file alone (no write, mtime kept) when
+    everything but the report time would stay the same. The daemon's instances are live by its registry and
+    their processes (classify's `rec`), not by `t`, so an unchanged status is never re-reported."""
     if not workload or not instance:
         raise UsageError('status needs a workload and an instance id')
     if state not in STATES:
@@ -49,7 +52,7 @@ def write_status(family_dir, workload, instance, state='running', context_pct=No
             st[k] = v
         elif k in prev and k != 'note':
             st[k] = prev[k]   # telemetry persists until re-reported; a note is per report
-    if refresh_after is not None and isinstance(prev.get('t'), (int, float)) and 0 <= t - prev['t'] < refresh_after:
+    if keep_same and isinstance(prev.get('t'), (int, float)):
         same = {k: v for k, v in st.items() if k not in ('t', 'ts')}
         if same == {k: v for k, v in prev.items() if k not in ('t', 'ts')}:
             return prev
@@ -136,9 +139,46 @@ def retire_marks(family_dir, board, now, keep, keep_s=MARK_KEEP_S):
     return board.retire_alive(older, keep), retire_statuses(family_dir, older, keep)
 
 
-def classify(st, now, stale_after):
-    """Annotate in place: stale (no report within stale_after) and live (fresh and running/idle)."""
+TERMINAL = ('stopped', 'failed')   # daemon.registry.TERMINAL (control does not import the daemon)
+
+
+def instance_alive(rec):
+    """R16145: is the daemon's instance (its registry record) still there? Not when the record is stopped/failed;
+    a resident runtime's while its supervisor process runs (creation time / exe checked: a reused pid is gone,
+    procs.same_process); a per-turn runtime has no process between turns, so its non-terminal record decides."""
+    if rec.get('state') in TERMINAL:
+        return False
+    h = rec.get('handle') or {}
+    if not h.get('supervisor_pid'):
+        return True
+    from ..procs import same_process
+    return bool(same_process(h['supervisor_pid'], h.get('supervisor_ctime'), h.get('supervisor_exe')))
+
+
+def classify(st, now, stale_after, rec=None):
+    """Annotate in place: stale (presumed gone) and live (not stale and running/idle).
+    `rec` = the daemon registry's record of this instance (R16145): stale = its process is gone while the record
+    still says it runs, live = instance_alive and the status running/idle; a stopped/failed record is neither
+    (it ended: an older registry's `running` rewrite, R15746, no longer counts). No record (an instance that
+    reports itself): stale = no report within stale_after."""
     st['age'] = now - st['t']
+    if rec is not None:
+        st['registry'] = True   # judged by the record and process (readers word "why gone" by it)
+        alive = instance_alive(rec)
+        st['stale'] = not alive and rec.get('state') not in TERMINAL
+        st['live'] = alive and st['state'] in LIVE_STATES
+        return st
     st['stale'] = st['age'] > stale_after
     st['live'] = not st['stale'] and st['state'] in LIVE_STATES
     return st
+
+
+def classify_all(statuses, now, stale_after, records=None):
+    """classify each status, with the registry record of its instance when `records` ({id: record}, the
+    daemon's `_runtime/instances.json` instances) has one."""
+    records = records if isinstance(records, dict) else {}
+    out = []
+    for s in statuses:
+        rec = records.get(s.get('instance'))
+        out.append(classify(s, now, stale_after, rec if isinstance(rec, dict) else None))
+    return out

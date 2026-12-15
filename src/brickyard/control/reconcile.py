@@ -36,7 +36,7 @@ from ..lock import FileLock
 from .common import (ControlError, UsageError, dur, fmt_age, iso, now as _now, one_line, paths, read_json,
                      read_jsonl, write_json)
 from .spec import load_spec
-from .status import classify, read_statuses
+from .status import classify_all, read_statuses
 
 DEFAULT_POLICY = {
     'stale_after': 1800.0,      # status older than this: instance presumed gone
@@ -108,10 +108,11 @@ def analyze(family_dir, now, policy, board=None):
     else:
         # R14986: through the board service; one call, the events this process already holds are not sent again
         events, items = open_board(p['board'], clock=lambda: now).scan(now)
-    statuses = [classify(s, now, policy['stale_after']) for s in read_statuses(family_dir)]
     # R3596: items a hand-off released for the daemon's own successor are not backlog (no scale start for them)
     from ..handoff import reserved_items
     rt = read_json(os.path.join(os.path.abspath(family_dir), '_runtime', 'instances.json'), {}) or {}
+    # R16145: the daemon's instances are live by their registry record and process, not their report time
+    statuses = classify_all(read_statuses(family_dir), now, policy['stale_after'], rt.get('instances'))
     reserved = reserved_items(items, rt.get('instances') or {}, now)
 
     spec_by = {w['name']: w for w in spec['workloads']}
@@ -337,7 +338,8 @@ def candidates(view):
         elif it['state'] == 'claimed':
             st = st_by_inst.get(it['instance'])
             if st and (st['stale'] or st['state'] == 'ending'):
-                why = (f'holder {it["instance"]} last reported {fmt_age(st["age"])} ago' if st['stale']
+                why = (f'holder {it["instance"]}\'s process is gone' if st['stale'] and st.get('registry')
+                       else f'holder {it["instance"]} last reported {fmt_age(st["age"])} ago' if st['stale']
                        else f'holder {it["instance"]} is ending')
                 add(_p('stale', it['id'], f'{it["id"]} held by `{it["by"]}` ({it["instance"]}), holder looks gone: '
                        f'{one_line(it["title"], 50)}', why,

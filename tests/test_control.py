@@ -17,7 +17,7 @@ from brickyard.board import Board  # noqa: E402
 from brickyard.control import common  # noqa: E402
 from brickyard.control.reconcile import decide, load_policy, reconcile  # noqa: E402
 from brickyard.control.spec import load_spec, parse_spec  # noqa: E402
-from brickyard.control.status import read_statuses, write_status  # noqa: E402
+from brickyard.control.status import classify, read_statuses, write_status  # noqa: E402
 
 T0 = 1_800_000_000.0
 H = 3600.0
@@ -173,6 +173,40 @@ class StatusTests(unittest.TestCase):
         self.assertIn('start:scripts', p)
         p = self.f.ids(T0 + 31 * 60, stale_after='1h')    # configurable
         self.assertNotIn('start:scripts', p)
+
+    # ---- R16145: the daemon's instances are live by their registry record and supervisor process
+    def classified(self, rec, state='idle', now=T0 + H):
+        write_status(self.f.dir, 'w', 'i', state, now=T0)
+        return classify(read_statuses(self.f.dir)[0], now, 1800, rec=rec)
+
+    def test_quiet_board_keeps_a_registry_live_instance_live(self):
+        """The plan's repro (R16121-3): no report for an hour (no tick), its supervisor process still runs."""
+        st = self.classified({'state': 'active', 'handle': {'supervisor_pid': os.getpid()}})
+        self.assertEqual((st['stale'], st['live']), (False, True))
+
+    def test_registry_live_instance_without_a_resident_process(self):
+        """A per-turn runtime between turns has no process: the non-terminal record decides."""
+        self.assertTrue(self.classified({'state': 'active', 'handle': {}})['live'])
+
+    def test_supervisor_gone_is_not_live_at_once(self):
+        """The record still says active (the daemon has not looked yet), the supervisor is gone (pid reused)."""
+        st = self.classified({'state': 'active', 'handle': {'supervisor_pid': os.getpid(), 'supervisor_ctime': 1.0}},
+                             now=T0 + 5)
+        self.assertEqual((st['stale'], st['live']), (True, False))
+
+    def test_stopped_record_beats_a_fresh_running_status(self):
+        """R15746's ghost: a status rewritten to running from an older registry no longer counts."""
+        st = self.classified({'state': 'stopped'}, state='running', now=T0 + 1)
+        self.assertEqual((st['stale'], st['live']), (False, False))
+
+    def test_registry_record_keeps_reconcile_from_starting_another(self):
+        self.f.status('scripts', 'old', 'idle', t=T0)
+        rt = os.path.join(self.f.dir, '_runtime')
+        os.makedirs(rt)
+        with open(os.path.join(rt, 'instances.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'instances': {'old': {'id': 'old', 'workload': 'scripts', 'state': 'active',
+                                             'handle': {}, 'turn': {}}}}, fh)
+        self.assertNotIn('start:scripts', self.f.ids(T0 + 3 * H, stale_after='30m'))
 
     def test_ending_instance_is_not_live(self):
         self.f.status('scripts', 's1', 'ending', t=T0)

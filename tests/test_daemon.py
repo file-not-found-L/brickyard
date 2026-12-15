@@ -220,7 +220,9 @@ class PolicyTests(Base):
         self.assertFalse(any(k.startswith('unread:') for k in self.reg().data['held']))
 
 
-    def test_unchanged_status_is_not_rewritten_until_refresh(self):   # R10659
+    def test_unchanged_status_is_never_rewritten_and_stays_live(self):   # R10659, R16145
+        from brickyard.control.reconcile import analyze
+        from brickyard.control.reconcile import load_policy as control_policy
         from brickyard.control.status import status_path
         self.tick()
         inst = self.rt.started()[0]['instance']
@@ -230,16 +232,21 @@ class PolicyTests(Base):
         self.tick()                               # nothing changed: neither write_statuses call writes
         self.assertEqual(os.stat(path).st_mtime, 1_000_000)
         self.assertEqual(read_json(path)['t'], t1)
-        self.tick(advance=11 * M)                 # past stale_after/3: the heartbeat is re-reported
-        self.assertNotEqual(os.stat(path).st_mtime, 1_000_000)
-        self.assertEqual(read_json(path)['t'], self.now)
+        self.tick(advance=2 * 60 * M)             # a quiet board, far past stale_after: still no re-report
+        self.assertEqual(os.stat(path).st_mtime, 1_000_000)
+        self.assertEqual(read_json(path)['t'], t1)
+        # R16145: the registry's active record keeps it live, not the status's report time
+        view = analyze(self.fam, self.now + 60 * M, control_policy(self.fam))
+        live = {s['instance'] for w in view['workloads'] for s in w['live']}
+        self.assertIn(inst, live)
 
-    def test_write_status_refresh_after_writes_a_change(self):   # R10659
+    def test_write_status_keep_same_writes_a_change(self):   # R10659, R16145
         st = write_status(self.fam, 'w', 'i', 'running', now=T0)
-        self.assertEqual(write_status(self.fam, 'w', 'i', 'running', now=T0 + 5, refresh_after=600)['t'], st['t'])
-        self.assertEqual(write_status(self.fam, 'w', 'i', 'idle', now=T0 + 6, refresh_after=600)['t'], T0 + 6)
+        self.assertEqual(write_status(self.fam, 'w', 'i', 'running', now=T0 + 86400, keep_same=True)['t'], st['t'])
+        self.assertEqual(write_status(self.fam, 'w', 'i', 'idle', now=T0 + 6, keep_same=True)['t'], T0 + 6)
         self.assertEqual(write_status(self.fam, 'w', 'i', 'idle', context_pct=40, now=T0 + 7,
-                                      refresh_after=600)['t'], T0 + 7)
+                                      keep_same=True)['t'], T0 + 7)
+        self.assertEqual(write_status(self.fam, 'w', 'i', 'idle', now=T0 + 8)['t'], T0 + 8)   # a self-report
 
     def test_rejected_held_proposal_leaves_status_at_once(self):   # R440: not only at the next tick
         from brickyard.daemon.core import summary
