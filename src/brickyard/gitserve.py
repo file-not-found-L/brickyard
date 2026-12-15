@@ -149,14 +149,16 @@ def refresh(repo, base, ns):
 
 
 def plan_ids(fdir, items_of, member):
-    """R16255: -> the plans (plans.plan_of) of the cards this member has open or claimed, when the family's policy
-    `plan_branches` is on; else none, and the board is not read."""
-    from . import plans
+    """R16255: -> the plans (memberwork.plan_finder) of the cards this member has open or claimed, when the family's
+    policy `plan_branches` is on; else none, and the board is not read."""
     from .daemon.policy import load_policy
-    if not load_policy(fdir).get('plan_branches'):
+    from .memberwork import plan_finder
+    pol = load_policy(fdir)
+    if not pol.get('plan_branches'):
         return []
     items = items_of()
-    got = {plans.plan_of(items, i) for i, it in items.items() if it.get('state') in ('open', 'claimed')
+    plan = plan_finder(fdir, pol, items)
+    got = {plan(i) for i, it in items.items() if it.get('state') in ('open', 'claimed')
            and member in (it.get('assignee'), it.get('member'))}
     return sorted(got - {None})
 

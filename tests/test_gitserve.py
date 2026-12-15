@@ -151,6 +151,7 @@ class GitServeTest(ServerBase):
             self.board.assign(cid, 'alice', 'ui')
             memberwork.claim(self.fdir, 'alice', cid, 'pc')
             return cid
+        write_policy(self.fdir, dict(read_policy_raw(self.fdir), plan_branches=False))
         off = part()
         self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])
         self.assertEqual(git(self.host, 'branch', '--list', 'plan/*'), '')
@@ -177,6 +178,27 @@ class GitServeTest(ServerBase):
         self.assertEqual(git(self.host, 'rev-parse', f'plan/{pid}'), new)
         self.board.cancel(cid, 'user', 'x')
         self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])    # no card of the plan left
+
+    def test_a_members_repair_of_a_plans_landing_works_on_base(self):
+        """R16510: the card that repairs a plan's landing (registry `plans`, core_plans) starts from base and lands
+        there when a member has it too, as a host worker's does."""
+        from brickyard.daemon.policy import read_policy_raw
+        from brickyard.daemon.registry import Registry
+        from polfile import write_policy
+        write_policy(self.fdir, dict(read_policy_raw(self.fdir), plan_branches=True))
+        r1 = self.board.post('request', 'elsewhere', 'user', 'plan it', modify=False)['id']
+        pid = self.board.post('request', 'elsewhere', 'user', 'Authorized: make it', refs=[r1], modify=True)['id']
+        fix = self.board.post('request', 'scripts', 'daemon', '[merge] the plan', parent=pid, modify=True)['id']
+        reg = Registry(self.fdir)
+        reg.data['plans'] = {f'{pid}|repo': {'fix': fix}}
+        reg.save()
+        self.board.assign(fix, 'alice', 'ui')
+        memberwork.claim(self.fdir, 'alice', fix, 'pc')
+        row = {r['id']: r for r in memberwork.items_view(self.fdir, 'alice', {})['items']}[fix]
+        self.assertNotIn('plan', row)
+        self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])
+        items = self.board.fold()
+        self.assertEqual(memberwork.card_base(self.fdir, items, items[fix])[1], 'master')
 
     def test_no_held_card_no_push(self):
         dst = os.path.join(self.tmp.name, 'clone')

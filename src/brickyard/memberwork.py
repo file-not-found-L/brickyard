@@ -417,11 +417,15 @@ def delivery_of(fdir, member, it, branch, commit, items):
             'merge': merge_record(fdir, it, branch, commit.lower(), items)}
 
 
-def member_plan(pol, items, iid):
-    """R16255: -> the plan card id whose branch card `iid` starts from and lands in (plans.plan_of), None for a card
-    in no plan or with the host's policy `plan_branches` off."""
+def plan_finder(fdir, pol, items):
+    """R16255: -> a function: card id -> the plan card id whose branch that card starts from and lands in
+    (plans.card_plan, the host's own rule), None for a card on base or with the policy `plan_branches` off."""
     from . import plans
-    return plans.plan_of(items, iid) if pol.get('plan_branches') else None
+    from .daemon.registry import Registry
+    if not pol.get('plan_branches'):
+        return lambda iid: None
+    landings = Registry(fdir, dry_run=True).data.get('plans')
+    return lambda iid: plans.card_plan(items, iid, landings)
 
 
 def card_base(fdir, items, it):
@@ -434,7 +438,7 @@ def card_base(fdir, items, it):
     cfg = worktrees.config(pol, raw if isinstance(raw, dict) else {}, it['to'])
     if not cfg:
         return None, None
-    plan = member_plan(pol, items, it['id'])
+    plan = plan_finder(fdir, pol, items)(it['id'])
     if not plan:
         return cfg, cfg['base']
     try:
@@ -649,10 +653,10 @@ def items_view(fdir, member, body):
         return {'seq': b.last_seq(evs), 'items': rows, 'events': new if body.get('events', True) else []}
     # R16255: a plan's card says which plan (its claim sends the row again, so the executor reads it fresh)
     from .daemon.policy import load_policy
-    pol = load_policy(fdir) if rows else {}
+    plan_of = plan_finder(fdir, load_policy(fdir) if rows else {}, items)
     out = []
     for it in rows:
-        row, plan = item_view(it), member_plan(pol, items, it['id'])
+        row, plan = item_view(it), plan_of(it['id'])
         out.append(dict(row, plan=plan) if plan else row)
     return {'seq': b.last_seq(evs), 'items': out, 'events': events}
 

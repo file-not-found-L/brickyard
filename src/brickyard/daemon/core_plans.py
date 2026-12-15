@@ -38,16 +38,8 @@ class PlanSteps:
         return self.reg.data.setdefault('plans', {}).setdefault(key, {})
 
     def card_plan(self, iid):
-        """-> the plan card id whose branch card `iid` starts from and lands in, else None (base): plans.plan_of,
-        but a card that repairs a plan's landing, or one under it, works on base."""
-        fixes = {e.get('fix') for e in (self.reg.data.get('plans') or {}).values()} - {None}
-        cur, seen = iid, set()
-        while cur and cur not in seen:
-            if cur in fixes:
-                return None
-            seen.add(cur)
-            cur = (self.items.get(cur) or {}).get('parent')
-        return plans.plan_of(self.items, iid)
+        """-> the plan card id whose branch card `iid` starts from and lands in, else None (base): plans.card_plan."""
+        return plans.card_plan(self.items, iid, self.reg.data.get('plans'))
 
     def plan_parent(self, info):
         """-> the plan card the [merge] card of a branch that lands in a plan's branch goes under, else None."""

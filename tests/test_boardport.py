@@ -397,7 +397,7 @@ class ExecutorWorktreeTests(ExecutorBase):
         self.assertEqual(self.reg().instances['fake-1']['worktree']['base'], 'origin/master')
 
     def test_plan_branches_off_on_the_host_changes_nothing(self):
-        pid, rid = self.plan_part()
+        pid, rid = self.plan_part(plan_branches=False)
         self.tick()
         wt = self.reg().instances['fake-1']['worktree']
         self.assertEqual((wt['base'], 'plan' in wt), ('origin/master', False))
