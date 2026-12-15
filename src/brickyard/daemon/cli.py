@@ -261,7 +261,8 @@ def cmd_run(a, fdir):
                 print(f'daemon: tick failed: {e!r}', file=sys.stderr, flush=True)
             took = time.monotonic() - t0
             if took > SLOW_TICK:   # R3138: slow ticks delay dispatch; leave a trace in daemon.out.txt
-                top = slowest(LAST_PHASES.get('phases'))     # R3342: which steps took the time
+                # R3342: which steps took the time; R16336: and the long parts of those steps
+                top = slowest(LAST_PHASES.get('phases'), parts=LAST_PHASES.get('parts'))
                 print(f'{iso(_now())} daemon: slow tick {took:.1f}s ({n_acts} actions'
                       + (', follow-up' if chained else '') + ')' + (f': {top}' if top else ''), flush=True)
             if under and rec is not None:

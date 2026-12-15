@@ -3,8 +3,60 @@ step mixin (core_merges.py, ...) import them from here instead of from core (whi
 re-exports them."""
 import os
 import re
+import time
+from contextlib import contextmanager
 
 from ..board import picked_option
+
+PART_SHOW = 0.5   # R16336: a part of a step at least this long is named in the slow-tick line
+PART_LOG = 1.0    # R16336: a step at least this long logs its parts (`<step>_parts`), slow tick or not
+
+
+class Parts:
+    """R16336: seconds per named part of one tick step, measured instead of guessed (R15722 and R15933 each
+    guessed where gate_waits spent its 1-5 s and the figure did not move). Parts may nest (a gate's count runs
+    inside resolve_gates): each is the time spent inside it, so nested ones are not to be added up."""
+
+    def __init__(self):
+        self.secs = {}
+        self.t0 = time.monotonic()
+
+    @contextmanager
+    def part(self, name):
+        t = time.monotonic()
+        try:
+            yield
+        finally:
+            self.secs[name] = self.secs.get(name, 0.0) + time.monotonic() - t
+
+    def wrap(self, name, fn):
+        """-> fn, timed as part `name` on every call."""
+        def timed(*a, **k):
+            with self.part(name):
+                return fn(*a, **k)
+        return timed
+
+    def total(self):
+        return time.monotonic() - self.t0
+
+    def text(self, least=0.05):
+        """'settle 2.1s, count:board 1.0s' -- the parts of at least `least` seconds, biggest first."""
+        top = sorted(((k, v) for k, v in self.secs.items() if v >= least), key=lambda kv: -kv[1])
+        return ', '.join(f'{k} {v:.1f}s' for k, v in top)
+
+
+def note_parts(tick, step, parts):
+    """R16336: hand a step's Parts on: its parts of PART_SHOW s or more to the slow-tick line (tick.part_text, read
+    by `run` through core.LAST_PHASES), and, when the whole step took PART_LOG s or more, a `<step>_parts` log
+    record with every part (also in ticks shorter than the slow-tick threshold, where most of these seconds are)."""
+    total = parts.total()
+    shown = parts.text(PART_SHOW)
+    keep = getattr(tick, 'part_text', None)
+    if shown and isinstance(keep, dict):
+        keep[step] = shown
+    if total >= PART_LOG:
+        tick.log(f'{step}_parts', reason=f'{total:.1f}s: ' + (parts.text() or '-'),
+                 parts={k: round(v, 2) for k, v in parts.secs.items()})
 
 ACTUATED_KINDS = ('start', 'scale', 'pause', 'stale')   # R13913: `unblock` is notify (backlog scale takes it)
 MAX_FAILS = 3

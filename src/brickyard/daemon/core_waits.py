@@ -8,7 +8,7 @@ from ..control.status import MARK_KEEP_S, mark_keepers, retire_marks
 from .. import famcount, memsnap
 from . import headclock
 from .clocks import COUNT_EVERY
-from .core_lib import _user_pending
+from .core_lib import Parts, _user_pending, note_parts
 from .registry import action, day_of
 
 
@@ -195,6 +195,15 @@ class WaitSteps:
         data = getattr(self.reg, 'data', None)       # (a test's stand-in registry may have none)
         if isinstance(data, dict):
             data['gate_waits_t'] = self.now          # R14987: the next count over other families (clocks.COUNT_EVERY)
+        # R16336: where its seconds go, measured (note_parts): the top-level parts (families, resolve_gates, settle,
+        # fire_rechecks) and, inside them, the action log reads, each count: source, measure and own_start
+        parts = Parts()
+        try:
+            WaitSteps._gate_waits(self, parts)      # (tests run the step on a stand-in tick)
+        finally:
+            note_parts(self, 'gate_waits', parts)
+
+    def _gate_waits(self, parts):
         try:
             read = {}
 
@@ -204,10 +213,12 @@ class WaitSteps:
                 # R15722: the hot file is parsed once a tick; a day it covers whole takes it as it is
                 k = day_of(t) if t else ''
                 if k not in read:
-                    if '' not in read:
-                        read[''] = self.reg.actions()
-                    hot = read['']
-                    read[k] = hot if not t or (hot and (hot[0].get('t') or 0) <= t) else self.reg.actions(since_t=t)
+                    with parts.part('actions_read'):
+                        if '' not in read:
+                            read[''] = self.reg.actions()
+                        hot = read['']
+                        read[k] = (hot if not t or (hot and (hot[0].get('t') or 0) <= t)
+                                   else self.reg.actions(since_t=t))
                 return read[k]
 
             def merged_since(t):
@@ -215,7 +226,9 @@ class WaitSteps:
                 # day, not scanned out of every record (days of them for an old gate) by each gate again
                 k = ('merged', day_of(t) if t else '')
                 if k not in read:
-                    read[k] = [a for a in actions_since(t) if a.get('action') == 'merged']
+                    src = actions_since(t)
+                    with parts.part('merged_pick'):
+                        read[k] = [a for a in src if a.get('action') == 'merged']
                 return read[k]
 
             def merges_since(t, inst=None):
@@ -231,9 +244,10 @@ class WaitSteps:
             keep = COUNT_EVERY if getattr(self, 'gated', False) else None
 
             def families(keep_s):
-                return famcount.Families(getattr(self, 'family_dir', None),
-                                         own_board=lambda s: self.board.board_records(s),   # R14985
-                                         own_actions=actions_since, keep_s=keep_s, now=self.now)
+                with parts.part('families'):
+                    return famcount.Families(getattr(self, 'family_dir', None),     # R14985: own board
+                                             own_board=parts.wrap('own_board', lambda s: self.board.board_records(s)),
+                                             own_actions=actions_since, keep_s=keep_s, now=self.now)
             fams = families(keep)
             fresh = []
 
@@ -241,7 +255,8 @@ class WaitSteps:
                 # R2323: `count:<source>:<n>` — a bounded regex count, never a command. An error is logged and
                 # counts 0, so the card is not met wrongly; its required --deadline still releases it.
                 try:
-                    res = fams.count(source, pattern, since, until, card)
+                    with parts.part(f'count:{source}'):
+                        res = fams.count(source, pattern, since, until, card)
                 except Exception as e:
                     self.log('count_gate_error', source=source, pattern=str(pattern)[:80], error=repr(e)[:200])
                     return None
@@ -266,7 +281,8 @@ class WaitSteps:
                 if not fresh:
                     fresh.append(families(None) if keep else fams)
                 try:
-                    m = famcount.before_after(fresh[0], source, r['count_pattern'], start, self.now, card)
+                    with parts.part('measure'):
+                        m = famcount.before_after(fresh[0], source, r['count_pattern'], start, self.now, card)
                 except Exception as e:
                     self.log('count_gate_error', source=source, pattern=str(r['count_pattern'])[:80],
                              error=repr(e)[:200])
@@ -284,15 +300,18 @@ class WaitSteps:
                 except Exception as e:
                     self.log('count_gate_error', source='own_merge', error=repr(e)[:200])
                     return t, '?'
-            n = self.board.resolve_gates(merges_since, count_since, own_start)
+            with parts.part('resolve_gates'):
+                n = self.board.resolve_gates(merges_since, count_since, own_start)
             if n:
                 self.log('gate_waits_met', n=n)
             # R2388: a card left waiting only on merges:/count: is delivered: the board closes it (also the ones
             # parked before this rule), and its recheck is watched here; met or expired -> a new card
-            self.board.settle()
-            for card, new, why in self.board.fire_rechecks(self.now, merges_since, count_since,
-                                                           self.pol.get('wait_deadline_default'), own_start,
-                                                           measure):
+            with parts.part('settle'):
+                self.board.settle()
+            with parts.part('fire_rechecks'):
+                fired = self.board.fire_rechecks(self.now, merges_since, count_since,
+                                                 self.pol.get('wait_deadline_default'), own_start, measure)
+            for card, new, why in fired:
                 self.log('recheck_fired', item=card, card=new, why=why)
         except Exception as e:          # never fail a tick over this
             self.log('gate_waits_error', error=repr(e)[:200])

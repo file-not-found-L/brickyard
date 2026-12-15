@@ -1363,6 +1363,35 @@ class MergeSecsClockTest(unittest.TestCase):
         from brickyard.daemon import core
         self.assertEqual(core.slowest({'merges': 0.2, 'reconcile_end': 31.04, 'observe': 1.5, 'x': 0.01}, 2),
                          'reconcile_end 31.0s, observe 1.5s')
+        # R16336: a step with long parts is followed by them
+        self.assertEqual(core.slowest({'gate_waits': 3.0, 'board': 1.0}, parts={'gate_waits': 'settle 2.1s'}),
+                         'gate_waits 3.0s [settle 2.1s], board 1.0s')
+
+    def test_a_long_step_names_its_parts(self):
+        """R16336: parts of PART_SHOW s go to the slow-tick line, a step of PART_LOG s logs all its parts."""
+        from types import SimpleNamespace
+        from brickyard.daemon import core_lib
+        clock, logged = [100.0], []
+
+        def spend(s):
+            clock[0] += s
+            return s
+        me = SimpleNamespace(part_text={}, log=lambda what, **kw: logged.append((what, kw)))
+        with mock.patch.object(core_lib, 'time', SimpleNamespace(monotonic=lambda: clock[0])):
+            parts = core_lib.Parts()
+            settle = parts.wrap('settle', spend)
+            self.assertEqual(settle(1.5), 1.5)
+            settle(0.6)                                        # the same part adds up
+            with self.assertRaises(ValueError), parts.part('families'):
+                spend(0.2)
+                raise ValueError                               # a part that fails is timed too
+            core_lib.note_parts(me, 'gate_waits', parts)
+            short = core_lib.Parts()
+            short.wrap('settle', spend)(0.3)
+            core_lib.note_parts(me, 'orphan_replies', short)   # short: neither shown nor logged
+        self.assertEqual(me.part_text, {'gate_waits': 'settle 2.1s'})
+        self.assertEqual(logged, [('gate_waits_parts', {'reason': '2.3s: settle 2.1s, families 0.2s',
+                                                        'parts': {'settle': 2.1, 'families': 0.2}})])
 
 
 class TestQueueTest(unittest.TestCase):

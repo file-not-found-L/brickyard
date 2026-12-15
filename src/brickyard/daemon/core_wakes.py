@@ -9,7 +9,7 @@ from ..control.common import iso
 from ..control.planupkeep import PLAN_QUESTION_TYPES
 from ..handoff import reserved_items
 from . import console, procwatch
-from .core_lib import _looks_like_question, _reply_hint, _span, _user_pending
+from .core_lib import Parts, _looks_like_question, _reply_hint, _span, _user_pending, note_parts
 from .registry import TERMINAL, runtime_dir
 
 
@@ -214,15 +214,26 @@ class WakeSteps:
         Each question is handled once (registry `orphan_replies`)."""
         if self.dry:
             return
+        parts = Parts()      # R16336: where its seconds go, measured (note_parts), as gate_waits does
+        try:
+            self._orphan_replies(parts)
+        finally:
+            note_parts(self, 'orphan_replies', parts)
+
+    def _orphan_replies(self, parts):
+        # the judgements every question goes through, timed; what they do not cover is the board writes
+        taken, asker = parts.wrap('answer_taken', answer_taken), parts.wrap('asker', self.asker)
+        acted_on, owner = parts.wrap('acted_on', self.acted_on), parts.wrap('question_owner', question_owner)
         handled = self.reg.data.setdefault('orphan_replies', {})
-        since = self.reg.data.setdefault('orphan_since', self.now)
+        since =self.reg.data.setdefault('orphan_since', self.now)
         # R1134: per workload, its live long instances; a question is skipped only while one of them can take the
         # answer (its poster, or the holder of an item it names: asker()), not whenever the workload has any
         live = {}
         for r in self.reg.active():
             if r['kind'] == 'long' and r['state'] == 'active':
                 live.setdefault(r['workload'], set()).add(r['id'])
-        mlive = self.member_live()     # R14595: a member's live instance takes its own question's answer
+        with parts.part('member_live'):
+            mlive = self.member_live()     # R14595: a member's live instance takes its own question's answer
         humans = set(self.view.get('human') or ()) | set(HUMAN)
         ended = {}   # item id -> time of its last done / cancel
         for e in self.events:
@@ -236,8 +247,8 @@ class WakeSteps:
                 continue
             answered = ended.get(q['id'], q.get('closed_t') or q['t'])    # compacted: no events left (R1024)
             # R15722: the cheap tests first (an answer before this mechanism ran is never looked at)
-            if (answered < since or answer_taken(self.items, q, wl)
-                    or self.asker(q, live.get(wl, set()) | mlive) or self.acted_on(q, wl, answered, ended, index)):
+            if (answered < since or taken(self.items, q, wl)
+                    or asker(q, live.get(wl, set()) | mlive) or acted_on(q, wl, answered, ended, index)):
                 continue
             if delivered_to(q):
                 # R3056: another route already handed this answer on (an item resumed on it by settle(), an item
@@ -249,7 +260,7 @@ class WakeSteps:
             # R4031: whose question it is comes from board.question_owner (shared with the console's _askers and
             # hand_after_items): a plan question only by its links; else also ids in its text, the chain back
             # through an earlier question it refs (R3714), and the cards whose wait is on it ('wait')
-            own = question_owner(self.items, q, humans, mentions=not plan_q)
+            own = owner(self.items, q, humans, mentions=not plan_q)
             keep = ('parent', 'ref', 'after') if plan_q else ('parent', 'ref', 'after', 'mention', 'chain')
             related = [self.items[r] for r in sorted(i for i, why in own.items() if set(why) & set(keep))
                        if r in self.items]

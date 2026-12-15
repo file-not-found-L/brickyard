@@ -92,6 +92,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.now = _now() if now is None else float(now)
         self.t0 = time.monotonic()               # R3342: wall() = self.now + how long this tick has run
         self.phases = {}                         # R3342: seconds per step of run(), for the slow-tick line
+        self.part_text = {}                      # R16336: step -> its long parts (core_lib.note_parts), same line
         self.dry = dry_run
         self.pol = policy or load_policy(self.family_dir)
         self.reg = Registry(self.family_dir, dry_run)
@@ -569,10 +570,12 @@ def _retire_manual_note(family_dir):
 LAST_PHASES = {}   # R3342: {'phases': {step: seconds}} of the last tick() in this process
 
 
-def slowest(phases, n=4):
-    """R3342: 'merges 25.1s, reconcile_end 2.0s' -- the n biggest steps of a tick, for the slow-tick line."""
+def slowest(phases, n=4, parts=None):
+    """R3342: 'merges 25.1s, reconcile_end 2.0s' -- the n biggest steps of a tick, for the slow-tick line.
+    R16336: a step with long parts (`parts`, Tick.part_text) is followed by them: 'gate_waits 3.0s [settle 2.1s]'."""
     top = sorted((phases or {}).items(), key=lambda kv: -kv[1])[:n]
-    return ', '.join(f'{k} {v:.1f}s' for k, v in top if v >= 0.05)
+    return ', '.join(f'{k} {v:.1f}s' + (f' [{parts[k]}]' if parts and parts.get(k) else '')
+                     for k, v in top if v >= 0.05)
 
 
 def tick(family_dir, runtime, now=None, dry_run=False, policy=None, lock_timeout=5.0, startup=False, gated=False,
@@ -584,6 +587,7 @@ def tick(family_dir, runtime, now=None, dry_run=False, policy=None, lock_timeout
     LAST_PHASES.clear()
     LAST_PHASES['phases'] = t.phases      # R3342: filled while it runs; read by `run` for its slow-tick line
     LAST_PHASES['head'] = t.head_steps    # R10866: handed to the head thread, not timed in the tick
+    LAST_PHASES['parts'] = t.part_text    # R16336: e.g. {'gate_waits': 'settle 2.1s, ...'}
     if dry_run:
         return t.run()
     os.makedirs(runtime_dir(family_dir), exist_ok=True)
