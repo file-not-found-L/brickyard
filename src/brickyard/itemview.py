@@ -72,9 +72,8 @@ def item_lines(it, items=None, viewer=None):
                 v = result_marked(v, it, items, viewer)
             out.append(f'{k}: {v}')
     if it.get('discuss'):                   # R7652 (board_base.is_discuss): before the plain `no`
-        out.append('modify: discuss (Plan: the user set this card to planning on purpose; talk it through and '
-                   'settle the direction; change nothing this family maintains, ask for no permission; write the '
-                   'plan as the checklist: the user\'s acceptance and limits, your to-dos under them)')   # R8385: was named Discuss only
+        out.append('modify: discuss (Plan: the user set this card to planning on purpose; change nothing '
+                   'this family maintains)')   # the how: the skill start-sort-discuss
     elif it.get('modify') == PROMPTS:       # R16901 (promptscope)
         out.append('modify: prompts (you may change the prompts instances read, their triggers and the tests about '
                    'them, with no tick of the user\'s: this plan\'s skills/, and in the brickyard code '
@@ -82,9 +81,7 @@ def item_lines(it, items=None, viewer=None):
                    'direction, preferences, guardrails.json or approval.json)')
     elif it.get('modify') is not None:      # R3556 (board.may_modify); no line = not stated (allowed, as before)
         out.append('modify: yes (the user authorized changing what this family maintains)' if it['modify'] else
-                   'modify: no (not authorized to change what this family maintains: its code, runbooks, skills; '
-                   'answer, use the project and write its data; a change you find is needed: propose it in '
-                   'the result or a question to the user: the user authorizes it by ticking Allow changes with the answer)')
+                   'modify: no (not authorized to change what this family maintains: its code, runbooks, skills)')
     if it.get('runs'):                      # R14213 (board.ran): what each instance that worked it ran on
         out.append('ran on: ' + '; '.join(f'{r.get("model") or "(CLI default model)"} · effort '
                                           f'{r.get("effort") or "(CLI default)"} ({r.get("instance")})'
