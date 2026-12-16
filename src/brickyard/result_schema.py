@@ -6,7 +6,7 @@ one definition of it: the keys and their order, what is checked, and what the br
 It understands the part of JSON Schema the file uses (type, required, properties, additionalProperties false,
 items, minItems / maxItems, minLength / maxLength, pattern); the package has no dependencies, and the common
 `jsonschema` library would be the only one. What a schema cannot say (an item id used twice, an `after` naming
-no item of the list, two to-dos changing one file) is checked here too, still by path.
+no item of the list, two to-dos changing one file, a recheck that expects no number) is checked here too, still by path.
 
 `brief_lines` is the field list of the brief's "Handing in the result" (the start skill `start-fields`, its
 value `{result-fields}`), one line per key from the schema's `x-brief`, so the words are the schema's own.
@@ -116,6 +116,9 @@ def validate(data):
             causegate.clean(c.get('cause'), names=False)
         except ValueError as e:
             out.append((f'checklist[{i}].cause', str(e)))
+    from .board_text import recheck_no_number
+    if recheck_no_number(data):
+        out.append(('recheck', TEXT('recheck.no-number')))
     return out + _tree(data.get('checklist') or ()) + _one_todo_per_file(data.get('checklist') or ())
 
 

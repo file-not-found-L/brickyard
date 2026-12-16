@@ -132,6 +132,14 @@ watch: [#_one_todo_per_file, brickyard:src/brickyard/board_overlap.py#same_file]
 
 {i} changes the same file as {other} ({paths}): make them one to-do
 
+@@ recheck.no-number
+class:
+  - wish: the expected result is a number
+  - interface: the rest
+watch: [#validate, brickyard:src/brickyard/board_text.py#recheck_no_number]
+
+has no number in its expected part: without one the recheck cannot fail. Write `expected <n>` (`预期 <n>`), or set none: `none (<why>)` (`不设（<理由>）`)
+
 @@ read.cannot
 class: interface
 watch: [#read]

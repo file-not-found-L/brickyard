@@ -30,6 +30,15 @@ def recheck_set(f):
     return bool(v) and not RECHECK_NONE_RE.match(v)
 
 
+_EXPECTED_RE = re.compile(r'(?:(?<![a-z])expect(?:ed)?(?![a-z])|预期|期望)([^|｜]*)', re.I)
+
+
+def recheck_no_number(f):
+    """R17583 (the user, A; R12144): does the round with fields `f` set a recheck whose expected part holds no digit
+    (or that has no expected part)? Such a recheck cannot fail. Whether the number is a sensible one is not judged."""
+    return recheck_set(f) and not any(re.search(r'\d', x) for x in _EXPECTED_RE.findall(str(f['recheck'])))
+
+
 def links(it):
     """The item ids `it` names on purpose: refs, after, parent (not ids its title/body merely mention).
     R2146: a question to the user hangs on the task(s) it refs, not on every task its text names in passing."""

@@ -142,6 +142,27 @@ class FieldsFileTests(unittest.TestCase):
         self.assertIn('sources is no field of the result', out)
         self.assertEqual(Board(self.dir).fold()[rid]['state'], 'claimed')
 
+    def test_a_recheck_expects_a_number(self):
+        """R17583: a recheck whose expected part holds no digit is refused by done and wait; none needs no number."""
+        def why(line):
+            return [p for p, _ in result_schema.validate(dict(good(), recheck=line))]
+        for bad in ('拒绝次数 | 现在 12 | 预期 明显减少 | 何时 5 次合并', 'refusals | now 12 | expected fewer | when 5 merges',
+                    'refusals｜now 12｜Expected: clearly less｜when 3 days', '下次更新后看 3 个包还在不在',
+                    'unexpected exits 4 | now 2 | when 3 days'):
+            self.assertEqual(why(bad), ['recheck'], bad)
+        for ok in ('', 'none (proven by a test)', '不设（测试已证明）', 'x | 现在：daemon 数 | 预期：5 天内 ≥ 4 张 | 何时 5 天',
+                   'x | now 3 | expected < 2 | when 5 merges', 'x | now 60% | expected 约 ３０% | when 5 merges',
+                   'x, now 3, expected 0, when 5 merges'):
+            self.assertEqual(why(ok), [], ok)
+        rid = self.card()
+        p = self.file(dict(good(), recheck='refusals | now 12 | expected fewer | when 5 merges'))
+        for cmd in (('done', rid), ('wait', rid, '--on', 'merges:5', '--deadline', '3d')):
+            rc, out = ab(self.dir, 'scripts', 's1', *cmd, '--fields-file', p)
+            self.assertNotEqual(rc, 0)
+            self.assertIn('recheck has no number in its expected part', out)
+            self.assertIn('This field: - `"recheck"`', out)
+        self.assertEqual(Board(self.dir).fold()[rid]['state'], 'claimed')
+
     def test_checklist_is_a_tree(self):
         """R16513 (R16381-1): every to-do hangs under an acceptance of the list or is shared; the frame holds the
         user's words with their card, or a question still open; a flat item (no kind) is refused."""

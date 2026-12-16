@@ -134,13 +134,13 @@ class ResultFieldsTests(unittest.TestCase):
         rc, out = ab(self.dir, 'scripts', 's1', 'done', a, *fields(
             self.dir, explain='A 的阐述', conclusion='A 结论',
             basis=[{'fact': 'A 的前提', 'from': 'board.py:120 和 R12 的日志'}], changes='A 改了 x',
-            recheck='数 A 的次数', checklist=ITEMS, dropped=DROPPED))
+            recheck='数 A 的次数 | 现在 1 | 预期 0', checklist=ITEMS, dropped=DROPPED))
         self.assertEqual(rc, 0, out)
         q = b.post('request', 'scripts', 'user', 'B', instance='ui', refs=[a], modify=False)['id']
         ab(self.dir, 'scripts', 's1', 'claim', q)
         rc, out = ab(self.dir, 'scripts', 's1', 'done', q, *fields(
             self.dir, explain='B 的阐述', conclusion='B 结论', basis=[{'fact': 'B 的前提', 'from': 'cli.py:5 与 R13'}],
-            changes='B 改了 y', recheck='数 B 的次数'))
+            changes='B 改了 y', recheck='数 B 的次数 | 现在 1 | 预期 0'))
         self.assertEqual(rc, 0, out)
         c = b.post('request', 'scripts', 'user', 'C', instance='ui', refs=[q])['id']
         return b.fold(), c
