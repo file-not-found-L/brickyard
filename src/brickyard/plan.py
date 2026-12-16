@@ -49,7 +49,9 @@ import time
 
 from . import knowledge as kn
 from .frontmatter import front_matter  # noqa: F401  (lives there so a hook can read it cheaply, R1250)
+from .prompttext import texts
 
+TEXT = texts(__file__)
 NEXT_STEP_MAX = 10
 FINDINGS_BUDGET = 30 * 1024
 PROGRESS_BUDGET = 30 * 1024
@@ -192,7 +194,7 @@ def knowledge_lint(kdir):
     try:
         names = sorted(os.listdir(kdir))
     except OSError as e:
-        return [f'{kdir}: cannot list ({e})'], 0, 0
+        return [TEXT('entry.cannot-list', kdir=kdir, e=e)], 0, 0
     for n in names:
         p = os.path.join(kdir, n)
         if not n.endswith('.md') or n[0] in '_.' or not os.path.isfile(p):
@@ -202,21 +204,21 @@ def knowledge_lint(kdir):
             with open(p, 'rb') as fh:
                 raw = fh.read()
         except OSError as e:
-            problems.append(f'{n}: unreadable ({e})')
+            problems.append(TEXT('entry.unreadable', n=n, e=e))
             continue
         total += len(raw)
         fm = front_matter(raw.decode('utf-8', errors='replace'))
         if fm is None:
-            problems.append(f'{n}: no front matter (--- title/evidence ... ---)')
+            problems.append(TEXT('entry.no-front-matter', n=n))
             continue
         for k in KNOWLEDGE_REQUIRED:
             v = fm.get(k)
             if not isinstance(v, str) or v.strip().lower() in NO_EVIDENCE:
-                problems.append(f'{n}: front matter has no {k}')
+                problems.append(TEXT('entry.no-key', n=n, k=k))
         t = fm.get('title')
         if isinstance(t, str) and t.strip():
             if t.strip() in titles:
-                problems.append(f'{n}: same title as {titles[t.strip()]}')
+                problems.append(TEXT('entry.same-title', n=n, other=titles[t.strip()]))
             else:
                 titles[t.strip()] = n
         problems += _anchor_problems(n, fm, anchors)
@@ -229,33 +231,30 @@ def _anchor_problems(n, fm, anchors):
     out = []
     a = fm.get('anchor')
     if not (isinstance(a, str) and a.strip()):
-        out.append(f'{n}: no anchor: add `anchor: <kind>:<object>` (the one object it is about; '
-                   'see `ab plan knowledge find`)')
+        out.append(TEXT('anchor.none', n=n))
     else:
         na = kn.norm_anchor(a)
         kind, sep, _ = na.partition(':')
         if not sep or not kind:
-            out.append(f'{n}: anchor "{a}" is not <kind>:<object> (e.g. brickyard:src/x.py, tool:git)')
+            out.append(TEXT('anchor.shape', n=n, a=a))
         elif na in anchors:     # the whole anchor, `#symbol` included (R442): a file may be split by symbol
-            out.append(f'{n}: same anchor as {anchors[na]} ({a}): update that entry instead of adding one')
+            out.append(TEXT('anchor.same', n=n, other=anchors[na], a=a))
         else:
             anchors[na] = n
         exp = fm.get('expires')
         exp = exp.strip() if isinstance(exp, str) else ''
         watch = kn.as_list(fm.get('watch'))
         if kind in kn.NON_CODE_KINDS and not exp:
-            out.append(f'{n}: {kind}: anchor needs expires: <YYYY-MM-DD> or expires: never')
+            out.append(TEXT('anchor.needs-expires', n=n, kind=kind))
         elif kind == 'tool' and not exp and not watch:     # R6640: else nothing ever marks it stale
-            out.append(f'{n}: tool: anchor needs watch: <repo>:<path> (the code behind the tool) '
-                       'or expires: <YYYY-MM-DD>|never')
+            out.append(TEXT('anchor.tool-needs-watch', n=n))
         # R7144: the hint names the entry's own code repo, not `brickyard` (other families' repos differ)
         repo = kind if sep and kind not in kn.NON_CODE_KINDS and kind != 'tool' else '<repo>'
         for w in watch:     # R6640: reconcile drops a watch without `<repo>:` (knowstale._split) -> never checked
             if not kn.norm_anchor(str(w)).partition(':')[1]:
-                out.append(f'{n}: watch "{w}" has no <repo>: prefix (e.g. {repo}:{str(w).strip()}): '
-                           'without it the staleness check ignores it')
+                out.append(TEXT('anchor.watch-no-repo', n=n, w=w, repo=repo, path=str(w).strip()))
         if exp and exp.lower() != 'never' and not kn._DATE_RE.match(exp):
-            out.append(f'{n}: expires "{exp}" is not YYYY-MM-DD or never')
+            out.append(TEXT('anchor.expires-shape', n=n, exp=exp))
     return out
 
 
@@ -271,13 +270,13 @@ def knowledge_warnings(kdir, plan_dir=None):
         if not (isinstance(a, str) and a.strip()):
             continue
         if not (isinstance(fm.get('as_of'), str) and fm['as_of'].strip()):
-            out.append(f'{n}: no as_of: run `ab plan knowledge stamp <plan_dir> knowledge/{n}`')
+            out.append(TEXT('entry.no-as-of', n=n))
         if isinstance(fm.get('stale'), str) and fm['stale'].strip():   # R2155: reconcile's mark
-            out.append(f'{n}: stale ({fm["stale"].strip()[:100]}): re-check it and stamp it, rewrite it, or delete it')
+            out.append(TEXT('entry.stale', n=n, why=fm["stale"].strip()[:100]))
             continue
         exp = fm.get('expires')
         if isinstance(exp, str) and kn._DATE_RE.match(exp.strip()) and exp.strip() < today:
-            out.append(f'{n}: expired {exp.strip()}: re-check it (new expires) or delete it')
+            out.append(TEXT('entry.expired', n=n, exp=exp.strip()))
     # R474: the shape notes first, the stale marks (often dozens) must not push them past the first 10
     return _shape_warnings(kdir) + _unmapped_warnings(kdir, plan_dir) + out
 
@@ -304,8 +303,7 @@ def _unmapped_warnings(kdir, plan_dir):
     if not plan_dir:
         return []
     mapped = {k.casefold() for k in kn.repos(plan_dir)}
-    return [f'anchors name repo "{name}", which no worktree or code_repos row maps (never checked for staleness): '
-            f'fix the name or add the repo ({", ".join(ns)})'
+    return [TEXT('entry.unmapped-repo', name=name, entries=", ".join(ns))
             for name, ns in sorted(unmapped_anchor_repos(kdir, mapped).items())]
 
 
@@ -322,8 +320,7 @@ def _shape_warnings(kdir):
             continue
         hist = kn.history_lines(raw.decode('utf-8', errors='replace'))
         if hist > kn.HISTORY_LINES_MAX:
-            out.append(f'{n}: {hist} lines start with an R id or a date: it reads as a history; rewrite it to what '
-                       'holds now (drop what was replaced, R ids go to evidence:)')
+            out.append(TEXT('entry.history', n=n, hist=hist))
     return out
 
 
@@ -353,24 +350,24 @@ def warnings(plan_dir, p, budgets=True):
     w = []
     if budgets:     # R13568: no state-zone byte or Direction line cap any more
         if p['next_step_lines'] > NEXT_STEP_MAX:
-            w.append(f'Next Step is {p["next_step_lines"]} lines (max {NEXT_STEP_MAX}): rewrite, never append')
+            w.append(TEXT('budget.next-step', lines=p["next_step_lines"], max=NEXT_STEP_MAX))
         kd = knowledge_dir(plan_dir)
         if kd:
             problems = knowledge_lint(kd)[0]
             if problems:
-                more = f' (+{len(problems) - 1} more: ab plan lint)' if len(problems) > 1 else ''
+                more = TEXT('budget.more-problems', n=len(problems) - 1) if len(problems) > 1 else ''
                 w.append(f'knowledge/ {problems[0]}{more}')
         else:
             fb = findings_live_bytes(plan_dir)
             if fb is not None and fb > FINDINGS_BUDGET:
-                w.append(f'findings.md live {fb // 1024}KB > {FINDINGS_BUDGET // 1024}KB: archive superseded or expired entries')
+                w.append(TEXT('budget.findings', live=fb // 1024, max=FINDINGS_BUDGET // 1024))
         pr = progress_report(plan_dir)
         if pr is not None:
             live, undated = pr
             if live > PROGRESS_BUDGET:
-                w.append(f'progress.md live {live // 1024}KB > {PROGRESS_BUDGET // 1024}KB: run `ab plan archive`')
+                w.append(TEXT('budget.progress', live=live // 1024, max=PROGRESS_BUDGET // 1024))
             if undated:
-                w.append(f'progress.md heading without a date: "## {undated[0][:40]}": add YYYY-MM-DD')
+                w.append(TEXT('budget.undated', title=undated[0][:40]))
     return w
 
 
@@ -380,15 +377,15 @@ def lint_main(argv):
     --json: the old plan_lint.py report ({plan, open, warnings}), exit 0."""
     ap = argparse.ArgumentParser(prog='ab plan lint')
     ap.add_argument('plan_dir', nargs='?', default='.')
-    ap.add_argument('--knowledge', metavar='DIR', help='lint this knowledge/ dir only')
+    ap.add_argument('--knowledge', metavar='DIR', help=TEXT('lint.help.knowledge'))
     ap.add_argument('--json', action='store_true')
-    ap.add_argument('--all', action='store_true', help='list every knowledge warning, not the first 10')
+    ap.add_argument('--all', action='store_true', help=TEXT('lint.help.all'))
     a = ap.parse_args(argv)
     if a.knowledge:
         problems, total, count = knowledge_lint(a.knowledge)
         for pr in problems:
             print(pr)
-        print(f'{count} files, {total}B; {len(problems)} problem(s)')
+        print(TEXT('lint.files', count=count, total=total, problems=len(problems)))
         return 1 if problems else 0
     d = a.plan_dir
     p = parse_plan(d)
@@ -402,25 +399,25 @@ def lint_main(argv):
         print(f'knowledge/ {pr}')
     for w in (warnings(d, p) if p else []):
         if not w.startswith('knowledge/ '):
-            print(f'warning: {w}')
+            print(TEXT('warning', w=w))
     kw = knowledge_warnings(kd, d) if kd else []
     shown = kw if a.all else kw[:10]
     for w in shown:
-        print(f'warning: knowledge/ {w}')
+        print(TEXT('warning', w=f'knowledge/ {w}'))
     if len(kw) > len(shown):
-        print(f'warning: knowledge/ ... {len(kw) - len(shown)} more (ab plan lint --all)')
+        print(TEXT('lint.more-warnings', n=len(kw) - len(shown)))
     if p is None:
-        print(f'warning: {d} has no task_plan.md')
+        print(TEXT('lint.no-task-plan', d=d))
     from .control import memreview
     for w in memreview.unwatched(d):      # R16904
-        print(f'warning: {w}')
+        print(TEXT('warning', w=w))
     goal = goal_problems(d)
     for g in goal:
         print(g)
-    print(f'knowledge/: {count} files, {total}B; {len(problems)} problem(s)' if kd
-          else 'knowledge/: none (plan uses findings.md)')
+    print(TEXT('lint.knowledge', count=count, total=total, problems=len(problems)) if kd
+          else TEXT('lint.no-knowledge'))
     if p is not None:
-        print(f'task_plan.md Goal / Direction: {len(goal)} problem(s)')
+        print(TEXT('lint.goal', problems=len(goal)))
     return 1 if problems else 0
 
 
@@ -438,12 +435,9 @@ def goal_problems(plan_dir):
     out = ['task_plan.md ' + (e[len(planschema.PREFIX):] if e.startswith(planschema.PREFIX) else e)
            for e in planschema.check(text)]
     for sec, n, words in goalcheck.state_lines(text):
-        out.append(f'task_plan.md:{n} (## {sec.title()}) reads as state ({", ".join(words)}): how it is done now / how far it '
-                   'got goes into a knowledge entry with an anchor, the line keeps intent and limits; ask the user '
-                   '(R13319)')
+        out.append(TEXT('goal.state', n=n, section=sec.title(), words=", ".join(words)))
     for sec, n, gone in goalcheck.stale_names(text, kn.repos(plan_dir)):
-        out.append(f'task_plan.md:{n} (## {sec.title()}) names {", ".join(gone)}, found in none of the plan\'s repos: the line '
-                   'may describe what is gone; ask the user (R13319)')
+        out.append(TEXT('goal.gone-names', n=n, section=sec.title(), gone=", ".join(gone)))
     return out
 
 
@@ -493,28 +487,28 @@ def show_main(argv):
     d = os.path.abspath(a.plan_dir)
     p = parse_plan(d)
     if p is None:
-        print(f'{d}: no task_plan.md (start one with `ab plan init`)', file=sys.stderr)
+        print(TEXT('show.no-task-plan', d=d), file=sys.stderr)
         return 2
     name = os.path.basename(d.rstrip('\\/'))
-    print(f'plan: {name} ({d.replace(chr(92), "/")}); daemon-managed: {"yes" if p["daemon_managed"] else "no"}')
-    print(f'Goal: {_goal_line(d) or "(empty)"}')
+    print(TEXT('show.plan', name=name, d=d.replace(chr(92), "/"), managed=p["daemon_managed"]))
+    print(TEXT('show.goal', goal=_goal_line(d) or TEXT('show.empty')))
     if p['daemon_managed']:
-        print(f'Direction: {p["direction_lines"]} line(s)')
+        print(TEXT('show.direction', lines=p["direction_lines"]))
     kd = knowledge_dir(d)
     if kd:
         _, total, count = knowledge_lint(kd)
-        print(f'knowledge/: {count} entries, {total // 1024}KB')
+        print(TEXT('show.knowledge', count=count, kb=total // 1024))
     else:
         fb = findings_live_bytes(d)
-        print(f'findings.md: {"none" if fb is None else f"{fb // 1024}KB live"}')
+        print(TEXT('show.findings', live='none' if fb is None else TEXT('show.findings-live', kb=fb // 1024)))
     counts = _board_counts(d)
     if counts is None:
-        print('board: none')
+        print(TEXT('show.no-board'))
     else:
-        print('board: ' + (', '.join(f'{n} {s}' for s, n in sorted(counts.items())) or 'nothing open')
-              + ' (`ab inbox --all`; live state in dashboard.md)')
+        print(TEXT('show.board', counts=', '.join(f'{n} {s}' for s, n in sorted(counts.items()))
+                   or TEXT('show.nothing-open')))
     for w in warnings(d, p, budgets=not p['daemon_managed']):
-        print(f'warning: {w}')
+        print(TEXT('warning', w=w))
     return 0
 
 
@@ -729,7 +723,7 @@ class ArchiveAbort(Exception):
 def apply(path, lines, mtime, moves, dry, notes=None):
     name = os.path.basename(path)
     if not moves:
-        return f'{name}: nothing to archive'
+        return TEXT('archive.nothing', name=name)
     nl = '\r\n' if lines and lines[0].endswith('\r\n') else '\n'
     moves = sorted(moves)
     drop, moved, archived = set(), [], []
@@ -745,7 +739,7 @@ def apply(path, lines, mtime, moves, dry, notes=None):
     kept = [ln for i, ln in enumerate(lines) if i not in drop]
     norm = lambda xs: collections.Counter(x.rstrip('\r\n') for x in xs)
     if norm(lines) != norm(kept) + norm(moved):
-        raise ArchiveAbort(f'ABORT {name}: line-conservation check failed; nothing written')
+        raise ArchiveAbort(TEXT('archive.not-conserved', name=name))
     index_lines = [m[2] + nl for m in moves]
     heading = INDEX_HEADING[name]
     hpos = next((i for i, ln in enumerate(kept) if ln.rstrip('\r\n') == heading), None)
@@ -756,7 +750,7 @@ def apply(path, lines, mtime, moves, dry, notes=None):
         new = kept[:end] + index_lines + kept[end:]
     else:
         arch = name.replace('.md', '_archive.md')
-        block = [heading + nl, f'Moved to `{arch}` (not read on resume; grep it when you need this history).' + nl] + index_lines
+        block = [heading + nl, TEXT('archive.moved-to', arch=arch) + nl] + index_lines
         # progress.md is append-only: its index goes right after the `# ` title, so later appends can't land under it
         title = next((i for i, ln in enumerate(kept) if ln.startswith('# ')), None) if name == 'progress.md' else None
         if title is not None:
@@ -769,16 +763,16 @@ def apply(path, lines, mtime, moves, dry, notes=None):
                 tail[-1] += nl
             new = tail + [nl] + block
     arch_path = os.path.join(os.path.dirname(path), name.replace('.md', '_archive.md'))
-    summary = (f'{name}: archive {len(moves)} section(s), {len(moved)} lines -> {os.path.basename(arch_path)}; '
-               f'{len("".join(lines).encode("utf-8"))}B -> {len("".join(new).encode("utf-8"))}B')
+    summary = TEXT('archive.summary', name=name, sections=len(moves), lines=len(moved),
+                   arch=os.path.basename(arch_path), before=len("".join(lines).encode("utf-8")),
+                   after=len("".join(new).encode("utf-8")))
     if dry:
-        return 'DRY-RUN ' + summary + '\n' + ''.join('    ' + m[2] + '\n' for m in moves)
+        return TEXT('archive.dry-run', summary=summary, moves=''.join('    ' + m[2] + '\n' for m in moves))
     if os.path.getmtime(path) != mtime:
-        raise ArchiveAbort(f'ABORT {name}: file changed on disk since it was read; nothing written')
+        raise ArchiveAbort(TEXT('archive.changed-on-disk', name=name))
     header = []
     if not os.path.exists(arch_path):
-        header = [f'# Archive of {name}' + nl, nl, f'Sections moved out of `{name}` by `ab plan archive`. '
-                  'Not read on resume.' + nl, nl]
+        header = [TEXT('archive.title', name=name) + nl, nl, TEXT('archive.head', name=name) + nl, nl]
     with open(arch_path, 'a', encoding='utf-8', newline='') as fh:
         fh.write(''.join(header + archived))
     with open(path, 'w', encoding='utf-8', newline='') as fh:
@@ -795,10 +789,10 @@ def archive_main(argv):
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--findings-section', action='append', default=[])
     ap.add_argument('--invalidate', action='append', default=[],
-                    help='"<exact ### heading line>||<reason>": move one findings entry to the archive with the reason')
+                    help=TEXT('archive.help.invalidate'))
     a = ap.parse_args(argv)
     if not os.path.isfile(os.path.join(a.plan_dir, 'task_plan.md')):
-        print(f'error: {a.plan_dir} has no task_plan.md', file=sys.stderr)
+        print(TEXT('archive.no-task-plan', d=a.plan_dir), file=sys.stderr)
         return 1
     limit = a.threshold_kb * 1024
     planners = (('task_plan.md', lambda ls, mt: plan_task_plan(ls, a.keep)),
@@ -809,23 +803,22 @@ def archive_main(argv):
             if not os.path.isfile(p):
                 continue
             if os.path.getsize(p) <= limit:
-                print(f'{name}: {os.path.getsize(p)}B <= threshold, skipped')
+                print(TEXT('archive.small', name=name, size=os.path.getsize(p)))
                 continue
             lines, mt = _read_keep(p)
             print(apply(p, lines, mt, planner(lines, mt), a.dry_run))
         fp = os.path.join(a.plan_dir, 'findings.md')
         if kn.knowledge_dir(a.plan_dir):
             if a.findings_section or a.invalidate:
-                print('findings.md: plan uses knowledge/, nothing archived: delete the expired '
-                      'knowledge/<slug>.md and commit it instead (findings_archive.md is frozen)')
+                print(TEXT('archive.findings-frozen'))
             else:
-                print('findings.md: plan uses knowledge/, skipped (budget is checked per directory below)')
+                print(TEXT('archive.findings-skipped'))
         elif os.path.isfile(fp):
             size = os.path.getsize(fp)
             invs = []
             for spec in a.invalidate:
                 if '||' not in spec:
-                    print(f'findings.md: --invalidate needs "<heading>||<reason>", skipped: {spec[:80]}')
+                    print(TEXT('archive.invalidate-shape', spec=spec[:80]))
                     continue
                 h, r = spec.split('||', 1)
                 invs.append((h.rstrip(), r.strip()))
@@ -833,13 +826,12 @@ def archive_main(argv):
                 lines, mt = _read_keep(fp)
                 moves, missing, notes = plan_findings(lines, a.findings_section, invs)
                 for h in missing:
-                    print(f'findings.md: heading not found, skipped: {h}')
+                    print(TEXT('archive.heading-not-found', h=h))
                 print(apply(fp, lines, mt, moves, a.dry_run, notes))
             elif size > limit:
-                print(f'findings.md: {size}B > threshold -- check each entry\'s Keep-while; rerun with '
-                      '--invalidate "<### heading>||<reason>"')
+                print(TEXT('archive.findings-big', size=size))
             else:
-                print(f'findings.md: {size}B <= threshold, skipped')
+                print(TEXT('archive.small', name='findings.md', size=size))
     except ArchiveAbort as e:
         print(str(e), file=sys.stderr)
         return 1
@@ -847,9 +839,9 @@ def archive_main(argv):
         p = parse_plan(a.plan_dir)
         if p:
             for w in warnings(a.plan_dir, p):
-                print(f'BUDGET: {w}')
+                print(TEXT('archive.budget', w=w))
     except Exception as e:
-        print(f'BUDGET: check unavailable ({e.__class__.__name__})')
+        print(TEXT('archive.budget-unavailable', e=e.__class__.__name__))
     return 0
 
 
@@ -954,7 +946,7 @@ def knowledge_commit(plan_dir, files, message, timeout=None):
     rels = [os.path.relpath(f, kh).replace('\\', '/') if os.path.isabs(f) else f.replace('\\', '/') for f in files]
     out = [r for r in rels if r.startswith('../') or r == '..']
     if out:
-        print(f'not under the knowledge home {kh}: {", ".join(out)}', file=sys.stderr)
+        print(TEXT('commit.outside', home=kh, files=", ".join(out)), file=sys.stderr)
         return 2
     lk = kn.commit_lock(kh)
     if timeout is not None and hasattr(lk, 'timeout'):
@@ -965,8 +957,7 @@ def knowledge_commit(plan_dir, files, message, timeout=None):
                                text=True, encoding='utf-8', errors='replace', timeout=120,
                                stdin=subprocess.DEVNULL, **quiet_kw())
     except LockTimeout:
-        print(f'the merge train held the base lock of {os.path.dirname(kh)} too long; nothing committed: run the '
-              'same command again', file=sys.stderr)
+        print(TEXT('commit.lock-held', repo=os.path.dirname(kh)), file=sys.stderr)
         return 1
     text = (r.stdout or '') + (r.stderr or '')
     if text.strip():
@@ -994,44 +985,35 @@ def knowledge_main(argv):
     h = sub.add_parser('hints')
     h.add_argument('plan_dir')
     h.add_argument('ids', nargs='+')
-    h.add_argument('--scores', action='store_true', help='the 8 best entries with score and shared terms')
-    ne = sub.add_parser('near', help='before recording what an item taught: the 1-3 closest existing entries '
-                                     'to merge into, or none (R6636)')
+    h.add_argument('--scores', action='store_true', help=TEXT('help.hints-scores'))
+    ne = sub.add_parser('near', help=TEXT('help.near'))
     ne.add_argument('plan_dir')
-    ne.add_argument('id', nargs='?', default=None, help='the item (its title and own words count)')
-    ne.add_argument('--text', default='', help='what you are about to record (the main signal)')
+    ne.add_argument('id', nargs='?', default=None, help=TEXT('help.near-id'))
+    ne.add_argument('--text', default='', help=TEXT('help.near-text'))
     sub.add_parser('stale').add_argument('plan_dir')
-    li = sub.add_parser('list', help='every entry: file name and title (R3403)')
+    li = sub.add_parser('list', help=TEXT('help.list'))
     li.add_argument('plan_dir')
-    au = sub.add_parser('audit', help='did instances open the entries their brief / the file hook listed? '
-                                      '(R3433; reads instance transcripts, writes nothing)')
+    au = sub.add_parser('audit', help=TEXT('help.audit'))
     au.add_argument('plan_dir')
-    au.add_argument('--transcripts', default=None, help='dir of *.jsonl (default: the default '
-                    "adapter's memory_snapshot_root()/<slug of the plan's parent dir>)")
-    au.add_argument('--since', default=None, help='split before/after at this ISO time (default: brief format)')
-    au.add_argument('--per-instance', action='store_true', help='one line per instance of the after group')
-    au.add_argument('--replay', action='store_true', help="rerun today's matcher on the before group's items at a "
-                    'few RELATED_MIN / RELATED_HEAD settings (preliminary: uses today\'s entries)')
-    au.add_argument('--hook-cost', action='store_true', help="after group: entries opened unlisted that the file "
-                    "hook's relevance bar hid, and what a lower bar would add (R5548; instance score files)")
+    au.add_argument('--transcripts', default=None, help=TEXT('help.audit-transcripts'))
+    au.add_argument('--since', default=None, help=TEXT('help.audit-since'))
+    au.add_argument('--per-instance', action='store_true', help=TEXT('help.audit-per-instance'))
+    au.add_argument('--replay', action='store_true', help=TEXT('help.audit-replay'))
+    au.add_argument('--hook-cost', action='store_true', help=TEXT('help.audit-hook-cost'))
     au.add_argument('--unused', type=int, nargs='?', const=30, default=None, metavar='DAYS',
-                    help='only the delete candidates a knowledge review would list now: listed on several items in '
-                         'the last DAYS days (default 30), opened or edited by none (R6642; fills the transcript '
-                         'cache in _runtime/)')
-    pr =sub.add_parser('pairs', help='user:/env:/tool: entries with the code-anchored entries on the same topic '
-                                      '(R1491; check them for contradictions)')
+                    help=TEXT('help.audit-unused'))
+    pr =sub.add_parser('pairs', help=TEXT('help.pairs'))
     pr.add_argument('plan_dir')
-    pr.add_argument('--min', type=float, default=None, help='score floor (tuning; default knowhints.PAIR_MIN)')
-    pr.add_argument('--top', type=int, default=None, help='pairs per entry (default knowhints.PAIR_TOP)')
-    co = sub.add_parser('commit', help='commit knowledge/ (or skills/) files of the knowledge home, in the '
-                                       "knowledge repository's lock (waits while the push thread moves it)")
+    pr.add_argument('--min', type=float, default=None, help=TEXT('help.pairs-min'))
+    pr.add_argument('--top', type=int, default=None, help=TEXT('help.pairs-top'))
+    co = sub.add_parser('commit', help=TEXT('help.commit'))
     co.add_argument('plan_dir')
-    co.add_argument('files', nargs='+', help='knowledge/<file> (relative to the knowledge home) or an absolute path')
-    co.add_argument('-m', '--message', required=True, help='"R<id>: <what>"')
+    co.add_argument('files', nargs='+', help=TEXT('help.commit-files'))
+    co.add_argument('-m', '--message', required=True, help=TEXT('help.commit-message'))
     a = ap.parse_args(argv)
     kd = kn.knowledge_dir(a.plan_dir)
     if not kd:
-        print(f'{a.plan_dir}: no knowledge/ dir', file=sys.stderr)
+        print(TEXT('no-knowledge-dir', d=a.plan_dir), file=sys.stderr)
         return 2
     if a.cmd == 'stale':     # R1488: what the staleness rule says about each entry now (as if unmarked); writes nothing
         from .boardclient import open_board      # R14986: through the board service
@@ -1051,15 +1033,15 @@ def knowledge_main(argv):
                 except OSError:
                     names, hit = [], None
                 if hit == []:
-                    print(f'knowledge/{n}\tok (re-stamp: none of its {len(names)} names changed)\t'
-                          f'(marked: {"yes" if fm.get("stale") else "no"})')
+                    print(f'knowledge/{n}\t' + TEXT('stale.restamp', names=len(names)) + '\t'
+                          + TEXT('stale.marked', stale=fm.get("stale")))
                     continue
                 if hit:
                     r = knowstale.with_names(r, hit)
             n_stale += bool(r)
-            word = 'STALE ' + r if r else 'unknown (git log failed)' if r is None else 'ok'    # R13889
-            print(f'knowledge/{n}\t{word}\t(marked: {"yes" if fm.get("stale") else "no"})')
-        print(f'{n_stale} of {len(rows)} entries stale by the current rule')
+            word = TEXT('stale.yes', why=r) if r else TEXT('stale.unknown') if r is None else 'ok'    # R13889
+            print(f'knowledge/{n}\t{word}\t' + TEXT('stale.marked', stale=fm.get("stale")))
+        print(TEXT('stale.total', stale=n_stale, all=len(rows)))
         return 0
     if a.cmd == 'pairs':
         from . import knowhints
@@ -1084,12 +1066,12 @@ def knowledge_main(argv):
             items = open_board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold() if a.id else {}
         it = items.get(a.id) if a.id else None
         if a.id and not it:
-            print(f'{a.id}: no such item', file=sys.stderr)
+            print(TEXT('no-such-item', i=a.id), file=sys.stderr)
             return 1
         if not it and not a.text.strip():
-            print('give an item id or --text "<what you are about to record>"', file=sys.stderr)
+            print(TEXT('near.nothing-given'), file=sys.stderr)
             return 1
-        print(knowhints.nearest_text(a.plan_dir, it, a.text, items=items) or 'this plan has no knowledge/')
+        print(knowhints.nearest_text(a.plan_dir, it, a.text, items=items) or TEXT('near.no-knowledge'))
         return 0
     if a.cmd == 'hints':     # R576: what a start brief would list for these items (to check the matching)
         from .boardclient import open_board
@@ -1098,22 +1080,23 @@ def knowledge_main(argv):
         for i in a.ids:
             it = items.get(i)
             if not it:
-                print(f'{i}: no such item', file=sys.stderr)
+                print(TEXT('no-such-item', i=i), file=sys.stderr)
                 continue
             print(f'{i}: {it.get("title")}')
             listed, more = knowhints.related(a.plan_dir, it, items=items)
             for n, t in listed:
                 print(f'  {n}\t{t}')
             if not listed:
-                print('  (none)')
+                print('  ' + TEXT('hints.none'))
             rows = {r['name']: r for r in knowhints.score(a.plan_dir, it, items=items)} if a.scores else {}
             for n, t in more:     # R3403: the brief's "possibly related" titles
                 r = rows.get(n)
-                print(f'  + {n}\t{t}' + (f'\t[{r["score"]:.3f} head {r["head"]}, {len(r["shared"])} shared'
-                                         f'{", named" if r["named"] else ""}]' if r else ''))
+                print(f'  + {n}\t{t}' + ('\t' + TEXT('hints.score', score=f'{r["score"]:.3f}', head=r["head"],
+                                                     shared=len(r["shared"]), named=r["named"]) if r else ''))
             for r in knowhints.score(a.plan_dir, it, items=items)[:6] if a.scores else ():
-                print(f'    {r["score"]:.3f}{" named" if r["named"] else ""}{"" if r["own"] else " quote-only"}\t'
-                      f'{r["name"]}\thead {r["head"]}, {len(r["shared"])} shared: {" ".join(r["shared"][:10])}')
+                print('    ' + TEXT('hints.marks', score=f'{r["score"]:.3f}', named=r["named"], own=r["own"])
+                      + f'\t{r["name"]}\t' + TEXT('hints.terms', head=r["head"], shared=len(r["shared"]),
+                                                  terms=" ".join(r["shared"][:10])))
         return 0
     if a.cmd == 'audit':     # R3433: before/after numbers for the brief's lists and the file hook
         from . import knowaudit
@@ -1123,20 +1106,18 @@ def knowledge_main(argv):
             view = {'items': open_board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold()}
             use = knowstale.entry_use(a.plan_dir, view, time.time(), a.unused, tdir=a.transcripts, budget=None)
             if use is None:
-                print('no transcripts found')
+                print(TEXT('unused.no-transcripts'))
                 return 1
             got = knowstale.unused_candidates(a.plan_dir, use, time.time())
-            print(f'{len(got)} delete candidates (listed on >= {knowstale.UNUSED_MIN_ITEMS} items in '
-                  f'{a.unused} days, opened by none):')
+            print(TEXT('unused.head', n=len(got), min=knowstale.UNUSED_MIN_ITEMS, days=a.unused))
             for n, k in sorted(got.items(), key=lambda x: (-x[1], x[0])):
-                print(f'  {n}\tlisted on {k} items')
+                print(f'  {n}\t' + TEXT('unused.listed-on', k=k))
             rest = sorted(((n, k, u) for n, (k, u) in use.items() if n not in got),
                           key=lambda x: (x[2] / x[1] if x[1] else 9, -x[1], x[0]))
-            print(f'{len(use)} entries; never listed {sum(1 for _, k, _u in rest if not k)}; the others by '
-                  'items listed on / opened on, least opened first:')
+            print(TEXT('unused.rest', n=len(use), never=sum(1 for _, k, _u in rest if not k)))
             for n, k, u in rest[:20]:
                 if k:
-                    print(f'  {n}\tlisted {k}, opened {u}')
+                    print(f'  {n}\t' + TEXT('unused.listed-opened', k=k, u=u))
             return 0
         recs = knowaudit.collect(a.plan_dir, a.transcripts)
         for ln in knowaudit.report(recs, a.since, knowaudit.anchors(a.plan_dir)):
@@ -1151,49 +1132,46 @@ def knowledge_main(argv):
             from . import knowhints
             c = knowaudit.hook_cost(a.plan_dir, knowaudit.split(recs, a.since)[1], knowhints.HOOK_MIN)
             u, p = c['unlisted'], knowaudit._pct
-            print(f'hook cost (after group, {c["instances"]} instances, {c["with_scores"]} with a score file; '
-                  f'bar {knowhints.HOOK_MIN}): touched {c["touched"]}, listed before {c["hit"]} = '
-                  f'{p(knowaudit._ratio(c["hit"], c["touched"]))}')
-            print(f'  unlisted {sum(u.values())}: hidden by the bar {u["below"]}, linked but over the bar {u["over"]}, '
-                  f'anchored on an opened file {u["whole"]}, no score file {u["no_scores"]}, '
-                  f'no opened file links it {u["none"]}')
+            print(TEXT('cost.head', instances=c["instances"], scored=c["with_scores"], bar=knowhints.HOOK_MIN,
+                       touched=c["touched"], hit=c["hit"], share=p(knowaudit._ratio(c["hit"], c["touched"]))))
+            print('  ' + TEXT('cost.unlisted', n=sum(u.values()), below=u["below"], over=u["over"], whole=u["whole"],
+                              no_scores=u["no_scores"], none=u["none"]))
             for it, n, k, s in c['below_names']:
-                print(f'    {it} {n} ({k}, score {s:.3f})')
+                print('    ' + TEXT('cost.below', it=it, n=n, k=k, score=f'{s:.3f}'))
             top = sorted(c['none_names'].items(), key=lambda kv: (-kv[1], kv[0]))[:8]
-            print('  most often opened with no listing and no file link: '
-                  + ', '.join(f'{n} {k}' for n, k in top))
+            print('  ' + TEXT('cost.no-link', names=', '.join(f'{n} {k}' for n, k in top)))
             for m, x in c['extra'].items():
-                print(f'  bar {m:.2f}: hook +{x["listed"]} listed, +{x["used"]} opened -> precision '
-                      f'{p(knowaudit._ratio(c["used"] + x["used"], c["listed"] + x["listed"]))}; recall '
-                      f'{p(knowaudit._ratio(c["hit"] + x["caught"], c["touched"]))} (+{x["caught"]})')
+                print('  ' + TEXT('cost.lower-bar', bar=f'{m:.2f}', listed=x["listed"], used=x["used"],
+                                  precision=p(knowaudit._ratio(c["used"] + x["used"], c["listed"] + x["listed"])),
+                                  recall=p(knowaudit._ratio(c["hit"] + x["caught"], c["touched"])),
+                                  caught=x["caught"]))
         if a.replay:
             for label, g in zip(('before', 'after'), knowaudit.split(recs, a.since)):   # R5559
                 x = knowaudit.replay_strong(a.plan_dir, g)
                 pr = lambda p: f'{p[1]}/{p[0]} = {knowaudit._pct(knowaudit._ratio(p[1], p[0]))}'  # noqa: E731
-                print(f'replay strong ({label} group, per item, {x["items"]} items of which {x["quotes"]} Quotes): '
-                      f'as listed {pr(x["recorded"])}, today\'s matcher {pr(x["replayed"])}; Quotes only: as listed '
-                      f'{pr(x["quote_recorded"])}, today\'s matcher {pr(x["quote_replayed"])}')
-            print("replay hook (after group; whole-file anchors always, symbol anchors and watches by item score):")
+                print(TEXT('replay.strong', label=label, items=x["items"], quotes=x["quotes"],
+                           recorded=pr(x["recorded"]), replayed=pr(x["replayed"]),
+                           quote_recorded=pr(x["quote_recorded"]), quote_replayed=pr(x["quote_replayed"])))
+            print(TEXT('replay.hook-head'))
             for x in knowaudit.replay_hook(a.plan_dir, knowaudit.split(recs, a.since)[1],
                                            (0.0, 0.05, 0.1, 0.15, 0.2, None), knowaudit.anchors(a.plan_dir)):
                 lo = 'drop' if x['min'] is None else '%.2f' % x['min']
-                print(f'  min {lo}: listed {x["listed"]} '
-                      f'({x["instances"]} items), opened/edited {x["used"]} = precision '
-                      f'{knowaudit._pct(x["precision"])}; recall {x["hit"]}/{x["touched"]} = '
-                      f'{knowaudit._pct(x["recall"])}')
+                print('  ' + TEXT('replay.hook', lo=lo, listed=x["listed"], instances=x["instances"], used=x["used"],
+                                  precision=knowaudit._pct(x["precision"]), hit=x["hit"], touched=x["touched"],
+                                  recall=knowaudit._pct(x["recall"])))
             sets = [(m, h) for m in (0.15, 0.2, 0.25, 0.3) for h in (1, 2, 3)]
-            print("replay (today's matcher on the before group's items; weak = the weaker-match list):")
+            print(TEXT('replay.head'))
             for x in knowaudit.replay(a.plan_dir, knowaudit.split(recs, a.since)[0], sets):
-                print(f'  min {x["min"]:.2f} head {x["head"]}: weak {x["per_instance"] or 0:.2f}/instance, '
-                      f'precision {knowaudit._pct(x["weak_precision"])}; recall strong '
-                      f'{knowaudit._pct(x["recall_strong"])} -> with weak {knowaudit._pct(x["recall_both"])} '
-                      f'({x["instances"]} items, {x["touched"]} touched); read-only {x["read_only"]}: '
-                      f'{knowaudit._pct(x["ro_strong"])} -> {knowaudit._pct(x["ro_both"])}')
+                print('  ' + TEXT('replay.setting', min=f'{x["min"]:.2f}', head=x["head"],
+                                  weak=f'{x["per_instance"] or 0:.2f}', precision=knowaudit._pct(x["weak_precision"]),
+                                  strong=knowaudit._pct(x["recall_strong"]), both=knowaudit._pct(x["recall_both"]),
+                                  instances=x["instances"], touched=x["touched"], read_only=x["read_only"],
+                                  ro_strong=knowaudit._pct(x["ro_strong"]), ro_both=knowaudit._pct(x["ro_both"])))
         return 0
     if a.cmd == 'list':      # R3403: the whole catalogue, for a worker the brief's shortlist did not serve
         from . import knowhints
         for e in knowhints.load(a.plan_dir):
-            print(f'{e["name"]}\t{e["title"]}{"  (stale)" if e["stale"] else ""}')
+            print(f'{e["name"]}\t' + TEXT('list.entry', title=e["title"], stale=e["stale"]))
         return 0
     if a.cmd == 'commit':
         return knowledge_commit(a.plan_dir, a.files, a.message)
@@ -1205,7 +1183,7 @@ def knowledge_main(argv):
         for n, field, v, rel in hits:
             print(f'knowledge/{n}\t{field}: {v}\t({rel})\t{kn.entry_title(os.path.join(kd, n))}')
         if not hits:
-            print(f'no entry is anchored on {a.target}: add a new one with `anchor:`')
+            print(TEXT('find.none', target=a.target))
         return 0
     repo_map = kn.repos(a.plan_dir)
     if a.files:
@@ -1227,7 +1205,7 @@ def knowledge_main(argv):
         fm = front_matter(text) or {}
         anchor = fm.get('anchor') if isinstance(fm.get('anchor'), str) else ''
         if not anchor.strip():
-            print(f'knowledge/{n}: no anchor: add `anchor: <kind>:<object>` first', file=sys.stderr)
+            print(TEXT('stamp.no-anchor', n=n), file=sys.stderr)
             rc = 1
             continue
         v = _stamp_value(anchor, repo_map)
@@ -1246,7 +1224,7 @@ def knowledge_main(argv):
                 kn.write_marks(a.plan_dir, marks)
             except OSError:
                 pass
-        print(f'knowledge/{n}: as_of: {v}' + (' (stale mark cleared)' if was else ''))
+        print(TEXT('stamp.done', n=n, v=v, was=was))
     return rc
 
 
@@ -1257,20 +1235,19 @@ def prompts_main(argv):
     from .control import memreview
     ap = argparse.ArgumentParser(prog='ab plan prompts')
     ap.add_argument('plan_dir')
-    ap.add_argument('--text', action='store_true', help='print the text of each too')
-    ap.add_argument('--repo', default=None, help='read the rules and program prompts of this brickyard checkout '
-                                                 '(default: the one the plan maps)')
+    ap.add_argument('--text', action='store_true', help=TEXT('prompts.help.text'))
+    ap.add_argument('--repo', default=None, help=TEXT('prompts.help.repo'))
     a = ap.parse_args(argv)
     repo_map = dict(kn.repos(a.plan_dir), **({memreview.ENGINE: os.path.abspath(a.repo)} if a.repo else {}))
     rows = memreview.listing(a.plan_dir, repo_map)
     for name, watch, text, cls in rows:
-        print(f'{name}\t{"(no watch: line)" if watch is None else ", ".join(watch) or "-"}\t{cls}')
+        print(f'{name}\t{TEXT("prompts.no-watch") if watch is None else ", ".join(watch) or "-"}\t{cls}')
         if a.text:
             print(''.join(f'    {ln}\n' for ln in text.splitlines()))
-    print(f'{len(rows)} prompts')
+    print(TEXT('prompts.count', n=len(rows)))
     root = memreview.engine_repo(repo_map)
-    for what, names in (('in the program, not in ' + promptscan.INDEX, promptscan.unlisted(root) if root else []),
-                        ('in ' + promptscan.INDEX + ', gone from the program', promptscan.gone(root) if root else [])):
+    for what, names in ((TEXT('prompts.unlisted', index=promptscan.INDEX), promptscan.unlisted(root) if root else []),
+                        (TEXT('prompts.gone', index=promptscan.INDEX), promptscan.gone(root) if root else [])):
         if names:
             print(f'{len(names)} {what}:\n' + '\n'.join(f'  {n}' for n in names))
     return 0
@@ -1289,8 +1266,7 @@ def main(argv):
     cmds = {'lint': lint_main, 'archive': archive_main, 'show': show_main, 'run': run_main,
             'reflect': reflect_main, 'knowledge': knowledge_main, 'prompts': prompts_main}
     if not argv or argv[0] not in cmds:
-        print(f'usage: ab plan {{{"|".join([*cmds, "init", "adopt"])}}} <plan_dir> ... (ab plan <cmd> --help)',
-              file=sys.stderr)
+        print(TEXT('usage', cmds='{' + "|".join([*cmds, "init", "adopt"]) + '}'), file=sys.stderr)
         return 2
     from .boardclient import ServiceError
     try:

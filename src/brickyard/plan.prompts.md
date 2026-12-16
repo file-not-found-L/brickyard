@@ -1,0 +1,736 @@
+The words plan.py (`ab plan ...`) gives an instance. How this file is written: prompttext.py.
+
+@@ entry.cannot-list
+class: interface
+watch: [#knowledge_lint]
+
+{kdir}: cannot list ({e})
+
+@@ entry.unreadable
+class: interface
+watch: [#knowledge_lint]
+
+{n}: unreadable ({e})
+
+@@ entry.no-front-matter
+class: interface
+watch: [#knowledge_lint]
+
+{n}: no front matter (--- title/evidence ... ---)
+
+@@ entry.no-key
+class: interface
+watch: [#knowledge_lint, #KNOWLEDGE_REQUIRED]
+
+{n}: front matter has no {k}
+
+@@ entry.same-title
+class: interface
+watch: [#knowledge_lint, brickyard:src/brickyard/knowcheck.py#check_tree]
+
+{n}: same title as {other}
+
+@@ anchor.none
+class: interface
+watch: [#_anchor_problems]
+
+{n}: no anchor: add `anchor: <kind>:<object>` (the one object it is about; see `ab plan knowledge find`)
+
+@@ anchor.shape
+class: interface
+watch: [#_anchor_problems]
+
+{n}: anchor "{a}" is not <kind>:<object> (e.g. brickyard:src/x.py, tool:git)
+
+@@ anchor.same
+class:
+  - habit: update that entry instead of adding one
+  - interface: the rest
+watch: [#_anchor_problems, brickyard:src/brickyard/knowcheck.py#check_tree]
+
+{n}: same anchor as {other} ({a}): update that entry instead of adding one
+
+@@ anchor.needs-expires
+class: interface
+watch: [#_anchor_problems]
+
+{n}: {kind}: anchor needs expires: <YYYY-MM-DD> or expires: never
+
+@@ anchor.tool-needs-watch
+class: interface
+watch: [#_anchor_problems]
+
+{n}: tool: anchor needs watch: <repo>:<path> (the code behind the tool) or expires: <YYYY-MM-DD>|never
+
+@@ anchor.watch-no-repo
+class: interface
+watch: [#_anchor_problems]
+
+{n}: watch "{w}" has no <repo>: prefix (e.g. {repo}:{path}): without it the staleness check ignores it
+
+@@ anchor.expires-shape
+class: interface
+watch: [#_anchor_problems]
+
+{n}: expires "{exp}" is not YYYY-MM-DD or never
+
+@@ entry.no-as-of
+class: interface
+watch: [#knowledge_warnings]
+
+{n}: no as_of: run `ab plan knowledge stamp <plan_dir> knowledge/{n}`
+
+@@ entry.stale
+class: interface
+watch: [#knowledge_warnings]
+
+{n}: stale ({why}): re-check it and stamp it, rewrite it, or delete it
+
+@@ entry.expired
+class: interface
+watch: [#knowledge_warnings]
+
+{n}: expired {exp}: re-check it (new expires) or delete it
+
+@@ entry.unmapped-repo
+class: interface
+watch: [#_unmapped_warnings, #unmapped_anchor_repos]
+
+anchors name repo "{name}", which no worktree or code_repos row maps (never checked for staleness): fix the name or add the repo ({entries})
+
+@@ entry.history
+class: habit
+watch: [#_shape_warnings]
+
+{n}: {hist} lines start with an R id or a date: it reads as a history; rewrite it to what holds now (drop what was replaced, R ids go to evidence:)
+
+@@ budget.next-step
+class:
+  - habit: rewrite, never append
+  - interface: the rest
+watch: [#warnings, #NEXT_STEP_MAX]
+
+Next Step is {lines} lines (max {max}): rewrite, never append
+
+@@ budget.more-problems
+class: interface
+watch: [#warnings]
+
+ (+{n} more: ab plan lint)
+
+@@ budget.findings
+class: interface
+watch: [#warnings, #FINDINGS_BUDGET]
+
+findings.md live {live}KB > {max}KB: archive superseded or expired entries
+
+@@ budget.progress
+class: interface
+watch: [#warnings, #PROGRESS_BUDGET]
+
+progress.md live {live}KB > {max}KB: run `ab plan archive`
+
+@@ budget.undated
+class: interface
+watch: [#warnings]
+
+progress.md heading without a date: "## {title}": add YYYY-MM-DD
+
+@@ lint.help.knowledge
+class: interface
+watch: [#lint_main]
+
+lint this knowledge/ dir only
+
+@@ lint.help.all
+class: interface
+watch: [#lint_main]
+
+list every knowledge warning, not the first 10
+
+@@ lint.files
+class: interface
+watch: [#lint_main]
+
+{count} files, {total}B; {problems} problem(s)
+
+@@ warning
+class: interface
+watch: [#lint_main, #show_main]
+
+warning: {w}
+
+@@ lint.more-warnings
+class: interface
+watch: [#lint_main]
+
+warning: knowledge/ ... {n} more (ab plan lint --all)
+
+@@ lint.no-task-plan
+class: interface
+watch: [#lint_main]
+
+warning: {d} has no task_plan.md
+
+@@ lint.knowledge
+class: interface
+watch: [#lint_main]
+
+knowledge/: {count} files, {total}B; {problems} problem(s)
+
+@@ lint.no-knowledge
+class: interface
+watch: [#lint_main]
+
+knowledge/: none (plan uses findings.md)
+
+@@ lint.goal
+class: interface
+watch: [#lint_main]
+
+task_plan.md Goal / Direction: {problems} problem(s)
+
+@@ goal.state
+class:
+  - wish: the line keeps intent and limits; ask the user
+  - interface: the rest
+watch: [#goal_problems, brickyard:src/brickyard/control/goalcheck.py#state_lines]
+
+task_plan.md:{n} (## {section}) reads as state ({words}): how it is done now / how far it got goes into a knowledge entry with an anchor, the line keeps intent and limits; ask the user (R13319)
+
+@@ goal.gone-names
+class:
+  - wish: ask the user
+  - interface: the rest
+watch: [#goal_problems, brickyard:src/brickyard/control/goalcheck.py#stale_names]
+
+task_plan.md:{n} (## {section}) names {gone}, found in none of the plan's repos: the line may describe what is gone; ask the user (R13319)
+
+@@ show.no-task-plan
+class: interface
+watch: [#show_main]
+
+{d}: no task_plan.md (start one with `ab plan init`)
+
+@@ show.plan
+class: interface
+watch: [#show_main]
+
+plan: {name} ({d}); daemon-managed: {if managed}yes{end}{if no managed}no{end}
+
+@@ show.goal
+class: interface
+watch: [#show_main]
+
+Goal: {goal}
+
+@@ show.empty
+class: interface
+watch: [#show_main]
+
+(empty)
+
+@@ show.direction
+class: interface
+watch: [#show_main]
+
+Direction: {lines} line(s)
+
+@@ show.knowledge
+class: interface
+watch: [#show_main]
+
+knowledge/: {count} entries, {kb}KB
+
+@@ show.findings
+class: interface
+watch: [#show_main]
+
+findings.md: {live}
+
+@@ show.findings-live
+class: interface
+watch: [#show_main]
+
+{kb}KB live
+
+@@ show.no-board
+class: interface
+watch: [#show_main]
+
+board: none
+
+@@ show.board
+class: interface
+watch: [#show_main]
+
+board: {counts} (`ab inbox --all`; live state in dashboard.md)
+
+@@ show.nothing-open
+class: interface
+watch: [#show_main]
+
+nothing open
+
+@@ archive.nothing
+class: interface
+watch: [#apply]
+
+{name}: nothing to archive
+
+@@ archive.not-conserved
+class: interface
+watch: [#apply]
+
+ABORT {name}: line-conservation check failed; nothing written
+
+@@ archive.moved-to
+class: interface
+watch: [#apply]
+
+Moved to `{arch}` (not read on resume; grep it when you need this history).
+
+@@ archive.summary
+class: interface
+watch: [#apply]
+
+{name}: archive {sections} section(s), {lines} lines -> {arch}; {before}B -> {after}B
+
+@@ archive.dry-run
+class: interface
+watch: [#apply]
+
+DRY-RUN {summary}
+{moves}
+
+@@ archive.changed-on-disk
+class: interface
+watch: [#apply]
+
+ABORT {name}: file changed on disk since it was read; nothing written
+
+@@ archive.title
+class: interface
+watch: [#apply]
+
+# Archive of {name}
+
+@@ archive.head
+class: interface
+watch: [#apply]
+
+Sections moved out of `{name}` by `ab plan archive`. Not read on resume.
+
+@@ archive.help.invalidate
+class: interface
+watch: [#archive_main]
+
+"<exact ### heading line>||<reason>": move one findings entry to the archive with the reason
+
+@@ archive.no-task-plan
+class: interface
+watch: [#archive_main]
+
+error: {d} has no task_plan.md
+
+@@ archive.small
+class: interface
+watch: [#archive_main]
+
+{name}: {size}B <= threshold, skipped
+
+@@ archive.findings-frozen
+class: interface
+watch: [#archive_main]
+
+findings.md: plan uses knowledge/, nothing archived: delete the expired knowledge/<slug>.md and commit it instead (findings_archive.md is frozen)
+
+@@ archive.findings-skipped
+class: interface
+watch: [#archive_main]
+
+findings.md: plan uses knowledge/, skipped (budget is checked per directory below)
+
+@@ archive.invalidate-shape
+class: interface
+watch: [#archive_main]
+
+findings.md: --invalidate needs "<heading>||<reason>", skipped: {spec}
+
+@@ archive.heading-not-found
+class: interface
+watch: [#archive_main]
+
+findings.md: heading not found, skipped: {h}
+
+@@ archive.findings-big
+class: interface
+watch: [#archive_main]
+
+findings.md: {size}B > threshold -- check each entry's Keep-while; rerun with --invalidate "<### heading>||<reason>"
+
+@@ archive.budget
+class: interface
+watch: [#archive_main]
+
+BUDGET: {w}
+
+@@ archive.budget-unavailable
+class: interface
+watch: [#archive_main]
+
+BUDGET: check unavailable ({e})
+
+@@ commit.outside
+class: interface
+watch: [#knowledge_commit]
+
+not under the knowledge home {home}: {files}
+
+@@ commit.lock-held
+class: interface
+watch: [#knowledge_commit, brickyard:src/brickyard/knowledge.py#commit_lock]
+
+the merge train held the base lock of {repo} too long; nothing committed: run the same command again
+
+@@ help.hints-scores
+class: interface
+watch: [#knowledge_main]
+
+the 8 best entries with score and shared terms
+
+@@ help.near
+class: interface
+watch: [#knowledge_main]
+
+before recording what an item taught: the 1-3 closest existing entries to merge into, or none (R6636)
+
+@@ help.near-id
+class: interface
+watch: [#knowledge_main]
+
+the item (its title and own words count)
+
+@@ help.near-text
+class: interface
+watch: [#knowledge_main]
+
+what you are about to record (the main signal)
+
+@@ help.list
+class: interface
+watch: [#knowledge_main]
+
+every entry: file name and title (R3403)
+
+@@ help.audit
+class: interface
+watch: [#knowledge_main]
+
+did instances open the entries their brief / the file hook listed? (R3433; reads instance transcripts, writes nothing)
+
+@@ help.audit-transcripts
+class: interface
+watch: [#knowledge_main]
+
+dir of *.jsonl (default: the default adapter's memory_snapshot_root()/<slug of the plan's parent dir>)
+
+@@ help.audit-since
+class: interface
+watch: [#knowledge_main]
+
+split before/after at this ISO time (default: brief format)
+
+@@ help.audit-per-instance
+class: interface
+watch: [#knowledge_main]
+
+one line per instance of the after group
+
+@@ help.audit-replay
+class: interface
+watch: [#knowledge_main]
+
+rerun today's matcher on the before group's items at a few RELATED_MIN / RELATED_HEAD settings (preliminary: uses today's entries)
+
+@@ help.audit-hook-cost
+class: interface
+watch: [#knowledge_main]
+
+after group: entries opened unlisted that the file hook's relevance bar hid, and what a lower bar would add (R5548; instance score files)
+
+@@ help.audit-unused
+class: interface
+watch: [#knowledge_main]
+
+only the delete candidates a knowledge review would list now: listed on several items in the last DAYS days (default 30), opened or edited by none (R6642; fills the transcript cache in _runtime/)
+
+@@ help.pairs
+class: interface
+watch: [#knowledge_main]
+
+user:/env:/tool: entries with the code-anchored entries on the same topic (R1491; check them for contradictions)
+
+@@ help.pairs-min
+class: interface
+watch: [#knowledge_main]
+
+score floor (tuning; default knowhints.PAIR_MIN)
+
+@@ help.pairs-top
+class: interface
+watch: [#knowledge_main]
+
+pairs per entry (default knowhints.PAIR_TOP)
+
+@@ help.commit
+class: interface
+watch: [#knowledge_main, #knowledge_commit]
+
+commit knowledge/ (or skills/) files of the knowledge home, in the knowledge repository's lock (waits while the push thread moves it)
+
+@@ help.commit-files
+class: interface
+watch: [#knowledge_main, #knowledge_commit]
+
+knowledge/<file> (relative to the knowledge home) or an absolute path
+
+@@ help.commit-message
+class: interface
+watch: [#knowledge_main]
+
+"R<id>: <what>"
+
+@@ no-knowledge-dir
+class: interface
+watch: [#knowledge_main]
+
+{d}: no knowledge/ dir
+
+@@ stale.restamp
+class: interface
+watch: [#knowledge_main]
+
+ok (re-stamp: none of its {names} names changed)
+
+@@ stale.marked
+class: interface
+watch: [#knowledge_main]
+
+(marked: {if stale}yes{end}{if no stale}no{end})
+
+@@ stale.yes
+class: interface
+watch: [#knowledge_main]
+
+STALE {why}
+
+@@ stale.unknown
+class: interface
+watch: [#knowledge_main]
+
+unknown (git log failed)
+
+@@ stale.total
+class: interface
+watch: [#knowledge_main]
+
+{stale} of {all} entries stale by the current rule
+
+@@ no-such-item
+class: interface
+watch: [#knowledge_main]
+
+{i}: no such item
+
+@@ near.nothing-given
+class: interface
+watch: [#knowledge_main]
+
+give an item id or --text "<what you are about to record>"
+
+@@ near.no-knowledge
+class: interface
+watch: [#knowledge_main]
+
+this plan has no knowledge/
+
+@@ hints.none
+class: interface
+watch: [#knowledge_main]
+
+(none)
+
+@@ hints.score
+class: interface
+watch: [#knowledge_main]
+
+[{score} head {head}, {shared} shared{if named}, named{end}]
+
+@@ hints.marks
+class: interface
+watch: [#knowledge_main]
+
+{score}{if named} named{end}{if no own} quote-only{end}
+
+@@ hints.terms
+class: interface
+watch: [#knowledge_main]
+
+head {head}, {shared} shared: {terms}
+
+@@ unused.no-transcripts
+class: interface
+watch: [#knowledge_main]
+
+no transcripts found
+
+@@ unused.head
+class: interface
+watch: [#knowledge_main]
+
+{n} delete candidates (listed on >= {min} items in {days} days, opened by none):
+
+@@ unused.listed-on
+class: interface
+watch: [#knowledge_main]
+
+listed on {k} items
+
+@@ unused.rest
+class: interface
+watch: [#knowledge_main]
+
+{n} entries; never listed {never}; the others by items listed on / opened on, least opened first:
+
+@@ unused.listed-opened
+class: interface
+watch: [#knowledge_main]
+
+listed {k}, opened {u}
+
+@@ cost.head
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#hook_cost]
+
+hook cost (after group, {instances} instances, {scored} with a score file; bar {bar}): touched {touched}, listed before {hit} = {share}
+
+@@ cost.unlisted
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#hook_cost]
+
+unlisted {n}: hidden by the bar {below}, linked but over the bar {over}, anchored on an opened file {whole}, no score file {no_scores}, no opened file links it {none}
+
+@@ cost.below
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#hook_cost]
+
+{it} {n} ({k}, score {score})
+
+@@ cost.no-link
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#hook_cost]
+
+most often opened with no listing and no file link: {names}
+
+@@ cost.lower-bar
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#hook_cost]
+
+bar {bar}: hook +{listed} listed, +{used} opened -> precision {precision}; recall {recall} (+{caught})
+
+@@ replay.strong
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#replay_strong]
+
+replay strong ({label} group, per item, {items} items of which {quotes} Quotes): as listed {recorded}, today's matcher {replayed}; Quotes only: as listed {quote_recorded}, today's matcher {quote_replayed}
+
+@@ replay.hook-head
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#replay_hook]
+
+replay hook (after group; whole-file anchors always, symbol anchors and watches by item score):
+
+@@ replay.hook
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#replay_hook]
+
+min {lo}: listed {listed} ({instances} items), opened/edited {used} = precision {precision}; recall {hit}/{touched} = {recall}
+
+@@ replay.head
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#replay]
+
+replay (today's matcher on the before group's items; weak = the weaker-match list):
+
+@@ replay.setting
+class: interface
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#replay]
+
+min {min} head {head}: weak {weak}/instance, precision {precision}; recall strong {strong} -> with weak {both} ({instances} items, {touched} touched); read-only {read_only}: {ro_strong} -> {ro_both}
+
+@@ list.entry
+class: interface
+watch: [#knowledge_main]
+
+{title}{if stale}  (stale){end}
+
+@@ find.none
+class: interface
+watch: [#knowledge_main, #find_entries]
+
+no entry is anchored on {target}: add a new one with `anchor:`
+
+@@ stamp.no-anchor
+class: interface
+watch: [#knowledge_main]
+
+knowledge/{n}: no anchor: add `anchor: <kind>:<object>` first
+
+@@ stamp.done
+class: interface
+watch: [#knowledge_main]
+
+knowledge/{n}: as_of: {v}{if was} (stale mark cleared){end}
+
+@@ prompts.help.text
+class: interface
+watch: [#prompts_main]
+
+print the text of each too
+
+@@ prompts.help.repo
+class: interface
+watch: [#prompts_main]
+
+read the rules and program prompts of this brickyard checkout (default: the one the plan maps)
+
+@@ prompts.no-watch
+class: interface
+watch: [#prompts_main]
+
+(no watch: line)
+
+@@ prompts.count
+class: interface
+watch: [#prompts_main]
+
+{n} prompts
+
+@@ prompts.unlisted
+class: interface
+watch: [#prompts_main, brickyard:src/brickyard/promptscan.py#unlisted]
+
+in the program, not in {index}
+
+@@ prompts.gone
+class: interface
+watch: [#prompts_main, brickyard:src/brickyard/promptscan.py#gone]
+
+in {index}, gone from the program
+
+@@ usage
+class: interface
+watch: [#main]
+
+usage: ab plan {cmds} <plan_dir> ... (ab plan <cmd> --help)
