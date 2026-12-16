@@ -4,6 +4,7 @@ brief: you edited a knowledge entry in the knowledge repository's main checkout 
 pointer: no
 elsewhere: in the skill `knowledge` (where an entry is written and how it is committed)
 stale_if: instances can write the knowledge repository's main checkout directly (no card knowledge worktrees any more)
+watch: [brickyard:adapters/claude_code/action_rules_hook.py#worktree_knowledge, brickyard:src/brickyard/knowledge.py#home, brickyard:src/brickyard/daemon/knowtrees.py]
 when: After the worker, which has a card knowledge worktree, edits a .md under `.brickyard/knowledge/` outside it (runtime hook).
 head: You just edited a knowledge entry in the wrong copy
 trigger:

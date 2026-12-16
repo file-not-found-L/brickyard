@@ -147,6 +147,19 @@ class ModifyGuard(unittest.TestCase):
                 out = self.call(bad)
                 self.assertIsNotNone(out, bad)
                 self.assertIn(i, out['hookSpecificOutput']['permissionDecisionReason'])
+            # R16904: in a program file the words of a listed prompt, not the code around them
+            py = os.path.join(wt, 'src', 'brickyard', 'board.py')
+            for p, text in ((py, 'def f(i):\n    return i > 3 and "do not close this card before its children"\n'),
+                            (os.path.join(wt, 'src', 'brickyard', 'prompt_index.json'),
+                             '{"prompts": {"src/brickyard/board.py#f": []}}')):
+                with open(p, 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+
+            def edit(old, new):
+                ti = {'file_path': py, 'old_string': old, 'new_string': new}
+                return g.decide({'tool_name': 'Edit', 'tool_input': ti}, self.b.root, INST, self.fam, self.fam)
+            self.assertIsNone(edit('do not close', 'never close'))
+            self.assertIn(i, edit('i > 3', 'i > 4')['hookSpecificOutput']['permissionDecisionReason'])
             self.b.grant(i, 'ui')
             self.assertIsNone(self.call(os.path.join(wt, 'src', 'brickyard', 'board.py')))
 

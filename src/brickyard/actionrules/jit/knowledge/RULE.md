@@ -2,6 +2,7 @@
 order: 70
 brief: how to write one is shown when you first edit a file there
 stale_if: the knowledge lint and stamp change the format it describes, or the lint refuses every mistake it warns about (appending, history in the body), so the text adds nothing
+watch: [brickyard:src/brickyard/knowledge.py#write_rules, brickyard:src/brickyard/plan.py#knowledge_lint, brickyard:src/brickyard/plan.py#knowledge_commit, brickyard:src/brickyard/control/knowstale.py#name_check, brickyard:src/brickyard/knowhints.py#nearest]
 pointer: no
 elsewhere: in the step on recording knowledge
 when: After the worker's first edit of a .md file under the plan's knowledge/ (runtime hook). `ab plan knowledge rules <plan dir>` prints the same text.

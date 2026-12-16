@@ -47,7 +47,7 @@ def decide(data, board, instance, family_dir=None, plan_dir=None, remote=None):
         return None
     ti = data.get('tool_input') or {}
     path = ti.get('file_path') or ti.get('notebook_path') or ''
-    reason = _core().refusal(path, board, instance, family_dir, plan_dir, data.get('cwd'), remote)
+    reason = _core().refusal(path, board, instance, family_dir, plan_dir, data.get('cwd'), remote, ti)
     if not reason:
         return None
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',

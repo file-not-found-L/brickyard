@@ -2,6 +2,7 @@
 order: 190
 brief: an item the user set to Plan
 stale_if: the console drops the Plan setting (R7652, R8385), or a Plan round asks how to do something while its frame is unsettled (R16355), or done Plan items show permission requests or code changes, or a later Plan round's checklist drops an earlier item without saying where it went (R8573-5), cuts a still-valid item as off-topic (R1207) or keeps one whose premise a later round overturned (R1203)
+watch: [brickyard:src/brickyard/board_base.py#is_discuss, brickyard:src/brickyard/thread_context.py#checklist_missing, brickyard:src/brickyard/thread_context.py#early_todos, brickyard:src/brickyard/result_schema.py#_tree]
 part: step
 trigger: start
 if:

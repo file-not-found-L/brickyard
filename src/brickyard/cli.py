@@ -902,10 +902,12 @@ def _prompts_only(it, merge):
     file-write hook refuses the rest as it is written; this sees what a shell command wrote."""
     if it.get('modify') != promptscope.PROMPTS or not merge:
         return
-    bad = promptscope.outside(merge['path'], gittrack.merge_files(merge))
+    bad = promptscope.outside(merge['path'], gittrack.merge_files(merge),
+                              lambda f: gittrack.merge_change(merge, f))
     if bad:
         raise BoardError(f'{it["id"]} may change only prompts and the tests about them (`modify: prompts`), and its '
-                         f'commits change {", ".join(bad)}. Put those back (`git -C <worktree> checkout '
+                         f'commits change {", ".join(bad)} (in a program file only the words of a prompt '
+                         f'may change, `ab plan prompts`). Put those back (`git -C <worktree> checkout '
                          f'{merge["base"]} -- <file>`, commit) and hand in again. If the prompt cannot be right '
                          'without them: ask the user with a question card that says what and why (`ab post --to '
                          'user --kind request --needs-changes …`); an answer with Allow changes lifts this limit.')

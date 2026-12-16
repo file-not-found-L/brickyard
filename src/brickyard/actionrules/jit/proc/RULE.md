@@ -2,6 +2,7 @@
 order: 20
 brief: you start a background process
 stale_if: `ab proc` is removed, or the daemon finds and reaps a worker's background processes by itself so nobody registers them
+watch: [brickyard:src/brickyard/procs.py#add_proc, brickyard:src/brickyard/cli.py#_proc, brickyard:src/brickyard/daemon/procwatch.py]
 when: After the worker starts a background process (runtime hook).
 head: You just started a background process
 trigger:

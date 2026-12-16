@@ -2,6 +2,7 @@
 order: 320
 brief: the daemon tells a worker to hand off (rotation)
 stale_if: rolling replace (rotation at a context threshold) is removed from the daemon
+watch: [brickyard:src/brickyard/daemon/briefs.py#rotate_text, brickyard:src/brickyard/daemon/core_handover.py#HandoverSteps.rotations, brickyard:src/brickyard/handoff.py]
 when: The daemon's message to a worker between turns once it is due for rotation (its context passed the threshold, or the reason the message names); sent again, up to the policy's `rotate_attempts`, while the worker has not written its hand-off.
 trigger: daemon rotate
 ---

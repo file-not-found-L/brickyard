@@ -5,6 +5,7 @@ button: Audit
 default: on
 input: Optional: narrow or correct the topic (e.g. only one sub-module). To audit a paper or another topic, use expert's audit command directly instead.
 stale_if: expert's audit command (D:/expert/review/run.py audit) is gone or its exit codes change (R13016)
+watch: [brickyard:src/brickyard/plan.py#post_manual]
 when: The body of the card the Audit button (or `ab plan run <plan> audit`) posts to the family's workload; on for every family by default (R13232).
 trigger:
   - button

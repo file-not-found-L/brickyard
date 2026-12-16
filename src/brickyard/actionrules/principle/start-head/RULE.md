@@ -2,6 +2,7 @@
 order: 110
 brief: who the worker is, and the full `ab` command
 stale_if: `ab` needs no board and workload arguments, or instances keep memory between starts
+watch: [brickyard:src/brickyard/cli.py#_parser, brickyard:src/brickyard/daemon/briefs.py#start_parts]
 part: head
 trigger: start
 if:

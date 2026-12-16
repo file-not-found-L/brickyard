@@ -4,6 +4,7 @@ brief: Reflect: review the records, propose what to delete, merge, then add (nee
 button: Reflect
 default: on
 stale_if: no Reflect card in the last 5 brought a candidate the user approved (R783)
+watch: [brickyard:src/brickyard/plan.py#manual_body, brickyard:src/brickyard/plan.py#post_manual, brickyard:src/brickyard/actionrules/__init__.py#rules_of]
 when: The body of the card the Reflect button (or `ab plan run <plan> reflect`) posts to the family's workload; the list of the skills' `stale_if:` lines and the family's `ab-reflect card` skills are put in where it says.
 trigger:
   - button

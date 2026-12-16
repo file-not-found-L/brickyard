@@ -2,6 +2,7 @@
 order: 250
 brief: running under the daemon, and how to ask the user
 stale_if: someone reads the worker's replies, or `ab post --to user` stops being how the user is asked (R574)
+watch: [brickyard:src/brickyard/daemon/briefs.py#headless_rules, brickyard:src/brickyard/cli.py#_parser, brickyard:src/brickyard/board_options.py]
 part: section
 trigger: start
 ---

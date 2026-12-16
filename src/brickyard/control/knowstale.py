@@ -50,7 +50,8 @@ review (R13311-1: the one keep / rewrite / delete pass of every entry, R13359 / 
     REVIEW_PART entries go out as several cards of at most that many (R6536), so idle workers review them in
     parallel. No new review while any is open; none within knowledge_review_cooldown of the last one closing.
     R13573: the goal / direction lines, the rules, the user's preferences and the two configs written or changed
-    since the last pass go into the same review (its first part), memreview.py says how.
+    since the last pass go into the same review, memreview.py says how. R16904: so do the prompts the program puts
+    together, and a rule or prompt whose code changed (its `watch:`), by the same name check.
 
 cross-check (R1491)
     Entries anchored on user:/env:/tool: never go stale by a commit, so a later decision in a code-anchored entry
@@ -432,26 +433,27 @@ def _common(root, rev, name):
     return _COMMON_MEMO[k] > COMMON_FILES
 
 
-def _changed_lines(fm, repo_map, heads):
+def _changed_lines(fm, repo_map, heads, since_heads=None):
     """R8258 -> [(repo kind, path, '+' or '-', line)] of the added and removed lines of the commits since as_of on the entry's
     anchor/watch paths (the range code_reason looks at; commits citing the entry's own R ids left out), or None when
     git can't tell. R11504: comment / import / blank lines and test files (unless one of the entry's own paths is a
-    test path) are left out."""
+    test path) are left out. since_heads {kind: HEAD} (R16904, as in code_reason): from there, not from as_of."""
     paths = _code_paths(fm, repo_map)
-    akind, sha, since = _since(fm, repo_map)
+    akind, as_of, since = _since(fm, repo_map) if since_heads is None else ('', '', '')
     own = set(_RID_RE.findall(_str(fm, 'evidence') + ' ' + _str(fm, 'title')))
     tests_too = any(_is_test(p) for ps in paths.values() for p in ps)
     lines = []
     for kind, ps in sorted(paths.items()):
         end = heads.get(kind) or 'HEAD'
-        if kind == akind and sha:
+        sha = since_heads.get(kind) if since_heads is not None else as_of if kind == akind else ''
+        if sha:
             rng = [f'{sha}..{end}']
         elif since:
             rng = [f'--since={since}', end]
         else:
             continue
         spec = [f':(icase){p}' if p else '.' for p in ps]
-        if kind == akind and sha and _git(['merge-base', '--is-ancestor', sha, end], repo_map[kind])[0] == 1:
+        if sha and _git(['merge-base', '--is-ancestor', sha, end], repo_map[kind])[0] == 1:
             # R11504: as_of is not in HEAD's history (master's history was replaced, R11464): sha..HEAD is the whole
             # new history, its root commit adding every file -> every name "changed". The two trees' diff instead.
             rc, out = _git(['diff', '-U0', '--no-color', '--no-ext-diff', sha, end, '--'] + spec, repo_map[kind])
@@ -485,16 +487,18 @@ def _changed_lines(fm, repo_map, heads):
 
 
 def name_check(fm, text, repo_map, heads):
-    """R8258 -> (names the entry mentions, the ones the changed lines since as_of contain as whole words); the
-    second is None when there is no name or git can't tell (then the entry goes to review as before).
-    R11504: a name counts on a line that defines it (_defines); elsewhere only when added or removed on balance
-    and not common in its repo (_common)."""
+    """R8258 -> (names the entry mentions, the ones the changed lines since as_of contain as whole words: names_hit);
+    the second is None when there is no name or git can't tell (then the entry goes to review as before)."""
     names = entry_names(text)
-    if not names:
-        return names, None
-    rows = _changed_lines(fm, repo_map, heads)
-    if rows is None:
-        return names, None
+    rows = _changed_lines(fm, repo_map, heads) if names else None
+    return names, None if rows is None else names_hit(names, rows, repo_map, heads)
+
+
+def names_hit(names, rows, repo_map, heads, chosen=()):
+    """-> those of `names` that the changed lines `rows` (_changed_lines) are about.
+    R11504: a name counts on a line that defines it (_defines); elsewhere only when added or removed on balance
+    and not common in its repo (_common). chosen (R16904): names someone wrote down as what to watch, so their being
+    common says nothing."""
     hit = []
     for n in names:
         rx = re.compile(r'(?<![\w-])' + re.escape(n) + r'(?![\w])')
@@ -505,9 +509,10 @@ def name_check(fm, text, repo_map, heads):
             hit.append(n)
             continue
         net = sum(c if sign == '+' else -c for _, sign, c, _ in where)
-        if net and not all(_common(repo_map[k], heads.get(k) or 'HEAD', n) for k in {w[0] for w in where}):
+        if net and (n in chosen or not all(_common(repo_map[k], heads.get(k) or 'HEAD', n)
+                                           for k in {w[0] for w in where})):
             hit.append(n)
-    return names, hit
+    return hit
 
 
 def restamp_value(fm, repo_map, heads, today):
@@ -884,6 +889,8 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
                            mem[1])
         if r == 'posted':
             st['mem_reviewing'] = sorted(set(st.get('mem_reviewing') or ()) | set(mem[0]))
+            for n in mem[0]:        # R16904: the card says what moved; a later commit marks it anew
+                st.get('mem_moved', {}).pop(n, None)
             st['pairs_seen'] = sorted(got.get('keys', keys))
             seen = {n: t for n, t in (st.get('unused_seen') or {}).items()
                     if n in live and now - float(t or 0) < UNUSED_DAYS * 86400}
@@ -946,14 +953,18 @@ def written_entries(st, sigs, stale=(), seen_key='seen', reviewing_key='reviewin
 
 
 def _mem_rows(family, repo_map, st):
-    """R13573 -> (the memory units written or changed since last seen, their review rows: memreview.rows)."""
+    """R13573 -> (the memory units written or changed since last seen, or (R16904) whose code changed, their review
+    rows: memreview.rows)."""
     from . import memreview
     try:
-        sigs, lines = memreview.units(family, repo_map)
+        sigs, lines, deps = memreview.units(family, repo_map)
+        memreview.take_as_seen(st, sigs)
+        written = written_entries(st, sigs, (), 'mem_seen', 'mem_reviewing')
+        moved = memreview.code_moved(deps, st, repo_map)
+        names = sorted({*written, *moved})
+        return names, memreview.rows(names, lines, family, repo_map, set(written), moved, deps) if names else []
     except Exception:       # the other memory must not stop the knowledge pass
         return [], []
-    names = written_entries(st, sigs, (), 'mem_seen', 'mem_reviewing')
-    return names, memreview.rows(names, lines, family, repo_map) if names else []
 
 
 def _pair_key(e, c):
@@ -1220,13 +1231,15 @@ def request_review(family, name, board_root, view, policy, now, stale, wl_for=No
         return 'none'
     board = open_board(board_root, clock=lambda: now)     # R14986: through the board service
     groups = review_parts(rows)
+    mems = [list(mem)[i:i + REVIEW_PART] for i in range(0, len(mem), REVIEW_PART)]     # R16904: they come in dozens
+    groups += [[] for _ in range(len(mems) - len(groups))]
     for k, part in enumerate(groups):
         mine = pairs if k == 0 else ()      # the cross-check goes with the first part only
-        other = mem if k == 0 else ()       # R13573: so does the other memory
+        other = mems[k] if k < len(mems) else ()       # R13573
         what = [f'{len(part)} entr{"y" if len(part) == 1 else "ies"} to keep / rewrite / delete'] if part else []
         if other:
-            what.append(f'{len(other)} other memor{"y" if len(other) == 1 else "ies"} (goal, rules, preferences, '
-                        'configs) to keep / rewrite / delete')
+            what.append(f'{len(other)} other memor{"y" if len(other) == 1 else "ies"} (goal, rules, program prompts, '
+                        'preferences, configs) to keep / rewrite / delete')
         if mine:
             what.append(f'{len(mine)} user/env/tool entr{"y" if len(mine) == 1 else "ies"} to cross-check for '
                         'contradictions')

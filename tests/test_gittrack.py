@@ -164,6 +164,12 @@ class GitTrackTests(unittest.TestCase):
         rules = os.path.join('src', 'brickyard', 'actionrules', 'jit', 'x')
         for d in (rules, 'tests'):
             os.makedirs(os.path.join(self.repo, d))
+        src = os.path.join('src', 'brickyard', 'x.py')
+        prompt = 'def f(i):\n    return i > 3 and "do not close this card before its children"\n'
+        self.write(src, prompt)
+        self.write(os.path.join('src', 'brickyard', 'prompt_index.json'), '{"prompts": {"src/brickyard/x.py#f": []}}')
+        self.git('add', 'src')
+        self.git('commit', '-qm', 'base: a prompt')
         base = self.git('rev-parse', '--abbrev-ref', 'HEAD')
         self.git('checkout', '-q', '-b', 'w/1')
         self.env.update(AB_WORKTREE=self.repo, AB_WORKTREE_BASE=base, AB_WORKTREE_BRANCH='w/1')
@@ -175,9 +181,14 @@ class GitTrackTests(unittest.TestCase):
         self.write('a.txt', 'two\n')
         code, out = self.ab('done', rid, *fields(self.board))
         self.assertNotEqual(code, 0)
-        self.assertIn('its commits change a.txt.', out)
+        self.assertIn('its commits change a.txt (', out)
         self.assertEqual(self.item(rid)['state'], 'claimed')
         self.git('checkout', base, '--', 'a.txt')
+        # R16904: a program file passes when only the words of a listed prompt changed
+        self.write(src, prompt.replace('i > 3', 'i > 4'))
+        code, out = self.ab('done', rid, *fields(self.board))
+        self.assertIn('its commits change src/brickyard/x.py (', out)
+        self.write(src, prompt.replace('do not close', 'never close'))
         code, out = self.ab('done', rid, *fields(self.board))
         self.assertEqual(code, 0, out)
         self.assertEqual(self.item(rid)['merge']['branch'], 'w/1')

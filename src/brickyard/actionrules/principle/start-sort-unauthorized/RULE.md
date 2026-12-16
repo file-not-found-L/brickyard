@@ -2,6 +2,7 @@
 order: 189
 brief: an item that is not authorized to change what the family maintains
 stale_if: items stop carrying the modify field (R3556), or done items show unauthorized items that changed code, or users typing an authorization instead of ticking Allow changes
+watch: [brickyard:src/brickyard/modifyguard.py#refusal, brickyard:src/brickyard/board_base.py#may_modify]
 part: step
 trigger: start
 if:

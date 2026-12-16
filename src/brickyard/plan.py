@@ -411,6 +411,9 @@ def lint_main(argv):
         print(f'warning: knowledge/ ... {len(kw) - len(shown)} more (ab plan lint --all)')
     if p is None:
         print(f'warning: {d} has no task_plan.md')
+    from .control import memreview
+    for w in memreview.unwatched(d):      # R16904
+        print(f'warning: {w}')
     goal = goal_problems(d)
     for g in goal:
         print(g)
@@ -1247,8 +1250,34 @@ def knowledge_main(argv):
     return rc
 
 
+def prompts_main(argv):
+    """`ab plan prompts <plan_dir> [--text] [--repo <checkout>]` (R16904): every prompt the review of the prompts
+    goes through for this plan (control/memreview.units): name, the code it depends on, and what is missing."""
+    from . import promptscan
+    from .control import memreview
+    ap = argparse.ArgumentParser(prog='ab plan prompts')
+    ap.add_argument('plan_dir')
+    ap.add_argument('--text', action='store_true', help='print the text of each too')
+    ap.add_argument('--repo', default=None, help='read the rules and program prompts of this brickyard checkout '
+                                                 '(default: the one the plan maps)')
+    a = ap.parse_args(argv)
+    repo_map = dict(kn.repos(a.plan_dir), **({memreview.ENGINE: os.path.abspath(a.repo)} if a.repo else {}))
+    rows = memreview.listing(a.plan_dir, repo_map)
+    for name, watch, text in rows:
+        print(f'{name}\t{"(no watch: line)" if watch is None else ", ".join(watch) or "-"}')
+        if a.text:
+            print(''.join(f'    {ln}\n' for ln in text.splitlines()))
+    print(f'{len(rows)} prompts')
+    root = memreview.engine_repo(repo_map)
+    for what, names in (('in the program, not in ' + promptscan.INDEX, promptscan.unlisted(root) if root else []),
+                        ('in ' + promptscan.INDEX + ', gone from the program', promptscan.gone(root) if root else [])):
+        if names:
+            print(f'{len(names)} {what}:\n' + '\n'.join(f'  {n}' for n in names))
+    return 0
+
+
 def main(argv):
-    """`ab plan <lint|archive|show|run|reflect|knowledge|init|adopt> ...` (all but run/reflect need no board)."""
+    """`ab plan <lint|archive|show|run|reflect|knowledge|prompts|init|adopt> ...` (all but run/reflect need no board)."""
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding='utf-8')
@@ -1258,7 +1287,7 @@ def main(argv):
         from . import planinit
         return planinit.main(argv[0], argv[1:])
     cmds = {'lint': lint_main, 'archive': archive_main, 'show': show_main, 'run': run_main,
-            'reflect': reflect_main, 'knowledge': knowledge_main}
+            'reflect': reflect_main, 'knowledge': knowledge_main, 'prompts': prompts_main}
     if not argv or argv[0] not in cmds:
         print(f'usage: ab plan {{{"|".join([*cmds, "init", "adopt"])}}} <plan_dir> ... (ab plan <cmd> --help)',
               file=sys.stderr)

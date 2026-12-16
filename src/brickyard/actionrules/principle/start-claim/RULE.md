@@ -2,6 +2,7 @@
 order: 160
 brief: other items the worker's item names
 stale_if: the brief prints the results of the items an item names, or `ab show` is removed
+watch: [brickyard:src/brickyard/itemview.py#item_lines, brickyard:src/brickyard/thread_context.py#thread_lines]
 part: step
 trigger: start
 if:

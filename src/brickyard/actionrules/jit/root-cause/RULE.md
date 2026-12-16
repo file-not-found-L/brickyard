@@ -2,6 +2,7 @@
 order: 35
 brief: before the first code change: root cause first
 stale_if: the hook no longer gives it before the worker's first change to a file outside the plan folder (PreToolUse), or the cause gate (`ab cause`, causegate.py) is removed (then step 2 and the not-a-fix line name a command that is gone), or the user still has to say "no patches / fix it at the source" or "still wrong" a third time on one card after it is given (R9975, R12148)
+watch: [brickyard:src/brickyard/causegate.py, brickyard:adapters/claude_code/action_rules_hook.py#outside_plan]
 when: Before the worker's first change to a file outside the plan folder (runtime hook), so the cause is found before the code is touched, not written up after (R12148).
 head: You are about to change code. Before this edit
 trigger:

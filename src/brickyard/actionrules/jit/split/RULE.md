@@ -2,6 +2,7 @@
 order: 60
 brief: you post parts of a task
 stale_if: `ab post` sets the parent itself, or done items stop showing parts posted without --parent or one after another where siblings would do (R1987, R2642)
+watch: [brickyard:src/brickyard/cli.py#split_hint, brickyard:src/brickyard/board_overlap.py, brickyard:src/brickyard/cli.py#dependency_waits]
 when: Printed by `ab post` right after a worker posts a task, the one line that fits it. The first part of a task (`--parent`): the rules in full. A later part: one line. A task without `--parent` from a worker that holds an item: a reminder; a plan card split off an authorized one, where that is right: how to wait for it.
 trigger:
   - ab-post part

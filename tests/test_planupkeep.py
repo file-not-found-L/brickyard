@@ -728,6 +728,77 @@ class KnowledgeStaleTests(Base):
         self.assertIn("it carries this card's `modify: prompts`", body)      # R16901: no "needs Allow changes"
         self.assertIn('- memory: user-prefs: ', body)
 
+    def put(self, rel, text, subject):
+        """A commit of the code repo that writes one file."""
+        p = os.path.join(self.code, *rel.split('/'))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        self.write(p, text)
+        _git(self.code, 'add', '-A')
+        _git(self.code, 'commit', '-q', '-m', subject)
+
+    def test_a_prompt_is_called_up_when_the_code_it_depends_on_changes(self):
+        """R16904 (R16888-8, R16888-9; R13913 took a wake out of the code and the rule about it kept naming it): a rule
+        and a prompt in the program go into the review when a commit on the code they name touches a name they mention,
+        with the rule's stale_if, though their text did not change. The program's prompts are recorded without a card
+        the first time; a commit that changes only a prompt's words is no change of code."""
+        lib = 'def deliver(rec):\n    return rec\n\n\ndef other():\n    return 1\n'
+        msg = 'def refuse(i, n):\n    if n > 3:\n        return f"{i}: `claim_it` first, then close this card again"\n'
+        wake = 'from a import deliver\n\n\ndef point(r):\n    deliver(r)\n'
+        self.put('src/brickyard/actionrules/jit/wake/RULE.md',
+                 '---\nstale_if: no reconcile point wakes a worker any more\n'
+                 'watch: [brickyard:src/lib, brickyard:src/lib/a.py#deliver]\n---\nGo on with that card.\n', 'rule')
+        self.put('src/lib/a.py', lib, 'lib')
+        self.put('src/lib/b.py', wake, 'the wake')
+        self.put('src/brickyard/msg.py', msg, 'a prompt in the program')
+        self.put('src/brickyard/prompt_index.json',
+                 '{"prompts": {"src/brickyard/msg.py#refuse": ["brickyard:src/lib/a.py#other"]}}', 'index')
+        self.assertEqual(self.run_(T0), 'ok')                                    # recorded, no card
+        self.put('src/lib/b.py', wake.replace('    deliver', '    x = 1\n    deliver'), 'R7: no name it mentions')
+        self.assertNotIn('review', self.run_(T0 + 20))
+        self.put('src/lib/b.py', 'def point(r):\n    x = 1\n', 'R13913: no point wakes a worker')
+        self.assertIn('review posted', self.run_(T0 + 40))
+
+        def open_review():
+            return next(r for r in self.reviews() if r['state'] == 'open')
+
+        def close(at):
+            rid, b = open_review()['id'], self.f.at(at)
+            b.claim(rid, 'scripts', 'w1')
+            b.done(rid, 'w1', 'done')
+            return at + self.DAY
+        body = open_review()['body']
+        row = next(ln for ln in body.splitlines() if ln.startswith('- memory: actionrules/jit/wake: '))
+        for part in ('its text did not change, the code it depends on did: 1 commit(s)', 'names changed: deliver',
+                     'stale_if: no reconcile point wakes a worker any more'):
+            self.assertIn(part, row)
+        self.assertNotIn('msg.py#refuse: ', body)
+        t = close(T0 + 60)
+        self.assertNotIn('review', self.run_(t))                                # listed once
+        # the words of the prompt: its text changed, the code did not
+        self.put('src/brickyard/msg.py', msg.replace('first, then', 'before you'), 'R8: words')
+        self.assertIn('review posted', self.run_(t + 20))
+        self.assertIn('- memory: src/brickyard/msg.py#refuse: a prompt the program puts together, written or changed '
+                      'since the last pass (', open_review()['body'])
+        t = close(t + 40)
+        self.assertNotIn('review', self.run_(t))
+        self.put('src/lib/a.py', lib.replace('def other():', 'def other(claim_it):'), 'R9: its code')
+        self.assertIn('review posted', self.run_(t + 20))
+        body = open_review()['body']
+        self.assertIn('names changed: claim_it', body)
+        self.assertNotIn('- memory: actionrules/jit/wake', body)
+
+    def test_lint_names_a_family_rule_without_watch(self):
+        from brickyard.control import memreview
+        for n, line in (('a', ''), ('b', 'watch: none (a habit of search)\n'),
+                        ('c', 'watch: [code:src/a.py, nope:x]\n')):
+            p = os.path.join(self.f.dir, 'skills', 'jit', n, 'RULE.md')
+            os.makedirs(os.path.dirname(p))
+            self.write(p, f'---\nbrief: x\n{line}---\nDo X.\n')
+        got = memreview.unwatched(self.f.dir)
+        self.assertEqual(len(got), 2, got)
+        self.assertIn('skills/jit/a: no `watch:` line', got[0])
+        self.assertIn('"nope:x" names no repo', got[1])
+
     def test_head_move_recomputes_only_entries_whose_paths_it_touched(self):
         """R3342: a new HEAD alone (every merge) no longer recomputes every entry (~30 s in a daemon tick): only
         the ones a commit since their cached HEAD touched."""

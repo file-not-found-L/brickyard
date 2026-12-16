@@ -28,6 +28,12 @@ One folder per topic (R1250), `<kind>/<topic>/RULE.md`, holds everything about i
                          longer happens or a tool now refuses it, or the items/knowledge it came from (name them)
                          are contradicted. Reflect checks each one against knowledge/ and the done items, the
                          reverse of turning knowledge into skills (plan.manual_body of `reflect`)
+                watch    (every skill, R16904) the code it depends on, as a knowledge entry's `watch:`
+                         (`[brickyard:<path>, brickyard:<path>#<symbol>]`; `brickyard` is this repository for every
+                         family; a folder counts too), or `none (<why>)`. A commit there that touches a name the
+                         skill or this line mentions lists the skill in the next review with its `stale_if`, though
+                         its own text did not change (control/memreview.py). Without the line nothing is checked: the
+                         tests refuse that for the package's skills, `ab plan lint` warns of it for a family's own
                 pointer  `no`: the brief says them elsewhere, not in the pointer line (knowledge: the step on
                          recording what an item taught, knowledge.write_pointer)
                 elsewhere  (pointer no) where the brief or the item says it instead, for the page (`document`)
@@ -125,7 +131,7 @@ BUTTON_EVENT = 'button'    # R4844: a manual skill, posted as a card by a button
 SENT_EVENTS = ('daemon', 'hook', 'value')   # R2084: a message put together by the daemon / by a hook of the
 #                                             runtime; R2187: `value`, a text that is a value of other skills
 TRIGGER_KINDS = ('path', 'command', 'input')
-KEYS = ('order', 'brief', 'stale_if', 'pointer', 'elsewhere', 'when', 'head', 'trigger', 'part', 'if',
+KEYS = ('order', 'brief', 'stale_if', 'watch', 'pointer', 'elsewhere', 'when', 'head', 'trigger', 'part', 'if',
         'button', 'default', 'input', 'each')
 FAMILY_SKILLS = 'skills'    # R3438: <family dir>/skills/<kind>/<topic>/RULE.md, the skills of that family only
 KIND_JIT, KIND_PRINCIPLE, KIND_MANUAL = 'jit', 'principle', 'playbooks'
@@ -383,7 +389,7 @@ def load(root=None, family=None):
             if bad:
                 raise ValueError(f'{path}: not a value a start skill can name: {", ".join(bad)} '
                                  f'(values: {", ".join(VALUES)}; `{{if <condition>}}…{{end}}` does not nest)')
-        out[name] = {'brief': fm.get('brief') or '', 'stale_if': fm.get('stale_if') or '',
+        out[name] = {'brief': fm.get('brief') or '', 'stale_if': fm.get('stale_if') or '', 'watch': fm.get('watch') or '',
                      'when': fm.get('when') or '', 'head': fm.get('head') or '',
                      'order': int(fm.get('order') or 0),
                      'start': start, 'sent': sent, 'part': fm.get('part') or '', 'if': conds,

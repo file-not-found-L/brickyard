@@ -11,7 +11,7 @@ from . import knowledge as kn
 from .board import HUMAN, ITEM_ID_RE, conclusions, late_user_notes
 from .board_base import member_of_instance
 from .membertext import authored_rounds, carried_by, inline, mark, posted_by, rec_by, result_marked, task_of_reader
-from .promptscope import PROMPT_FILES, PROMPTS, TEST_FILES
+from .promptscope import PROGRAM, PROMPT_FILES, PROMPTS, TEST_FILES
 from .thread_context import old_quote, thread_lines
 
 CTX_CHARS = 400
@@ -78,7 +78,7 @@ def item_lines(it, items=None, viewer=None):
     elif it.get('modify') == PROMPTS:       # R16901 (promptscope)
         out.append('modify: prompts (you may change the prompts instances read, their triggers and the tests about '
                    'them, with no tick of the user\'s: this plan\'s skills/, and in the brickyard code '
-                   + ', '.join(f'`{p}`' for p in PROMPT_FILES + TEST_FILES) + '; no other code, not the goal, '
+                   + ', '.join(f'`{p}`' for p in PROMPT_FILES + TEST_FILES) + f' and {PROGRAM}; no other code, not the goal, '
                    'direction, preferences, guardrails.json or approval.json)')
     elif it.get('modify') is not None:      # R3556 (board.may_modify); no line = not stated (allowed, as before)
         out.append('modify: yes (the user authorized changing what this family maintains)' if it['modify'] else

@@ -2,6 +2,7 @@
 order: 290
 brief: the worktree of a branch whose merge failed
 stale_if: the merge queue stops sending a failed merge back to its branch worktree
+watch: [brickyard:src/brickyard/daemon/worktrees.py#brief_parts, brickyard:src/brickyard/daemon/core_starts.py#StartSteps.repair_worktree, brickyard:src/brickyard/daemon/mergequeue.py#item_text]
 part: line
 trigger: start
 if:

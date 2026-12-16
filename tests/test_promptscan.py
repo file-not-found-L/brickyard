@@ -1,0 +1,114 @@
+"""R16904 (R16888-8, R16888-9): the prompts in the program are found in its source, none is left out of the list the
+review goes through, and a `modify: prompts` card may change their words only."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'src'))
+
+from brickyard import actionrules, codemap, promptscan as ps  # noqa: E402
+from brickyard.control import memreview  # noqa: E402
+
+HOW = (f'\nSay in {ps.INDEX} what each is. An instance reads it (a refusal, a card body, a brief or hook line): a row '
+       'under "prompts" with the code it depends on besides its own function. Nobody but the user or the log does: a '
+       'row under "not_prompts" with who reads it.')
+
+
+def checkout(tmp, files, index):
+    for rel, text in {**files, ps.INDEX: json.dumps(index)}.items():
+        p = os.path.join(tmp, *rel.split('/'))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+    return tmp
+
+
+class Listed(unittest.TestCase):
+    def blocks(self, path):
+        with open(os.path.join(ROOT, *path.split('/')), encoding='utf-8') as fh:
+            return codemap.symbol_blocks(path, fh.read())
+
+    def bad_watch(self, values):
+        """The `brickyard:<path>#<symbol>` values that name no file or Python symbol of this checkout."""
+        out = []
+        for v in values:
+            repo, _, rest = v.partition(':')
+            path, _, sym = rest.partition('#')
+            if repo != memreview.ENGINE or not os.path.exists(os.path.join(ROOT, *path.split('/'))):
+                out.append(v)
+            elif sym and path.endswith('.py') and sym not in self.blocks(path):
+                out.append(v)
+        return out
+
+    def test_every_text_of_the_program_is_listed(self):
+        self.assertEqual(ps.unlisted(ROOT), [], HOW)
+        self.assertEqual(ps.gone(ROOT), [], f'\nThese rows of {ps.INDEX} name nothing any more: delete or rename them.')
+
+    def test_every_prompt_names_the_code_it_depends_on(self):
+        for k, r in actionrules.RULES.items():
+            w = memreview.watch_of({'watch': r['watch']})
+            self.assertIsNotNone(w, f'{k}/RULE.md has no `watch:` line (actionrules/__init__.py, front matter)')
+            self.assertEqual(self.bad_watch(w), [], f'{k}/RULE.md: `watch:` names code that is not there')
+        for name, watch in ps.index(ROOT)['prompts'].items():
+            self.assertEqual(self.bad_watch(watch), [], f'{name}: its row names code that is not there')
+            # a text that is no function has no code of its own: its row must name some
+            path, sym = name.split('#')
+            if 'def ' not in (self.blocks(path).get(sym, '') if path.endswith('.py') else ''):
+                self.assertTrue(watch, f'{name} is a bare text: name the code that gives it or that it tells of')
+
+    def test_a_prompt_left_out_is_found(self):
+        """The example R16888-9 asks for: the check above fails on a new text nobody listed, however it is put
+        together, and on a row whose text is gone."""
+        with tempfile.TemporaryDirectory() as tmp:
+            src = {'src/brickyard/x.py':
+                   '"""A docstring that is long enough to be a sentence."""\n'
+                   'import os  # a comment that is long enough to be a sentence\n'
+                   'def old(b):\n    raise ValueError("do not close this card before its children are done")\n'
+                   'def new(i):\n    return f"{i}: hand the result in as one file of fields first"\n'
+                   'class C:\n    HINT = "wait for the user to answer " "this question first"\n'
+                   '    def glued(self, a):\n        return "you hold " + a + ", go on with " + "that card"\n'
+                   'def quiet():\n    """Says nothing to anybody at all, this function."""\n    return "git", "a b"\n',
+                   'adapters/v/hook.py': 'print("先把这一步的结果写在看板上再继续")\n'}
+            checkout(tmp, src, {'prompts': {'src/brickyard/x.py#old': [], 'src/brickyard/x.py#away': []}})
+            self.assertEqual(ps.unlisted(tmp), ['adapters/v/hook.py#(module)', 'src/brickyard/x.py#C.HINT',
+                                                'src/brickyard/x.py#C.glued', 'src/brickyard/x.py#new'])
+            self.assertEqual(ps.gone(tmp), ['src/brickyard/x.py#away'])
+            self.assertIn('src/brickyard/x.py#new', ps.units(tmp))      # ... and is reviewed meanwhile
+
+
+class OnlyText(unittest.TestCase):
+    SRC = ('def f(i):\n    if i > 3:\n        return f"{i}: do not close this card before {i + 1} is done"\n'
+           '    return run("short arg", "this line goes to the log of the daemon")\n')
+
+    def edit(self, old, new):
+        self.assertIn(old, self.SRC)
+        return ps.only_text('x.py', self.SRC, self.SRC.replace(old, new))
+
+    def test_words_change_code_does_not(self):
+        self.assertTrue(self.edit('do not close this card before', 'close it only when'))
+        self.assertTrue(self.edit('f"{i}: do not close this card before {i + 1} is done"', '""'))     # emptied
+        self.assertTrue(self.edit('    if i > 3:', '    # why\n    if i > 3:'))
+        self.assertFalse(self.edit('i > 3', 'i > 4'))
+        self.assertFalse(self.edit('short arg', 'other arg'))                       # no prose: an argument
+        self.assertFalse(self.edit('{i + 1}', '{other()}'))                         # a new expression is code
+        self.assertFalse(self.edit('    return run(', '    x()\n    return run('))
+        j = json.dumps({'type': 'object', 'x-brief': 'what you did and what you saw'})
+        self.assertTrue(ps.only_text('a.json', j, j.replace('what you saw', 'found')))
+        self.assertFalse(ps.only_text('a.json', j, j.replace('object', 'array')))
+
+    def test_only_listed_prompts_are_open(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self.SRC + 'def label():\n    return "the console shows this line to the user"\n'
+            rel = 'src/brickyard/x.py'
+            checkout(tmp, {rel: src}, {'prompts': {rel + '#f': []}, 'not_prompts': {rel + '#label': 'the user'}})
+            self.assertTrue(ps.prompt_edit(tmp, rel, src, src.replace('do not close', 'never close')))
+            self.assertFalse(ps.prompt_edit(tmp, rel, src, src.replace('console shows', 'page shows')))
+            self.assertFalse(ps.prompt_edit(tmp, rel, None, src))
+            self.assertFalse(ps.prompt_edit(tmp, 'README.md', 'a', 'b'))
+
+
+if __name__ == '__main__':
+    unittest.main()
