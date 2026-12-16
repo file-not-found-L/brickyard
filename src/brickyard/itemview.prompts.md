@@ -28,7 +28,7 @@ watch: [#_context_lines]
 class: wish
 watch: [#item_lines, brickyard:src/brickyard/board_base.py#may_modify, brickyard:src/brickyard/promptscope.py]
 
-modify: discuss (Plan: the user set this card to planning on purpose; change nothing this family maintains)
+modify: discuss (the user set this card to Plan: change nothing this family maintains)
 
 @@ modify.prompts
 class:
