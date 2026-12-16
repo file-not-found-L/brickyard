@@ -23,7 +23,9 @@ import re
 
 from . import board_cycle
 from .plans import plan_of
+from .prompttext import texts
 
+TEXT = texts(__file__)
 CODE_EXT = ('py', 'js', 'mjs', 'ts', 'tsx', 'css', 'html', 'json', 'toml', 'yml', 'yaml', 'ps1', 'sh', 'bat')
 # a path or a file name with a code extension; `<repo>:` prefixes and `:line` suffixes fall outside the match
 PATH_RE = re.compile(r'(?<![\w./\\-])((?:[\w.-]+[/\\])*[\w.-]*\w\.(?:' + '|'.join(CODE_EXT) + r'))(?![\w/\\])')
@@ -169,28 +171,22 @@ def eligible(ev, frm, instance, hands_over, human, system_posters=('daemon', 're
 
 def fold_body(title, body, new_id, files):
     """What the card it joins gets appended to its body."""
-    head = f'--- {new_id} merged into this card (R13176: it changes the same {", ".join(files)}): {title}'
+    head = TEXT('fold.head', card=new_id, files=", ".join(files), title=title)
     return f'\n\n{head}\n{body}'.rstrip()
 
 
 def fold_note(target, files):
-    return (f'merged into {target}: both change {", ".join(files)}, so {target} does both (R13176); this card '
-            f'closes when {target} is done and landed; its result is on {target}.')
+    return TEXT('fold.note', target=target, files=", ".join(files))
 
 
 def overlap_hint(ev):
     """What `ab post` prints when the board placed the card by its files (None: placed as asked)."""
     if ev.get('folded_into'):
         t = ev['folded_into']
-        return (f'{ev["id"]} changes the same {", ".join(ev.get("fold_files") or [])} as {t}, which has not '
-                f'started: it is merged into {t} (its ask is appended to {t}\'s body, R13176) and closes when {t} '
-                f'is done and landed. Nothing to do for it; if it belongs to your task, wait on it as on any part. '
-                f'Wrong merge (it does not change those files): cancel it and post again with `--touches <its files>`.')
+        return TEXT('hint.merged', card=ev["id"], files=", ".join(ev.get("fold_files") or []), target=t)
     o = ev.get('after_overlap')
     if o:
-        return (f'{ev["id"]} changes the same {", ".join(o["files"])} as {", ".join(o["ids"])}, already started '
-                f'or of another plan (each plan goes live on its own, so they are not merged): it waits (--after) '
-                f'until that has landed, then starts on top of it (R13183, R16676).')
+        return TEXT('hint.waits', card=ev["id"], files=", ".join(o["files"]), others=", ".join(o["ids"]))
     return None
 
 
