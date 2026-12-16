@@ -714,7 +714,7 @@ class:
   - interface: the rest
 watch: [#main, brickyard:src/brickyard/control/knowstale.py#unnamed_entries]
 
-{id} lists {n} entr{if one}y{end}{if no one}ies{end} the result does not name: {names}. Write one line per listed entry, its name first: `<name>: keep | rewrite | delete | asked <card id> — <reason>` (R13311-1)
+{id} lists {n} entr{if one}y{end}{if no one}ies{end} the result does not name: {names}. Write one line per listed entry, its name first, as written here: `<name>: keep | rewrite | delete | asked <card id> — <reason>` (R13311-1)
 
 @@ done.commits
 class: interface
