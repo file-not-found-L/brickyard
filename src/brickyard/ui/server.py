@@ -1,6 +1,6 @@
 """The console's HTTP server: stdlib ThreadingHTTPServer, 127.0.0.1 by default, JSON in and out.
 
-GET  /                          the page (static/index.html, app.js, app.css)
+GET  /                          the page (static/index.html, app.js, app.css; every page file: STATIC_FILES, open without a token)
 GET  /api/state                 everything below in one reply: tasks, waiting, sessions, attach targets;
                                 sends an ETag, answers If-None-Match with 304 (R1220, STATE_MAX_AGE below);
                                 `console` = {boot, ui, stale}: the page's live update (R1816, BOOT below)
@@ -182,7 +182,10 @@ from .boardconn import ConnError
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/app.css': 'app.css',
                 '/idiomorph.js': 'idiomorph.js',   # R1220: vendored DOM morph (idiomorph 0.7.4, 0BSD), no CDN
-                '/help.html': 'help.html'}   # R14157: the ? help dialog's text, Chinese and English
+                '/help.html': 'help.html',   # R14157: the ? help dialog's text, Chinese and English
+                # R16735: the shell Android and iOS share (shell.js): added to the home screen, opened full screen
+                '/shell.js': 'shell.js', '/sw.js': 'sw.js', '/app.webmanifest': 'app.webmanifest',
+                '/icon.svg': 'icon.svg', **{f'/icon-{n}.png': f'icon-{n}.png' for n in (180, 192, 512)}}
 # R1220: the page's read is conditional (If-None-Match). It may be answered from the last built state while the
 # family's files are unchanged, for at most STATE_MAX_AGE (what no file shows: the process table, runtime
 # telemetry, other families' counts, a flag that turns with the clock such as `late`). A request without
@@ -213,7 +216,8 @@ JOIN_MAX_BODY = 4096
 RUNNER_VIEWS = {'/api/runner/sessions', '/api/runner/attach', '/api/runner/steps'}   # R14736
 MAX_BODY = 48 << 20   # headroom for base64 image attachments on /api/submit & /api/quote (R2820, R2855); plain actions are tiny
 CODE_HTTP = {2: 400, 3: 409, 4: 404}
-CTYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}   # not the OS registry
+CTYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
+          '.webmanifest': 'application/manifest+json', '.png': 'image/png'}   # not the OS registry
 # R1816: /api/state's `console` = {boot, ui, stale}. boot names this console process (a new one after a restart);
 # ui = content hash of the page files above, read from disk on every request: a merge into the checkout this
 # console runs from changes it at once and the open page reloads itself when the user is idle (app.js
@@ -1102,7 +1106,7 @@ def make_handler(fams):
             except OSError:
                 return self._err(404, 'not found')
             ctype = CTYPES.get(os.path.splitext(name)[1], 'application/octet-stream')
-            self._send(200, data, f'{ctype}; charset=utf-8')
+            self._send(200, data, ctype if ctype == 'image/png' else f'{ctype}; charset=utf-8')
 
         def _token(self):
             return members.bearer(self.headers.get('Authorization'))

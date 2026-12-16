@@ -427,6 +427,19 @@ came is decided in `brickyard/reqroute.py`. A browser holds one token per family
 one: it works for every family of this console); a closed page goes on waiting when
 it is opened again.
 
+On a phone (R16735): Android and iOS use the same page as an app, added to the home screen. An APK or IPA is not made yet;
+one would wrap this same page.
+1. Install Tailscale on the phone and sign in to your own network; on the computer turn on ⚙ → My devices.
+2. Open the address shown there on the phone. iPhone / iPad (Safari): Share → Add to Home Screen first, then open Brickyard
+   from the home screen and register in it: iOS keeps the app's data apart from Safari's, so a registration made in Safari
+   does not count in the app. Android (Chrome): the page's Add to home screen button or the ⋮ menu, before or after
+   registering.
+3. Fill in your name and the phone's name; on the computer approve it with **My own device** (⚙ → Cooperate).
+
+The app opens full screen on the family looked at last and stays registered (a device not used for 90 days must ask
+again). Back closes an open drawer. With the computer out of reach it says so and tries again. `static/shell.js` holds all of
+this, `static/sw.js` the out-of-reach page: that service worker keeps no data and is not used at the computer.
+
 Where things live (R9045, R11095-1, R11547-1, R12045). Code lives in each code repository, knowledge and family
 skills in a separate knowledge repository (the plan folder's `.brickyard/`), both on the owner's machine with the
 board. A member reaches all of it only through the public Funnel address with their token: the board's API to take

@@ -2,9 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- R16735: the shell for phones (shell.js). viewport-fit: app.css keeps clear of the notch and the home bar;
+     interactive-widget: Android's keyboard shrinks the page instead of covering a drawer's text box -->
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>brickyard console</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/app.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Brickyard">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1a1e26">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -96,6 +105,7 @@
     <button id="settings-close" class="ghost" title="Close">✕</button>
   </div>
   <div id="settings-meta" class="muted small"></div>
+  <div class="install small" hidden></div>
   <div id="settings-body" class="setdoc"></div>
 </aside>
 
@@ -104,6 +114,7 @@
   <form id="enroll-form" class="famform">
     <h2>Register this device</h2>
     <p id="enroll-why" class="small muted"></p>
+    <div class="install" hidden></div>
     <div id="enroll-fields" class="famform">
       <label>Your name (letters, digits, . _ -)
         <input type="text" id="enroll-name" maxlength="40" placeholder="alice" autocomplete="off" autocapitalize="off" spellcheck="false" required>
@@ -188,6 +199,7 @@
 
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="/idiomorph.js"></script>
+<script src="/shell.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

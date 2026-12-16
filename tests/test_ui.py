@@ -788,6 +788,29 @@ class ServerTest(ServerBase):
         self.assertNotRegex(js + html, r'https?://(?!127\.0\.0\.1)')   # no CDN
         self.assertEqual(self.c.get('/../server.py')[0], 404)
 
+    def test_phone_shell_files(self):
+        """R16735: a phone can add the console to its home screen: the page names the manifest, the manifest's icons
+        are there, of the size they say, and a browser that has no token yet gets all of it."""
+        import struct
+
+        def get(path):      # no token, as bytes
+            with urllib.request.urlopen(self.c.base + path) as r:
+                return r.read(), r.headers.get('Content-Type')
+        html = get('/')[0].decode('utf-8')
+        for path in ('/app.webmanifest', '/icon-180.png', '/icon.svg', '/shell.js'):
+            self.assertIn(f'"{path}"', html)
+        self.assertLess(html.index('/shell.js'), html.index('/app.js'))     # a launch may go to another family first
+        data, ctype = get('/app.webmanifest')
+        self.assertEqual(ctype.split(';')[0], 'application/manifest+json')
+        m = json.loads(data)
+        self.assertEqual((m['display'], m['scope']), ('standalone', '/'))
+        self.assertEqual({i['purpose'] for i in m['icons']}, {'any', 'maskable'})
+        for path, size in [(i['src'], i['sizes']) for i in m['icons']] + [('/icon-180.png', '180x180')]:
+            png, ctype = get(path)
+            self.assertEqual((ctype, png[:8]), ('image/png', b'\x89PNG\r\n\x1a\n'))
+            self.assertEqual('%dx%d' % struct.unpack('>II', png[16:24]), size)
+        self.assertEqual(get('/sw.js')[1].split(';')[0], 'text/javascript')     # a worker is refused as another type
+
     def test_app_js_has_no_dangling_identifier(self):
         # R950: R885 removed `urg`'s declaration but left `urg.addEventListener(...)` in addComposer, so
         # + New task threw a ReferenceError. Every name app.js reads a member of must be declared somewhere in

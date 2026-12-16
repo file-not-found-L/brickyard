@@ -197,7 +197,7 @@ class PowerTest(ServerBase):
         # old result's "知识：" receipt line, went with the page's result parsing; legacy_fields reads it now).
         import re
         cjk = re.compile('[぀-ヿ㐀-鿿＀-￯]')
-        for name in ('/app.js', '/index.html', '/app.css'):
+        for name in ('/app.js', '/index.html', '/app.css', '/shell.js', '/sw.js'):
             text = self.c.get(name)[1]
             bad = [ln.strip()[:80] for ln in text.splitlines() if cjk.search(ln)]
             self.assertEqual(bad, [], name)

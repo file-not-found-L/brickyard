@@ -344,6 +344,15 @@ a.cardref.reftitle:hover { text-decoration: underline dotted; }
 #enroll input, #enroll button { font-size: 16px; padding: 9px 10px; }
 #enroll [hidden] { display: none; }
 #enroll-msg { overflow-wrap: anywhere; }
+/* R16735: the shell on a phone: clear of the notch, the rounded corners and the home bar (all 0 elsewhere) */
+body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.top { padding-top: calc(8px + env(safe-area-inset-top)); }
+.drawer { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) 0; }
+#enroll { padding-top: calc(24px + env(safe-area-inset-top)); }
+.install { background: var(--info-bg); border-radius: 8px; padding: 9px 11px; line-height: 1.5; }
+.drawer .install { margin: 8px 14px 0; }
+.install .install-now { display: block; margin: 6px 0; }
+.install[hidden] { display: none; }
 .coop-code { font-size: 15px; letter-spacing: 2px; }
 #btn-settings.has-dot { position: relative; }
 #btn-settings.has-dot::after { content: ''; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--err); }
@@ -365,7 +374,7 @@ a.cardref.reftitle:hover { text-decoration: underline dotted; }
 #adapter-info { line-height: 1.5; }
 #adapter-info .mono { word-break: break-all; }
 
-#toast { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 7px 14px;
+#toast { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 7px 14px;
          border-radius: 8px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 20; max-width: 90vw; }
 #toast.show { opacity: .95; }
 #toast.err { background: var(--err); color: #fff; }
