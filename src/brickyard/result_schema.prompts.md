@@ -73,12 +73,10 @@ watch: [#_tree]
 goes only on a to-do; {i} is of kind {kind}
 
 @@ tree.no-words
-class:
-  - wish: the frame holds what the user said or is asked
-  - interface: the rest
+class: interface
 watch: [#_tree]
 
-{i} has neither `decided` (the user's own words, with their card) nor `open` (the question to the user): the frame holds what the user said or is asked
+{i} has neither `decided` (the user's own words, with their card) nor `open` (the question to the user)
 
 @@ tree.no-card
 class: interface
@@ -87,12 +85,10 @@ watch: [#_tree]
 names no card where the user said it, e.g. `(R413)`
 
 @@ tree.not-on-todo
-class:
-  - wish: what the user settled or is asked is part of the frame
-  - interface: the rest
+class: interface
 watch: [#_tree]
 
-goes on an acceptance or a limit, not on a to-do: what the user settled or is asked is part of the frame
+goes on an acceptance or a limit, not on a to-do
 
 @@ tree.no-under
 class: interface

@@ -132,11 +132,11 @@ watch: [#PART_NOTE, #thread_lines, #split_part]
 
 @@ accept
 class:
-  - wish: before this card closes, check the plan against the user's acceptance and limits; the user judges after you
+  - wish: before this card closes, check the plan against the user's acceptance and limits
   - interface: the rest
 watch: [#ACCEPT_NOTE, #thread_lines, #acceptance_problem]
 
-=== When all its to-dos are done (R16517): before this card closes, check the plan against the user's acceptance and limits; the user judges after you. If this card's own words changed an acceptance or a limit, hand the changed list in as `checklist` + `dropped` with your first `ab wait`: that list is then checked. What shows only once the plan is live: `ab wait <id> --on restart:<proc> --resume --commit <sha>`, and check it then.{_}
+=== When all its to-dos are done (R16517): before this card closes, check the plan against the user's acceptance and limits. If this card's own words changed an acceptance or a limit, hand the changed list in as `checklist` + `dropped` with your first `ab wait`: that list is then checked. What shows only once the plan is live: `ab wait <id> --on restart:<proc> --resume --commit <sha>`, and check it then.{_}
 
 @@ accept.part
 class: interface
@@ -203,12 +203,10 @@ watch: [#acceptance_problem]
 is checked when all the plan's to-dos are done, and {live} still runs: `ab wait {i} --on children`
 
 @@ acceptance.not-checked
-class:
-  - wish: each is checked before it closes
-  - interface: the rest
+class: interface
 watch: [#acceptance_problem]
 
-has no check of {miss}: this card carries out the plan, so each is checked before it closes
+has no check of {miss}
 
 @@ acceptance.unmet
 class:

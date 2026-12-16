@@ -184,6 +184,14 @@ class FieldsFileTests(unittest.TestCase):
         self.assertIn('decided', why({'id': 'R9-1', 'kind': 'acceptance', 'what': 'mine'})['checklist[0]'])
         self.assertEqual(list(why(dict(acc, decided=['我觉得']))), ['checklist[0].decided[0]'])
         self.assertEqual(list(why(dict(acc, cause=nf))), ['checklist[0].cause'])
+        # R17546: a refusal names only what is wrong; whose the frame is, the field's own words printed with it say
+        rid = self.card()
+        for bad in ([dict(acc, decided=[])], [acc, dict(todo, files=[], decided=['选 A（R5）'])]):
+            rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file',
+                         self.file(dict(good(), checklist=bad)))
+            self.assertNotEqual(rc, 0)
+            self.assertIn("The frame on top is the user's", out)
+            self.assertIn('what the user settled is an acceptance or a limit', out)
 
     def test_two_todos_on_one_file_are_one(self):
         """R17100-6: R16888's two to-dos both changed memreview.py and were taken; now such a list is refused, unless
@@ -305,6 +313,8 @@ class FieldsFileTests(unittest.TestCase):
                 rc, out = self.close(a, *checks, cmd=cmd)
                 self.assertNotEqual(rc, 0, out)
                 self.assertIn(why, out)
+                # R17546: the refusal names only what is wrong; the field's own words, printed with it, say the rest
+                self.assertIn(result_schema.schema()['properties']['acceptance']['x-brief'], out)
         self.assertIn('ab wait <id> --on children', out)         # what to do about an unmet one
         rc, out = self.close(a, met, lim)
         self.assertEqual(rc, 0, out)
