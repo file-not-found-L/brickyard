@@ -58,6 +58,9 @@ SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
+from brickyard.prompttext import texts  # noqa: E402
+
+TEXT = texts(__file__)
 SCHEMA_VERSION = 1
 PROTOCOL_VERSION = "2024-11-05"
 GATEWAY_NAME = "mcp-gateway"
@@ -325,8 +328,8 @@ class Backend:
             timer.cancel()
             timer.join()     # R17200: a kill under way ends first, else the next call reuses the dying backend
         if late.is_set():                        # also when the answer came as it was being killed
-            raise RuntimeError("not ready within %s s. %s" % (
-                self.probe["timeout"], self.probe.get("hint") or ""))
+            raise RuntimeError(TEXT("probe.late", seconds=self.probe["timeout"],
+                                    hint=self.probe.get("hint") or ""))
         failed = "error" in resp or (resp.get("result") or {}).get("isError")
         return resp if failed else None
 
@@ -494,57 +497,44 @@ class Gateway:
         names = [t.get("name", "") for t in be.tools]
         desc = be.description
         if not desc:
-            desc = "e.g. " + ", ".join(names[:6]) + (", ..." if len(names) > 6 else "")
-        return "%s (%d tools): %s" % (be.name, len(names), desc)
+            desc = TEXT("backend.examples", names=", ".join(names[:6]), more=len(names) > 6)
+        return TEXT("backend.line", name=be.name, tools=len(names), desc=desc)
 
     def _instructions(self):
-        return (
-            "This gateway fronts %d tools on %d backends; they are NOT listed "
-            "one by one. Backends: %s. Find a tool with search_tools (or "
-            "list_backends), read its parameters with describe_tool, then run "
-            "it with call_tool using the full name <backend>__<tool>."
-            % (len(self.tool_map), len(self.backends),
-               "; ".join("%s (%d)" % (n, len(b.tools))
-                         for n, b in self.backends.items()) or "none"))
+        return TEXT("instructions", tools=len(self.tool_map), backends=len(self.backends),
+                    names="; ".join("%s (%d)" % (n, len(b.tools))
+                                    for n, b in self.backends.items()) or TEXT("none"))
 
     def _meta_tools(self):
-        backends = ", ".join(self.backends) or "none"
+        backends = ", ".join(self.backends) or TEXT("none")
         return [
             {"name": "list_backends",
-             "description": "List the backends behind this gateway (%s) with a "
-                            "one-line summary and tool count each." % backends,
+             "description": TEXT("list_backends", backends=backends),
              "inputSchema": {"type": "object", "properties": {}}},
             {"name": "search_tools",
-             "description": "Search the gateway's tools by keyword (matched in "
-                            "tool names and descriptions). Returns full tool "
-                            "names with a one-line description. Give only "
-                            "`backend` to list every tool of that backend.",
+             "description": TEXT("search_tools"),
              "inputSchema": {"type": "object", "properties": {
                  "query": {"type": "string",
-                           "description": "space-separated keywords"},
+                           "description": TEXT("search_tools.query")},
                  "backend": {"type": "string",
-                             "description": "restrict to one backend"},
+                             "description": TEXT("search_tools.backend")},
                  "limit": {"type": "integer",
-                           "description": "max results (default %d)" % SEARCH_LIMIT},
+                           "description": TEXT("search_tools.limit", limit=SEARCH_LIMIT)},
              }}},
             {"name": "describe_tool",
-             "description": "Show the full description and input schema of one "
-                            "or more gateway tools, by full name "
-                            "<backend>__<tool>.",
+             "description": TEXT("describe_tool"),
              "inputSchema": {"type": "object", "properties": {
                  "tool": {"type": "string",
-                          "description": "full tool name, e.g. playwright__browser_navigate"},
+                          "description": TEXT("describe_tool.tool")},
                  "tools": {"type": "array", "items": {"type": "string"},
-                           "description": "several full tool names at once"},
+                           "description": TEXT("describe_tool.tools")},
              }}},
             {"name": "call_tool",
-             "description": "Call a gateway tool by full name <backend>__<tool> "
-                            "with its arguments (see describe_tool). The "
-                            "backend starts on first use.",
+             "description": TEXT("call_tool"),
              "inputSchema": {"type": "object", "properties": {
-                 "tool": {"type": "string", "description": "full tool name"},
+                 "tool": {"type": "string", "description": TEXT("call_tool.tool")},
                  "arguments": {"type": "object",
-                               "description": "the tool's own arguments"},
+                               "description": TEXT("call_tool.arguments")},
              }, "required": ["tool"]}},
         ]
 
@@ -559,8 +549,8 @@ class Gateway:
         if not near and isinstance(exposed, str):
             # a bare tool name without the backend prefix
             near = [k for k in self.tool_map if k.split("__", 1)[1] == exposed][:5]
-        hint = (" Did you mean: %s?" % ", ".join(near)) if near else " Use search_tools."
-        return "unknown tool: %r.%s" % (exposed, hint)
+        hint = TEXT("unknown-tool.near", names=", ".join(near)) if near else TEXT("unknown-tool.search")
+        return TEXT("unknown-tool", tool=repr(exposed), hint=hint)
 
     def _search(self, args):
         words = str(args.get("query") or "").lower().split()
@@ -570,9 +560,9 @@ class Gateway:
         except (TypeError, ValueError):
             limit = SEARCH_LIMIT
         if only and only not in self.backends:
-            return "unknown backend: %r. Backends: %s" % (only, ", ".join(self.backends))
+            return TEXT("search.unknown-backend", backend=repr(only), backends=", ".join(self.backends))
         if not words and not only:
-            return "give `query` keywords and/or a `backend`. Backends: %s" % ", ".join(self.backends)
+            return TEXT("search.nothing-given", backends=", ".join(self.backends))
         scored = []
         order = 0
         for name, be in self.backends.items():
@@ -599,9 +589,9 @@ class Gateway:
                 desc = desc[:157] + "..."
             lines.append("%s - %s" % (full, desc) if desc else full)
         if not lines:
-            return "no tool matches %r. Try other keywords or list_backends." % " ".join(words)
+            return TEXT("search.no-match", query=repr(" ".join(words)))
         if len(scored) > limit:
-            lines.append("(%d more; narrow the query or raise `limit`)" % (len(scored) - limit))
+            lines.append(TEXT("search.more", more=len(scored) - limit))
         return "\n".join(lines)
 
     def _describe(self, args):
@@ -611,7 +601,7 @@ class Gateway:
         if isinstance(args.get("tools"), list):
             names.extend(args["tools"])
         if not names:
-            return "give `tool` (a full name <backend>__<tool>)", True
+            return TEXT("describe.nothing-given"), True
         out, bad = [], False
         for exposed in names:
             route = self.tool_map.get(exposed) if isinstance(exposed, str) else None
@@ -629,7 +619,7 @@ class Gateway:
     def _handle_meta(self, rid, name, args):
         if name == "list_backends":
             self._text(rid, "\n".join(self._backend_line(b) for b in self.backends.values())
-                       or "no backends configured")
+                       or TEXT("meta.no-backends"))
         elif name == "search_tools":
             self._text(rid, self._search(args))
         elif name == "describe_tool":
@@ -641,7 +631,7 @@ class Gateway:
                 try:
                     inner = json.loads(inner) if inner.strip() else {}
                 except json.JSONDecodeError:
-                    self._text(rid, "`arguments` must be an object", True)
+                    self._text(rid, TEXT("meta.arguments"), True)
                     return
             exposed = args.get("tool")
             if not isinstance(exposed, str) or exposed not in self.tool_map:
@@ -669,7 +659,7 @@ class Gateway:
             self._handle_meta(rid, exposed, args if isinstance(args, dict) else {})
             return
         if not route:
-            self._error(rid, -32602, "unknown tool: %r" % exposed)
+            self._error(rid, -32602, TEXT("call.unknown-tool", tool=repr(exposed)))
             return
         be_name, tool = route
         be = self.backends[be_name]
@@ -680,12 +670,12 @@ class Gateway:
             be.status = "error"
             be.shutdown()
             self.write_state()
-            self._error(rid, -32000, "backend %s failed: %s" % (be_name, exc))
+            self._error(rid, -32000, TEXT("call.failed", name=be_name, why=exc))
             return
         self.write_state()
         if "error" in resp:
             self._error(rid, resp["error"].get("code", -32000),
-                        resp["error"].get("message", "backend error"))
+                        resp["error"].get("message", TEXT("call.backend-error")))
         else:
             self._result(rid, resp.get("result", {}))
 
@@ -713,7 +703,7 @@ class Gateway:
             self._handle_tools_call(rid, msg.get("params"))
         else:
             if rid is not None:
-                self._error(rid, -32601, "method not found: %s" % method)
+                self._error(rid, -32601, TEXT("method-not-found", method=method))
 
     # --- main loop ------------------------------------------------------
     def serve(self):
