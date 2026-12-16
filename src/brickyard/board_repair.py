@@ -10,6 +10,9 @@ record. It holds for merging, landing and waits only: the repair card keeps its 
 The one condition: the repair's branch starts from the failed one (core_starts.repair_next), so it has the origin's
 change. These are fold helpers (Board.fold); `own(id)` gives an item that may be written."""
 from .board_base import HUMAN, LIVE
+from .prompttext import texts
+
+TEXT = texts(__file__)
 
 
 def tag(items, own, fix, origins):
@@ -41,7 +44,7 @@ def share(items, own, it, t):
         if it['state'] == 'cancelled':
             if m.get('fix') == it['id']:
                 own(rid)['merge'] = dict(m, state='dropped', t=t, by='daemon',
-                                         reason=f'修复卡 {it["id"]} 已被取消，这个分支不会再合')
+                                         reason=TEXT('share.cancelled', card=it["id"]))
         elif (it.get('merge') or {}).get('state') in ('pending', 'merged'):     # merged: read back compacted
             was = list(m.get('was') or []) + [{k: m.get(k) for k in ('repo', 'base', 'branch', 'shas')}]
             own(rid)['merge'] = dict(it['merge'], fix=it['id'], followup=m.get('followup'), was=was)
