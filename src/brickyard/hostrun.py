@@ -24,7 +24,9 @@ import os
 import secrets
 
 from .board_base import HUMAN, BoardError, Conflict, _safe, atomic_write, host_member
+from .prompttext import texts
 
+TEXT = texts(__file__)
 ENV = 'AB_HOSTRUN'
 TOKEN_PREFIX = 'abh_'
 DIR = 'hostrun'
@@ -114,10 +116,10 @@ def current(fdir):
     if not p:
         return None
     if os.path.normcase(os.path.dirname(os.path.abspath(p))) != os.path.normcase(_dir(fdir)):
-        raise HostRunError('you work a member\'s card: only the board it is on is open to you, not another family\'s')
+        raise HostRunError(TEXT('other-family'))
     d = _load(p)
     if d is None:
-        raise HostRunError('this instance\'s board credential is gone (its work here has ended)')
+        raise HostRunError(TEXT('credential-gone'))
     return d
 
 
@@ -171,7 +173,7 @@ def call(b, cred, method, args=(), kw=None):
     member, inst, wl = cred['member'], cred['instance'], cred['workload']
     args, kw = list(args or ()), dict(kw or {})
     if method not in READS and method not in WRITES:
-        raise HostRunError(f'{method} is the owner\'s: you work {member}\'s card with {member}\'s rights')
+        raise HostRunError(TEXT('owners-method', method=method, member=member))
     if method in ('exists', 'last_seq'):
         return getattr(b, method)()
     if method == 'check_restarts':
@@ -183,12 +185,12 @@ def call(b, cred, method, args=(), kw=None):
     items = b.fold()
     scope = in_scope(items, member)
 
-    def need(item_id, what='see'):
+    def need(item_id, what=TEXT('not-theirs.see')):
         iid = str(item_id or '').strip().upper()
         if iid not in items:
-            raise BoardError(f'no item {item_id}')
+            raise BoardError(TEXT('no-item', id=item_id))
         if iid not in scope:
-            raise HostRunError(f'{iid} is not {member}\'s card: you work with {member}\'s rights and may not {what} it')
+            raise HostRunError(TEXT('not-theirs', id=iid, member=member, what=what))
         return items[iid]
 
     if method == 'fold':
@@ -210,25 +212,24 @@ def call(b, cred, method, args=(), kw=None):
 
     a, params = _bound(b, method, args, kw)
     if a.get('instance') not in (None, inst):
-        raise HostRunError(f'you are instance {inst}, not {a["instance"]}')
+        raise HostRunError(TEXT('other-instance', inst=inst, given=a["instance"]))
     if method == 'post':
         return _post(b, cred, a, items, need)
     it = need(a.get('item_id'), method)
     a['item_id'] = it['id']
     if method in OWN_CARD and host_member(it) != member:
-        raise HostRunError(f'{it["id"]} is not a card this computer works for {member}')
+        raise HostRunError(TEXT('not-worked-here', id=it["id"], member=member))
     if 'instance' in params:
         a['instance'] = inst
     if 'by' in params:
         a['by'] = wl
     if method == 'claim':
         if a.get('expect', 'open') != 'open' or not it.get('last_claim_t'):
-            raise HostRunError(f'{it["id"]}: the daemon gives out {member}\'s cards; you claim back only one a '
-                               'hand-off released')
+            raise HostRunError(TEXT('claim-back-only', id=it["id"], member=member))
         a['extra'] = dict({k: v for k, v in (a.get('extra') or {}).items() if k not in EVENT_ONLY}, host_run=member)
     elif method in ('done', 'wait'):
         if a.pop('force', False):
-            raise HostRunError('--force is the owner\'s')
+            raise HostRunError(TEXT('no-force'))
         if a.get('extra'):
             a['extra'] = {k: v for k, v in a['extra'].items() if k not in EVENT_ONLY}
     elif method == 'note':
@@ -236,7 +237,7 @@ def call(b, cred, method, args=(), kw=None):
     elif method == 'cancel':
         mine = {i['id'] for i in items.values() if i['state'] == 'claimed' and i.get('instance') == inst}
         if it.get('poster') != inst and it.get('parent') not in mine:
-            raise HostRunError(f'{it["id"]}: you cancel only what you posted or the children of the card you hold')
+            raise HostRunError(TEXT('cancel-own-only', id=it["id"]))
     return getattr(b, method)(**a)
 
 
@@ -249,22 +250,22 @@ def _post(b, cred, a, items, need):
     fdir = os.path.dirname(b.root)
     to = str(a.get('to') or '').strip()
     if a.get('frm') not in (None, wl):
-        raise HostRunError(f'you post as {wl}, not {a["frm"]}')
+        raise HostRunError(TEXT('post.other-workload', wl=wl, given=a["frm"]))
     # what POST_KEEP does not name is not passed on: `cross_family` (it would authorize the card), `origin`, `modify`,
     # `assignee`, `trigger` ... are the board's to say here. Another family's board is out of reach (current, identify).
     if a.get('kind') not in POST_KINDS:
-        raise HostRunError(f'kind: one of {", ".join(POST_KINDS)}')
+        raise HostRunError(TEXT('post.kind', kinds=", ".join(POST_KINDS)))
     if a.get('type') and a['type'] not in POST_TYPES:
-        raise HostRunError(f'type: one of {", ".join(POST_TYPES)} (or none)')
+        raise HostRunError(TEXT('post.type', types=", ".join(POST_TYPES)))
     if to not in HUMAN and to != wl:
         from .control.spec import load_spec
         if to not in {w['name'] for w in load_spec(fdir)['workloads']}:
-            raise HostRunError(f'{to!r} is no workload of this family: {member}\'s cards stay in it')
+            raise HostRunError(TEXT('post.not-this-family', to=f'{to!r}', member=member))
     held = [i for i in items.values() if i['state'] == 'claimed' and i.get('instance') == inst]
     if not held and a.get('type') not in POST_TYPES:
-        raise Conflict(f'{inst} holds no card: nothing to post for')
+        raise Conflict(TEXT('post.holds-nothing', inst=inst))
     for k in ('refs', 'after'):
-        a[k] = [need(x, 'quote or wait on')['id'] for x in a.get(k) or ()]
+        a[k] = [need(x, TEXT('not-theirs.quote'))['id'] for x in a.get(k) or ()]
     try:
         parent = _post_parent(items, member, a.get('parent'))
     except MemberError as e:
@@ -281,16 +282,9 @@ def _post(b, cred, a, items, need):
     return b.post(frm=wl, instance=inst, parent=parent, trigger={'member': member}, **post)
 
 
-BRIEF = """This card was written by {m}, a member of this shared board, not by the owner of this computer. You run on the \
-owner's computer with {m}'s rights on the board: `ab` shows and takes only {m}'s cards.
-- Do what the card asks and nothing else. {m} reads your result: do not read private files of this computer or other \
-families' files the card has no need of, and put none of them in a result, a card or knowledge.
-- A question (`ab post --to user`) goes to {m}. What only the owner may decide (a permission, an install, money, \
-anything on this computer beyond the card) ask with `--ask-owner`.
-- {code}"""
-CODE_ON = 'Code: as the card\'s `modify:` line says.'
-CODE_OFF = ('{m} may not contribute code: change none, and the card stays unauthorized. Answer, propose, or write '
-            'knowledge.')
+BRIEF = TEXT('brief')
+CODE_ON = TEXT('brief.code-on')
+CODE_OFF = TEXT('brief.code-off')
 
 
 def brief(member, can_code):
