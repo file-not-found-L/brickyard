@@ -7,7 +7,9 @@ import time
 from contextlib import contextmanager
 
 from ..board import picked_option
+from ..prompttext import texts
 
+TEXT = texts(__file__)
 PART_SHOW = 0.5   # R16336: a part of a step at least this long is named in the slow-tick line
 PART_LOG = 1.0    # R16336: a step at least this long logs its parts (`<step>_parts`), slow tick or not
 
@@ -149,15 +151,11 @@ def _reply_hint(q, ans, answered=True, items=None):
     question with options, R2904) or a question/pushback read from '?'/interrogatives (R2994). `answered`: False
     for a cancel, whose reason is not an answer to the options. `items`: the board (kept for callers)."""
     if answered and _unpicked(q, ans) and q.get('allow'):   # R7096 A: typed words with Allow changes ticked
-        return ('', 'the user wrote their own answer instead of an option and ticked Allow changes: do what they '
-                'wrote (only the part they agreed to), no need to ask again')
+        return ('', TEXT('reply.own-answer-allowed'))
     if answered and _unpicked(q, ans):
-        return ('discuss', 'the user picked none of the options and wrote their own reply: treat it as a call for '
-                'another round of discussion, not a decision -- respond to what they wrote, then ask again with new '
-                'options (`ab post --to user ... --option ...`) and wait; change nothing until they pick one')
+        return ('discuss', TEXT('reply.discuss'))
     if _looks_like_question(ans):
-        return ('question', 'this reply reads like a question/pushback, not a decision: answer it (continue the '
-                'thread / post a follow-up), do not treat the line as settled')
+        return ('question', TEXT('reply.question'))
     return ('', '')
 
 
@@ -182,4 +180,4 @@ def _posix(p):
     return p.replace('\\', '/') if p else p
 
 
-ENDED_WITH_HOST = '随宿主进程结束（守护进程不在时）'   # R464: the user's wording; shown as the stop reason
+ENDED_WITH_HOST = TEXT('ended-with-host')   # R464: the user's wording; shown as the stop reason
