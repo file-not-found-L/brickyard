@@ -99,6 +99,28 @@
   <div id="settings-body" class="setdoc"></div>
 </aside>
 
+<!-- R16742: shown instead of the console when the server does not know this browser (401): ask to register it -->
+<section id="enroll" hidden aria-label="Register this device">
+  <form id="enroll-form" class="famform">
+    <h2>Register this device</h2>
+    <p id="enroll-why" class="small muted"></p>
+    <div id="enroll-fields" class="famform">
+      <label>Your name (letters, digits, . _ -)
+        <input type="text" id="enroll-name" maxlength="40" placeholder="alice" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      </label>
+      <label>This device's name
+        <input type="text" id="enroll-device" maxlength="40" placeholder="phone" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+      </label>
+      <label id="enroll-code-row" hidden>Code (8 characters, from the board's owner)
+        <input type="text" id="enroll-code" maxlength="16" placeholder="ABCD2345" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      </label>
+      <button type="submit" class="primary" id="enroll-send">Ask to be let in</button>
+    </div>
+    <p id="enroll-msg" role="status" aria-live="polite"></p>
+    <button type="button" class="ghost" id="enroll-again" hidden>Forget this request</button>
+  </form>
+</section>
+
 <dialog id="fam-dlg" aria-label="New plan family">
   <form id="fam-form" class="famform">
     <h2>New plan family</h2>
@@ -124,6 +146,9 @@
     </label>
     <label class="small">Your name on that board (letters, digits, . _ -)
       <input type="text" id="join-name" maxlength="40" placeholder="alice" autocomplete="off" spellcheck="false" required>
+    </label>
+    <label class="small">This computer's name, as the owner sees it (optional)
+      <input type="text" id="join-device" maxlength="40" placeholder="laptop" autocomplete="off" spellcheck="false">
     </label>
     <p class="small muted">The owner approves the request; this page then gets your member token by itself and lists the shared board in the family list (top left) as "&lt;family&gt; · shared".</p>
     <div class="row">

@@ -366,10 +366,16 @@ the owner's own page, never on one opened with a member token):
 - **Code** with Copy and New code (the old code stops working at once). Send the code to whoever should join; they
   apply at the fixed public address `https://ftttank.taile0c8dd.ts.net` with the code and a name
   (`POST /api/join/apply`, at most 20 waiting).
-- **Waiting for you**: each request's name and age, Approve / Reject. While any wait, the ⚙ button has a red dot
-  and its tooltip says how many; a new one also shows a toast. Approved ones that have not collected their
-  token yet are listed under them (the token is made when they collect it, `POST /api/join/claim`, once).
-- **Members**: active members with Revoke (after a confirm; the token stops working at once).
+- **Waiting for you**: each request's name, device, way in (your Tailscale network / public address) and age. Let it
+  in as **My own device** or as a member (**New member**, or **Device of member X** when that name is a member
+  already: it adds a device to X, so check that it is really theirs), or Reject; nothing is picked for you. A request
+  from the public address cannot be your own device. While any wait, the ⚙ button has a red dot and its tooltip says
+  how many; a new one also shows a toast. One nobody answers is gone after 3 days. Approved ones that have not
+  collected their token yet are listed under them, with Take back (the token is made when they collect it,
+  `POST /api/join/claim`, once).
+- **You** and **Members**: the devices by person, yours first (this computer on top; it cannot be revoked). Each shows
+  when it was added, last used (to the hour) and expires, with its own Revoke (after a confirm; it stops working at
+  once). A member also has Revoke all.
 - **Tailscale Funnel**: on / off / unknown, read from `tailscale funnel status`. The daemons turn it on while any
   family on this machine is shared. When it is not on, the section shows the command to type on this machine, e.g.
   `tailscale funnel --bg 8765`.
@@ -392,6 +398,15 @@ has three states, and the daemons keep it at the one the switches ask for (at th
 - The section says in one sentence what is missing: Tailscale not installed, not signed in, not connected, or HTTPS
   certificates off in your tailnet. Put it right, then **Try again**.
 - Revoking your last device does not turn it off; only you do.
+
+Registering a device from its browser (R16742): open the console's address on it. When the console does not know that
+browser, the page asks for your name and the device's name, sends the request and waits; once approved it keeps the
+token in that browser and opens the board (`?family=<name>` picks the family, none = the console's own). Over your
+Tailscale network no code is needed and sharing may be off (My devices is then what keeps the address open): approving
+on the computer is the check, with at most 10 such requests waiting, 3 from one device. From the public address the
+page also asks for the code. Which way a request
+came is decided in `brickyard/reqroute.py`. A browser holds one token per family; a closed page goes on waiting when
+it is opened again.
 
 Where things live (R9045, R11095-1, R11547-1, R12045). Code lives in each code repository, knowledge and family
 skills in a separate knowledge repository (the plan folder's `.brickyard/`), both on the owner's machine with the

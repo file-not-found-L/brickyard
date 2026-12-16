@@ -335,7 +335,15 @@ a.cardref.reftitle:hover { text-decoration: underline dotted; }
 .adapter-row select, .adapter-row input { flex: 1; min-width: 0; }
 .adapter-pick + .adapter-pick { margin-top: 10px; }
 /* R8635-2: Cooperate section; the ⚙ button's red dot while join requests wait */
-.coop-row { margin: 3px 0; }
+.coop-row { margin: 3px 0; flex-wrap: wrap; }
+.coop-dev { margin-left: 14px; }
+.coop-ask { border-top: 1px solid var(--line); padding: 4px 0; }
+/* R16742: the registration page, alone on the screen; 16px fields: iOS zooms into smaller ones */
+#enroll { width: min(420px, 100%); margin: 0 auto; padding: 24px 16px; }
+#enroll[hidden], body.enrolling > .top, body.enrolling > .cols, body.enrolling > .drawer { display: none; }
+#enroll input, #enroll button { font-size: 16px; padding: 9px 10px; }
+#enroll [hidden] { display: none; }
+#enroll-msg { overflow-wrap: anywhere; }
 .coop-code { font-size: 15px; letter-spacing: 2px; }
 #btn-settings.has-dot { position: relative; }
 #btn-settings.has-dot::after { content: ''; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--err); }

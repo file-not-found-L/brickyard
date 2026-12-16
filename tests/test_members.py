@@ -16,6 +16,8 @@ from brickyard import members  # noqa: E402
 from test_ui import ServerBase  # noqa: E402
 
 FWD = {'X-Forwarded-For': '203.0.113.9'}   # what a tunnel (Tailscale Funnel) adds
+FUNNEL = dict(FWD, **{'Tailscale-Funnel-Request': '?1'})
+TAILNET = {'X-Forwarded-For': '100.101.102.103', 'X-Forwarded-Host': 'h.ts.net', 'Tailscale-User-Login': 'me@x'}
 
 
 class MembersFileTest(unittest.TestCase):
@@ -59,7 +61,7 @@ class MembersFileTest(unittest.TestCase):
         self.assertEqual((who['person'], who['device'], who['role'], who['local']), ('alice', '', 'member', False))
         self.assertEqual(members.check(self.f, 'abm_old'), 'alice')
         self.assertIsNone(members.check(self.f, 'abm_gone'))
-        self.assertEqual(self._raw(), before)                       # looking it up rewrites nothing
+        self.assertEqual(self._raw(), [dict(before[0], used=1e12), before[1]])     # R16742: only the last use is noted
         self.assertEqual(members.listing(self.f)[0]['id'], who['id'])
         members.add(self.f, 'alice', device='phone')
         self.assertTrue(members.revoke(self.f, id=who['id']))
@@ -471,7 +473,7 @@ class CooperateTest(ServerBase):
         self.assertEqual([r['name'] for r in st['pending']], ['alice'])
         # R8635-2: the owner's /api/state carries the count for the ⚙ red dot
         self.assertEqual(self.c.get('/api/state')[1]['cooperate'], {'enabled': True, 'pending': 1, 'switching': None})
-        self.coop('approve', id=rid)
+        self.coop('approve', id=rid, role='member')
         self.assertEqual(self.c.get('/api/state')[1]['cooperate']['pending'], 0)
         c, res, _ = self.claim(self.CRED)
         self.assertEqual((c, res['state'], res['name']), (200, 'approved', 'alice'))
@@ -503,7 +505,7 @@ class CooperateTest(ServerBase):
         c, res, _ = self.apply(code, 'bob')                              # server-made credential
         self.assertEqual(c, 200, res)
         cred = res['credential']
-        self.assertEqual(self.apply(code, 'bob', 'd' * 24)[0], 409)      # name already waiting
+        self.assertEqual(self.apply(code, 'eve', cred)[0], 409)          # one credential, one request
         self.assertEqual(self.apply(code, 'user', 'd' * 24)[0], 400)
         self.assertEqual(self.apply(code, 'x' * 41, 'd' * 24)[0], 400)   # name too long
         self.assertEqual(self.apply(code, 'eve', 'short')[0], 400)
@@ -524,6 +526,133 @@ class CooperateTest(ServerBase):
         for i in range(members.MAX_PENDING):
             self.assertEqual(self.apply(code, f'p{i}', f'{i:02d}' * 12)[0], 200)
         self.assertEqual(self.apply(code, 'late', 'z' * 24)[0], 429)
+
+    # ---- R16742 (R16611-13): registering a device from its own browser
+    def register(self, name, device, cred, headers=TAILNET, **body):
+        return self.c.post('/api/join/apply', dict(body, name=name, device=device, credential=cred), headers=headers)
+
+    def collect(self, cred, headers=TAILNET):
+        c, res, _ = self.claim(cred, headers)
+        self.assertEqual((c, res['state']), (200, 'approved'), res)
+        return res
+
+    def test_own_device_over_the_tailnet_needs_no_code(self):
+        info = lambda h: {k: v for k, v in self.c.post('/api/join/info', headers=h)[1].items() if k != 'ok'}  # noqa: E731
+        self.assertEqual(info(TAILNET), {'via': 'tailnet', 'code_needed': False})
+        self.assertEqual(info(FUNNEL), {'via': 'public', 'code_needed': True})
+        c, res, _ = self.register('sam', 'phone', self.CRED)            # sharing is off, no family named
+        self.assertEqual((c, res['family']), (200, 'fam'), res)
+        p = self.c.get('/api/cooperate')[1]['pending'][0]
+        self.assertEqual([p[k] for k in ('name', 'device', 'via', 'addr', 'existing', 'may_be_owner')],
+                         ['sam', 'phone', 'tailnet', '100.101.102.103', None, True])
+        self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': p['id']})[0], 400)    # no default role
+        self.coop('approve', id=p['id'], role='owner')
+        peek = self.c.post('/api/join/claim', {'credential': self.CRED, 'peek': True}, headers=TAILNET)[1]
+        self.assertEqual((peek['state'], 'token' in peek), ('approved', False))
+        self.assertEqual(self.claim(self.CRED, FUNNEL)[0], 403)          # an owner's token never leaves the tailnet
+        res = self.collect(self.CRED)
+        self.assertEqual(res['role'], 'owner')
+        who = members.identify(self.fdir, res['token'])
+        self.assertEqual((who['person'], who['device'], who['role'], who['local']),
+                         (members.OWNER, 'phone', 'owner', False))
+        st = self.c.get('/api/cooperate')[1]
+        self.assertEqual([(d['id'] == members.LOCAL_ID, d['device']) for d in st['owner']['devices']],
+                         [(True, ''), (False, 'phone')])
+        self.assertTrue(st['owner']['devices'][1]['used'])               # collecting the token is its first use
+        self.assertEqual(st['members'], [])
+        self.assertEqual(self.c.post('/api/cooperate', {'op': 'revoke', 'id': members.LOCAL_ID})[0], 400)
+        self.coop('revoke', id=who['id'])
+        self.assertIsNone(members.identify(self.fdir, res['token']))
+
+    def test_public_request_needs_the_code_and_is_never_the_owner(self):
+        for h in (FUNNEL, FWD, dict(TAILNET, **{'CF-Connecting-IP': '1.2.3.4'}),
+                  {'X-Forwarded-For': '100.101.102.103, 203.0.113.9'}, {'Host': 'evil.example'}):
+            self.assertEqual(self.register('eve', 'pc', self.CRED, h)[0], 403, h)
+        code = self.coop('enable')['code']
+        self.assertEqual(self.register('eve', 'pc', self.CRED, FUNNEL)[0], 403)
+        self.assertEqual(self.register('eve', 'pc', self.CRED, TAILNET, code='ZZZZZZZZ')[0], 403)   # sent: must be right
+        c, res, _ = self.register('eve', 'pc', self.CRED, FUNNEL, code=code)
+        self.assertEqual(c, 200, res)
+        self.assertFalse(self.c.get('/api/cooperate')[1]['pending'][0]['may_be_owner'])
+        c, err, _ = self.c.post('/api/cooperate', {'op': 'approve', 'id': res['id'], 'role': 'owner'})
+        self.assertEqual(c, 400)
+        self.assertIn('public address', err['error'])
+        self.coop('approve', id=res['id'], role='member')
+        self.assertEqual(members.check(self.fdir, self.collect(self.CRED, FUNNEL)['token']), 'eve')
+
+    def test_second_device_of_a_member_and_one_revoked(self):
+        first = members.add(self.fdir, 'alice', device='pc')
+        c, res, _ = self.register('Alice', 'phone', self.CRED)
+        self.assertEqual((c, sorted(res)), (200, ['family', 'id', 'ok']))      # nothing says the name exists
+        self.assertEqual(self.c.get('/api/cooperate')[1]['pending'][0]['existing'], 'alice')
+        self.coop('approve', id=res['id'], role='member')
+        got = self.collect(self.CRED)
+        self.assertEqual(members.check(self.fdir, got['token']), 'alice')
+        st = self.c.get('/api/cooperate')[1]
+        self.assertEqual([(m['name'], [d['device'] for d in m['devices']]) for m in st['members']],
+                         [('alice', ['pc', 'phone'])])
+        # a device name in use is refused when approving, and told to the owner only
+        c, res, _ = self.register('alice', 'PC', 'd' * 24)
+        self.assertEqual(c, 200)
+        c, err, _ = self.c.post('/api/cooperate', {'op': 'approve', 'id': res['id'], 'role': 'member'})
+        self.assertEqual(c, 400)
+        self.assertIn('already has a device', err['error'])
+        self.coop('revoke', id=next(d['id'] for d in st['members'][0]['devices'] if d['device'] == 'pc'))
+        self.assertIsNone(members.check(self.fdir, first))
+        self.assertEqual(members.check(self.fdir, got['token']), 'alice')
+
+    def test_older_console_without_a_device_name_still_joins(self):
+        code = self.coop('enable')['code']
+        members.add(self.fdir, 'alice')
+        for cred in ('e' * 24, 'f' * 24):
+            rid = self.apply(code, 'alice', cred)[1]['id']
+            self.coop('approve', id=rid, role='member')
+        for cred in ('e' * 24, 'f' * 24):
+            self.assertEqual(members.check(self.fdir, self.collect(cred, FWD)['token']), 'alice')
+        names = [m['device'] for m in members.listing(self.fdir)]
+        self.assertEqual((len(set(names)), names[0]), (3, ''))
+
+    @unittest.skipUnless(shutil.which('node'), 'node not installed')
+    def test_page_offers_own_device_only_from_inside_the_tailnet(self):
+        """Runs the real app.js functions: the choice per request, and what each device row offers."""
+        import re
+        import subprocess
+        with open(os.path.join(os.path.dirname(HERE), 'src', 'brickyard', 'ui', 'static', 'app.js'), encoding='utf-8') as fh:
+            js = fh.read()
+        part = js[js.index('const COOP_VIA'):js.index("// R14501: a member's executor as")]
+        run = ("const esc = s => String(s), age = t => 'T', badge = t => t;" + part + ';process.stdout.write(JSON.stringify(['
+               "coopAsk({id: 'a', name: 'sam', device: 'phone', via: 'tailnet', may_be_owner: true, existing: null}),"
+               "coopAsk({id: 'b', name: 'alice', device: 'pc', via: 'public', may_be_owner: false, existing: 'alice'}),"
+               "coopDevice({id: 'local'}, 'your'), coopDevice({id: 'x', device: 'phone', used: 1, expires: 1}, 'your')]))")
+        r = subprocess.run(['node', '-e', run], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        mine, theirs, here, phone = json.loads(r.stdout)
+        roles = lambda h: re.findall(r'data-role="(\w+)"', h)                # noqa: E731
+        self.assertEqual((roles(mine), roles(theirs)), (['owner', 'member'], ['member']))
+        self.assertIn('adds this device to alice', theirs)
+        self.assertNotIn('<button', here)
+        self.assertIn('data-op="revoke" data-id="x"', phone)
+
+    def test_approval_taken_back_before_the_token_is_collected(self):
+        rid = self.register('sam', 'phone', self.CRED)[1]['id']
+        self.coop('approve', id=rid, role='owner')
+        self.assertEqual(self.c.get('/api/cooperate')[1]['approved'][0]['role'], 'owner')
+        self.coop('reject', id=rid)
+        self.assertEqual(self.claim(self.CRED, TAILNET)[1]['state'], 'rejected')
+
+    def test_requests_without_a_code_cannot_fill_the_list_and_expire(self):
+        src = lambda i: {'X-Forwarded-For': f'100.64.0.{i}'}                # noqa: E731
+        for i in range(members.MAX_PER_SOURCE):
+            self.assertEqual(self.register(f'p{i}', 'x', f'{i:02d}' * 12, src(1))[0], 200)
+        self.assertEqual(self.register('more', 'x', 'z' * 24, src(1))[0], 429)
+        for i in range(members.MAX_PER_SOURCE, members.MAX_OPEN_PENDING):
+            self.assertEqual(self.register(f'p{i}', 'x', f'{i:02d}' * 12, src(i + 10))[0], 200)
+        self.assertEqual(self.register('more', 'x', 'z' * 24, src(99))[0], 429)
+        code = self.coop('enable')['code']
+        self.assertEqual(self.apply(code, 'friend', self.CRED)[0], 200)     # a code still gets in
+        later = time.time() + members.PENDING_TTL_S
+        self.assertEqual(members.cooperate_status(self.fdir, now=later)['pending'], [])
+        self.assertEqual(members.claim(self.fdir, self.CRED, now=later)['state'], 'unknown')
 
     def test_owner_endpoints_refuse_remote(self):
         tok = members.add(self.fdir, 'alice')
@@ -804,7 +933,7 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertTrue(members._watching(self.jdir))
         pend = self.c.get('/api/cooperate')[1]['pending']
         time.sleep(0.5)                                   # most likely held on the host by now (R14876 covers not yet)
-        self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id']})[0], 200)
+        self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id'], 'role': 'member'})[0], 200)
         with members._WATCH:
             members._WATCH.wait_for(lambda: members.joining_status(self.jdir)['state'] != 'pending')
         self.assertEqual(members.joining_status(self.jdir)['state'], 'joined')
@@ -854,6 +983,21 @@ class JoinTwoConsolesTest(ServerBase):
         th.join()                                         # R15024: no deadline (R11189)
         self.assertEqual((got['res']['state'], got['res']['hold_s']), ('rejected', 25))
 
+    def test_a_held_claim_waits_without_writing(self):
+        """R16742: asking about a pending request changes nothing, so it writes nothing. Each look used to rewrite
+        cooperate.json, which counted as a change and woke the same held call at once: it spun instead of waiting."""
+        cred = 'w' * 32
+        members.apply(self.fdir, self.code(), 'wendy', cred)
+        looks = []
+
+        def look():
+            looks.append(1)
+            return members.claim(self.fdir, cred)
+        before = members._COOP_WRITES
+        self.assertEqual(members.held_claim(look, 1)['state'], 'pending')
+        self.assertLessEqual(len(looks), 3)
+        self.assertEqual(members._COOP_WRITES, before)
+
     def test_apply_approve_open(self):
         code = self.code()
         c, res = self.joining(op='apply', code=code, name='bob', url=self.host)
@@ -867,7 +1011,7 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertEqual(self.joining(op='apply', code=code, name='bob2', url=self.host)[0], 409)   # one at a time
         pend = self.c.get('/api/cooperate')[1]['pending']
         self.assertEqual([p['name'] for p in pend], ['bob'])
-        self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id']})[0], 200)
+        self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id'], 'role': 'member'})[0], 200)
         # R14876: the page's check waits only JOIN_CHECK_WAIT_S for the watcher to store the decision; a loaded
         # full suite can take longer. Wait for the watcher with no deadline (R11189), then check what is stored.
         with members._WATCH:
@@ -995,7 +1139,7 @@ class JoinTwoConsolesTest(ServerBase):
         jpush.look()                                                     # what moved before is told now
         hn, jn = len(hout), len(jout)
         pend = self.c.get('/api/cooperate')[1]['pending']
-        self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id']})[0], 200)
+        self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id'], 'role': 'member'})[0], 200)
         self.assertEqual(hupto(hn + 1)[hn], {'changed': True})
         self.assertEqual(jupto(jn + 1)[jn], {'changed': True})
         with members._WATCH:
@@ -1011,7 +1155,8 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertEqual(self.j.get('/api/state' + q)[0], 409)              # not joined yet: nothing goes out
         code = self.code()
         self.joining(op='apply', code=code, name='bob', url=self.host)
-        self.c.post('/api/cooperate', {'op': 'approve', 'id': self.c.get('/api/cooperate')[1]['pending'][0]['id']})
+        self.c.post('/api/cooperate', {'op': 'approve', 'id': self.c.get('/api/cooperate')[1]['pending'][0]['id'],
+                                       'role': 'member'})
         # R15024 (as R14876 at test_apply_approve_open): the check waits only JOIN_CHECK_WAIT_S for the watcher to
         # store the decision, too short under a loaded full suite: wait for it with no deadline (R11189) first
         with members._WATCH:

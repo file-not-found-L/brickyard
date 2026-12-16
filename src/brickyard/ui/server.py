@@ -75,15 +75,20 @@ the owner's (loopback). The page files are served to anyone (public code); what 
 carries `member=<name>` in its trigger record.
 
 R8635-1 (Cooperate, plan R8524; brickyard.members):
-GET  /api/cooperate   owner only: {enabled, code, public_url, pending, approved, members, funnel} (no hashes/tokens)
-POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke, id?, name?} owner only (remote: 403);
-                      R9104-1: enable/disable only record the request (`switching`), the daemon turns it
 GET  /api/own_devices  owner only, R16743: the "My devices" switch, one for this machine (members.own_devices_status):
                       {enabled, pending, state: public|lan|off|other|unknown, address, missing, url, last}
 POST /api/own_devices  {op: enable|disable} owner only, at this machine (remote: 403): records the wish, a daemon turns it
-POST /api/join/apply  {code, name, credential?}  no token: a join request to the family whose code matches
-POST /api/join/claim  {credential, family?, hold_s?}  no token: how it stands; the member token once after approval;
-                      R14214: with hold_s (<= 25) held while still pending, answered when the owner decides
+GET  /api/cooperate   owner only: {enabled, code, public_url, pending, approved, owner, members, funnel} (no
+                      hashes/tokens); R16742: owner.devices and each member's devices, one entry per token
+POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke, id?, name?, role?} owner only (remote: 403);
+                      R9104-1: enable/disable only record the request (`switching`), the daemon turns it;
+                      R16742: approve needs role owner | member
+POST /api/join/info   {} -> {via, code_needed}  no token: R16742, what the registration page must ask for
+POST /api/join/apply  {code?, name, device?, credential?, family?}  no token: a join request to the family whose code
+                      matches; R16742: over the tailnet without a code, to `family` (none: this console's own)
+POST /api/join/claim  {credential, family?, hold_s?, peek?}  no token: how it stands; the token once after approval;
+                      R14214: with hold_s (<= 25) held while still pending, answered when the owner decides;
+                      R16742: peek = say 'approved' without giving the token out
 
 R8635-3 (the applicant's side, members.joining_op; owner only, as every route outside MEMBER_POST):
 POST /api/joining     {op: apply, code, name, url?} -> send a join request to the host (url default
@@ -150,7 +155,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import boardclient, boardsvc, boardview, gitserve, identity, members, memberhome, memberwork, wakeup
+from .. import boardclient, boardsvc, boardview, gitserve, identity, members, memberhome, memberwork, \
+    reqroute, wakeup
 from ..board import ITEM_ID_RE, BoardError, reader_of, split_family_id
 from ..control.common import is_family, paths
 from ..daemon.registry import runtime_dir
@@ -170,10 +176,6 @@ STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.
 STATE_MAX_AGE = 5.0
 PEEK_WORKERS = 3   # R15248: Families.peeks' calls to the board service side by side (its listen queue holds 5)
 LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
-# R8369: a tunnel (Tailscale Funnel/serve, cloudflared) or reverse proxy adds one of these; any of them = remote
-PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'X-Real-IP', 'Tailscale-Funnel-Request',
-                 'Tailscale-User-Login', 'CF-Connecting-IP',
-                 'X-AB-Member')   # R9179: a member's runner names itself remote (it then needs its token)
 MEMBER_GET = {'/api/state', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
               '/api/workloads', '/api/events'}
 MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
@@ -181,9 +183,9 @@ MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
 # service (brickyard.boardsvc, answered here while it is down); a member token, or the owner token at loopback (the
 # owner without a token still gets 403). The owner assigns a card with POST /api/assign {id, member}.
 MEMBER_RUNNER = set(boardsvc.ROUTES)     # R14993: with /api/member/view (boardview), the service's alone
-# R8635-1: the two Cooperate calls anyone may make without a token (the join code / credential is the check),
+# R8635-1: the Cooperate calls anyone may make without a token (the join code / credential / approval is the check),
 # and the owner's Cooperate controls, refused to any remote caller (403) even with a member token
-JOIN_PUBLIC = {'/api/join/apply', '/api/join/claim'}
+JOIN_PUBLIC = {'/api/join/info', '/api/join/apply', '/api/join/claim'}
 JOIN_MAX_BODY = 4096
 RUNNER_VIEWS = {'/api/runner/sessions', '/api/runner/attach', '/api/runner/steps'}   # R14736
 OWNER_ONLY = {'/api/cooperate', '/api/own_devices', '/api/runner'} | RUNNER_VIEWS
@@ -789,15 +791,15 @@ def make_handler(fams):
                 os.path.normcase(os.path.dirname(os.path.abspath(home)))
             return app.fdir if beside else home
 
+        def _via(self):
+            """R16742: which way this request came in (reqroute.way_in): local | tailnet | public | other."""
+            return reqroute.way_in(self.headers, self.client_address[0] if self.client_address else '',
+                                   self._host_ok())
+
         def _is_remote(self):
             """R8369: not the owner at this machine: a proxy/tunnel header, a peer that is not loopback, or a Host
             that is not loopback / the bound host (Tailscale Funnel connects from 127.0.0.1 with the public Host)."""
-            if any(self.headers.get(h) is not None for h in PROXY_HEADERS):
-                return True
-            peer = str(self.client_address[0] if self.client_address else '')
-            if not (peer.startswith('127.') or peer in ('::1', '::ffff:127.0.0.1')):
-                return True
-            return not self._host_ok()
+            return self._via() != 'local'
 
         def _member(self, family):
             """R8369: -> (member name, None) or (None, (http code, message)) for a remote request."""
@@ -1168,20 +1170,31 @@ def make_handler(fams):
             self._err(code, msg)
 
         def _join(self, path, body):
-            """R8635-1: apply {code, name, credential?} -> {id, family, credential?}; claim {credential, family?}
-            -> {state, name?, token? (once, after approval), family, url}. The family is the one whose code
-            matches (apply) or that holds the credential (claim), among the families this console serves."""
+            """R8635-1: apply {code?, name, device?, credential?, family?} -> {id, family, credential?}; claim
+            {credential, family?, hold_s?, peek?} -> {state, name?, role?, token? (once, after approval), family,
+            url}. The family is the one whose code matches (apply) or that holds the credential (claim), among the
+            families this console serves. R16742: over the tailnet no code is needed: the family is then the one
+            named, else this console's own. info {} -> {via, code_needed}: what the registration page must ask."""
+            via = self._via()
+            if path == '/api/join/info':
+                return {'via': via, 'code_needed': members.needs_code(via)}
             fam_dirs = [(n, d) for n, d in fams.listing()]
             if path == '/api/join/apply':
-                code, name = str(body.get('code') or ''), body.get('name')
-                hit = next(((n, d) for n, d in fam_dirs if members.code_matches(d, code)), None)
-                if hit is None:
-                    raise members.MemberError('wrong code, or cooperate is off on that board', 403)
-                app = fams.get(hit[0])
+                code, name, device = str(body.get('code') or '').strip(), body.get('name'), body.get('device')
+                if code or members.needs_code(via):
+                    hit = next((n for n, d in fam_dirs if members.code_matches(d, code)), None)
+                    if hit is None:
+                        raise members.MemberError('wrong code, or cooperate is off on that board', 403)
+                    app = fams.get(hit)
+                else:
+                    app = fams.get(body.get('family') or None)
+                    hit = next((n for n, d in fam_dirs if os.path.normcase(d) == os.path.normcase(app.fdir)),
+                               os.path.basename(app.fdir))
                 with app.lock:
                     res = members.apply(app.fdir, code, name if isinstance(name, str) else '',
-                                        body.get('credential'), app.now)
-                return dict(res, family=hit[0])
+                                        body.get('credential'), app.now, device if isinstance(device, str) else '',
+                                        via, reqroute.tailnet_addr(self.headers) if via == 'tailnet' else None)
+                return dict(res, family=hit)
             cred = body.get('credential')
             want = body.get('family')
             for n, d in fam_dirs:
@@ -1191,7 +1204,7 @@ def make_handler(fams):
 
                 def look():
                     with app.lock:
-                        return members.claim(app.fdir, cred, app.now)
+                        return members.claim(app.fdir, cred, app.now, peek=bool(body.get('peek')), via=via)
                 res = members.held_claim(look, members.join_hold_s(body))   # R14214: held while pending
                 return dict(res, family=n, url=members.PUBLIC_URL)
             return {'state': 'unknown', 'url': members.PUBLIC_URL}
@@ -1316,7 +1329,8 @@ def make_handler(fams):
             if u.path == '/api/joining':   # R8635-3: talks to another console: not under this family's lock
                 def joining():
                     jf = fams.get(fam)
-                    res = members.joining_op(jf.fdir, g('op', ''), g('code'), g('name'), g('url'), jf.now)
+                    res = members.joining_op(jf.fdir, g('op', ''), g('code'), g('name'), g('url'), jf.now,
+                                             g('device'))
                     self._send(200, dict(res, ok=True))
                 return self._guard(joining)
             if u.path == '/api/own_devices':   # R16743: asks tailscale: not under this family's lock either
@@ -1366,7 +1380,8 @@ def make_handler(fams):
                 '/api/pause': lambda: actions.pause_family(f, app.now),
                 '/api/terminate': lambda: actions.terminate_family(f, app.now),
                 '/api/start': lambda: actions.start_family(f, app.now, g('resume') is not False),
-                '/api/cooperate': lambda: members.cooperate_op(f, g('op', ''), g('id'), g('name'), app.now),
+                '/api/cooperate': lambda: members.cooperate_op(f, g('op', ''), g('id'), g('name'), app.now,
+                                                                g('role')),
                 '/api/assign': lambda: actions.assign(f, g('id', ''), g('member'), app.now),   # R9163
             }
             fn = routes.get(u.path)

@@ -7,7 +7,7 @@ of a member of the family it asks about. The owner on the host itself (loopback,
 
 Files (under `_runtime/`, never in git):
 - `_runtime/members.json`: {"members": [{"id", "name" (the person), "device", "role", "sha256", "created",
-  "expires", "revoked"?}]}, one row per token (R16738). Only the token's SHA-256 is kept; the token itself is
+  "used"? (last use, R16742), "expires", "revoked"?}]}, one row per token (R16738). Only the token's SHA-256 is kept; the token itself is
   printed once by `add`. A revoked row stays listed (who sent what stays readable). A row from before R16738 has
   no id / device / role / expires: a member's, device unnamed, never expires, id derived from its hash.
 - `_runtime/coordinator.json`: this family's coordinator address on this terminal:
@@ -30,6 +30,7 @@ import sys
 import threading
 import time
 
+from . import reqroute
 from .lock import FileLock, LockTimeout
 
 NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,39}')
@@ -125,12 +126,13 @@ def _expired(r, now):
 
 
 def listing(fdir, now=None):
-    """-> [{id, name, device, role, created, expires, expired, revoked}], one per token (no hashes): a person with
-    two devices is there twice (people() for names). This computer's own owner token (LOCAL_ID) is not a row."""
+    """-> [{id, name, device, role, created, used, expires, expired, revoked}], one per token (no hashes): a person
+    with two devices is there twice (people() for names). `used`: last use, to RENEW_EVERY_S; None = none noted yet.
+    This computer's own owner token (LOCAL_ID) is not a row."""
     now = time.time() if now is None else now
     return [{'id': _row_id(r), 'name': r.get('name'), 'device': r.get('device') or '', 'role': _role(r),
-             'created': r.get('created'), 'expires': r.get('expires'), 'expired': _expired(r, now),
-             'revoked': r.get('revoked')} for r in _rows(fdir)]
+             'created': r.get('created'), 'used': r.get('used'), 'expires': r.get('expires'),
+             'expired': _expired(r, now), 'revoked': r.get('revoked')} for r in _rows(fdir)]
 
 
 def people(fdir):
@@ -218,10 +220,11 @@ def _check_device(device, role):
     return device
 
 
-def add(fdir, name, now=None, device='', role='member'):
+def add(fdir, name, now=None, device='', role='member', collected=False):
     """A new token for one device of person `name`; -> the token (shown only now). role: 'member'; 'owner' (another
     device of the owner: name = OWNER); 'executor' (a machine; name = whom it works for, a member or OWNER).
-    Refused while that person has a usable token of this role under the same device name (revoke it first)."""
+    Refused while that person has a usable token of this role under the same device name (revoke it first).
+    `collected`: the device itself is asking (claim), which is its first use."""
     if role not in PREFIXES:
         raise MemberError(f'role must be one of {", ".join(PREFIXES)}')
     if role == 'owner' and name != OWNER:
@@ -240,7 +243,8 @@ def add(fdir, name, now=None, device='', role='member'):
             raise MemberError(f'{name} already has a token for the device {device!r} (revoke it first)' if device else
                               f'{name} is already a member (name another device, or revoke first to issue a new token)')
         rows.append({'id': secrets.token_hex(6), 'name': name, 'device': device, 'role': role, 'sha256': _hash(token),
-                     'created': now, 'expires': None if role == 'executor' else now + IDLE_S})
+                     'created': now, 'expires': None if role == 'executor' else now + IDLE_S,
+                     **({'used': now} if collected else {})})
         _write(path, {'members': rows})
     return token
 
@@ -267,14 +271,17 @@ def revoke(fdir, name=None, now=None, id=None):
 
 
 def _renew(fdir, rid, now):
-    """A use of token `rid` moves its expiry on. A failed write never fails the call: the next use tries again."""
+    """A use of token `rid`: note when, and move its expiry on if it has one. A failed write never fails the call:
+    the next use tries again."""
     path = members_path(fdir)
     try:
         with FileLock(path + '.lock', timeout=1.0):
             rows = _rows(fdir)
             for r in rows:
-                if _row_id(r) == rid and not r.get('revoked') and r.get('expires') is not None:
-                    r['expires'] = max(r['expires'], now + IDLE_S)
+                if _row_id(r) == rid and not r.get('revoked'):
+                    r['used'] = now
+                    if r.get('expires') is not None:
+                        r['expires'] = max(r['expires'], now + IDLE_S)
                     _write(path, {'members': rows})
                     return
     except (OSError, LockTimeout):
@@ -300,7 +307,7 @@ def identify(fdir, token, now=None):
     if r is None or r.get('revoked') or _expired(r, now) or _role(r) not in PREFIXES \
             or not token.startswith(PREFIXES[_role(r)]):
         return None
-    if r.get('expires') is not None and now + IDLE_S - r['expires'] >= RENEW_EVERY_S:
+    if now - (r.get('used') or r.get('created') or 0) >= RENEW_EVERY_S:
         _renew(fdir, _row_id(r), now)
     return {'person': r.get('name'), 'device': r.get('device') or '', 'role': _role(r), 'id': _row_id(r),
             'local': False}
@@ -410,12 +417,21 @@ def local(fdir):
 # (code + name + a secret credential of their own) through the public address; the owner approves or rejects;
 # the applicant then claims its member token with the same credential, once. No registry (R8195's Cloudflare
 # step is not needed): the address is this fixed Tailscale Funnel name, and the code names the family.
-#   _runtime/cooperate.json: {"enabled", "code", "requests": [{"id", "name", "sha256" (of the credential),
-#                              "created", "state": pending|approved|rejected|claimed, "decided"?}]}
+# R16742: every device registers this way, the owner's other ones too. A request over the owner's tailnet needs no
+# code and no sharing (approving on the computer is the check); the owner picks the role when approving: 'owner' (a
+# device of the owner's; never for a request from the public address) or 'member' (the person of that name, new or
+# not). An unanswered request is gone after PENDING_TTL_S.
+#   _runtime/cooperate.json: {"enabled", "code", "requests": [{"id", "name", "device", "via" (reqroute.way_in; none:
+#                              from before R16742, by code), "addr"? (the tailnet address), "sha256" (of the
+#                              credential), "created", "state": pending|approved|rejected|claimed, "decided"?,
+#                              "role"?, "person"? (both set on approval)}]}
 PUBLIC_URL = 'https://ftttank.taile0c8dd.ts.net'
 CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'   # no 0/O, 1/I/L: read aloud or typed from a chat
 CODE_LEN = 8
 MAX_PENDING = 20
+MAX_OPEN_PENDING = 10   # of those, without a code: requests with a code always have room left
+MAX_PER_SOURCE = 3      # waiting requests without a code from one device's address
+PENDING_TTL_S = 3 * 86400
 KEEP_DECIDED = 100      # rejected / claimed requests kept (newest), so a late claim still gets its answer
 CRED_MIN, CRED_MAX = 16, 200
 FUNNEL_TTL = 30.0       # seconds a `tailscale funnel status` answer is reused (it is a subprocess)
@@ -426,10 +442,14 @@ def cooperate_path(fdir):
     return os.path.join(_runtime(fdir), 'cooperate.json')
 
 
-def _coop(fdir):
+def _coop(fdir, now=None):
+    """The file, without the requests nobody answered within PENDING_TTL_S (the next write drops them for good)."""
+    now = time.time() if now is None else now
     c = _read(cooperate_path(fdir), {})
     reqs = c.get('requests')
-    c['requests'] = [r for r in reqs if isinstance(r, dict)] if isinstance(reqs, list) else []
+    c['requests'] = [r for r in reqs if isinstance(r, dict) and not (
+        r.get('state') == 'pending' and now - (r.get('created') or 0) >= PENDING_TTL_S)] \
+        if isinstance(reqs, list) else []
     c['enabled'] = bool(c.get('enabled'))
     return c
 
@@ -442,12 +462,12 @@ def _norm_code(code):
     return re.sub(r'[\s-]', '', str(code or '')).upper()
 
 
-def _coop_update(fdir, fn):
+def _coop_update(fdir, fn, now=None):
     """Run fn(cooperate dict) under the file lock and save it; -> fn's result."""
     path = cooperate_path(fdir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with FileLock(path + '.lock'):
-        c = _coop(fdir)
+        c = _coop(fdir, now)
         res = fn(c)
         done = [r for r in c['requests'] if r.get('state') in ('rejected', 'claimed')]
         if len(done) > KEEP_DECIDED:
@@ -583,13 +603,22 @@ def _check_name(name):
         raise MemberError(f'{name!r} is reserved')
 
 
-def apply(fdir, code, name, credential=None, now=None):
-    """A request to join, sent without a token. -> {'id', 'credential'?} ('credential' only when the server made
-    it, i.e. none was sent: the applicant must keep it to claim). Refused: wrong code / sharing off, a bad or taken
-    name, more than MAX_PENDING pending, a credential that is too short or already used."""
-    if not code_matches(fdir, code):
+def needs_code(via):
+    """R16742: whether a join request that came this way (reqroute.way_in) must carry the Cooperate code."""
+    return via not in reqroute.TRUSTED
+
+
+def apply(fdir, code, name, credential=None, now=None, device='', via='public', addr=None):
+    """A request to register a device, sent without a token. -> {'id', 'credential'?} ('credential' only when the
+    server made it, i.e. none was sent: the applicant must keep it to claim). Refused: a wrong code / sharing off
+    (over the tailnet no code is needed; one that is sent must be right), a bad name, too many pending, a credential
+    that is too short or already used. R16742: that the name is a member's already is not told here (whoever asks
+    could probe names); the owner sees it at the request."""
+    code = _norm_code(code)
+    if (code or needs_code(via)) and not code_matches(fdir, code):
         raise MemberError('wrong code, or cooperate is off on that board', 403)
     _check_name(name)
+    device = _check_device(device, 'member')
     made = None
     if credential is None:
         credential = made = secrets.token_urlsafe(32)
@@ -598,36 +627,76 @@ def apply(fdir, code, name, credential=None, now=None):
     h = _hash(credential)
 
     def fn(c):
-        if not (c['enabled'] and c.get('code') and hmac.compare_digest(str(c['code']), _norm_code(code))):
+        if code and not (c['enabled'] and c.get('code') and hmac.compare_digest(str(c['code']), code)):
             raise MemberError('wrong code, or cooperate is off on that board', 403)
-        live = [r for r in c['requests'] if r.get('state') in ('pending', 'approved')]
         if any(r.get('sha256') == h for r in c['requests']):
             raise MemberError('that credential was already used: make a new one', 409)
-        if any(r.get('name', '').lower() == name.lower() for r in live) or \
-                any(m['name'].lower() == name.lower() and not m['revoked'] for m in listing(fdir)):
-            raise MemberError(f'the name {name} is taken on that board: pick another', 409)
-        if sum(r.get('state') == 'pending' for r in live) >= MAX_PENDING:
+        waiting = [r for r in c['requests'] if r.get('state') == 'pending']
+        no_code = [r for r in waiting if r.get('no_code')]
+        if len(waiting) >= MAX_PENDING or not code and (
+                len(no_code) >= MAX_OPEN_PENDING or sum(r.get('addr') == addr for r in no_code) >= MAX_PER_SOURCE):
             raise MemberError('too many requests are waiting on that board: try again later', 429)
         rid = secrets.token_hex(6)
-        c['requests'].append({'id': rid, 'name': name, 'sha256': h, 'created': now or time.time(),
-                              'state': 'pending'})
+        row = {'id': rid, 'name': name, 'device': device, 'via': via, 'sha256': h, 'created': now or time.time(),
+               'state': 'pending'}
+        if addr:
+            row['addr'] = addr
+        if not code:
+            row['no_code'] = True
+        c['requests'].append(row)
         return rid
-    rid = _coop_update(fdir, fn)
+    rid = _coop_update(fdir, fn, now)
     return dict({'id': rid}, **({'credential': made} if made else {}))
 
 
-def decide(fdir, rid, approve_it, now=None):
-    """The owner approves or rejects a pending request. -> its name."""
+def _approved_as(r):
+    """An approved request's (person, role); one approved before R16742 has neither: a member of its own name."""
+    return r.get('person') or r.get('name'), r.get('role') or 'member'
+
+
+def _member_named(fdir, c, name):
+    """R16742: the member a request under `name` would add a device to (any case), else None: a current member, or
+    one approved whose token is not collected yet."""
+    have = people(fdir) | {_approved_as(r)[0] for r in c['requests']
+                           if r.get('state') == 'approved' and _approved_as(r)[1] == 'member'}
+    return next((p for p in sorted(have) if p.lower() == str(name or '').lower()), None)
+
+
+def may_be_owner(r):
+    """R16742 (R16611-9): an owner's token works only inside the tailnet, so a request from outside cannot get one."""
+    return not needs_code(r.get('via') or 'public')
+
+
+def decide(fdir, rid, approve_it, now=None, role=None):
+    """The owner answers a request. Approving needs `role`: 'owner' (a device of the owner's) or 'member' (a device
+    of the member of that name, new or not: R16742). Rejecting also takes back an approval whose token is not
+    collected yet. -> the request's name."""
     def fn(c):
         r = next((r for r in c['requests'] if r.get('id') == rid), None)
-        if r is None or r.get('state') != 'pending':
+        if r is None or r.get('state') not in (('pending',) if approve_it else ('pending', 'approved')):
             raise MemberError(f'no pending request {rid}', 404)
-        if approve_it and any(m['name'] == r['name'] and not m['revoked'] for m in listing(fdir)):
-            raise MemberError(f'{r["name"]} is already a member: reject this one or revoke that member first')
+        if approve_it:
+            if role not in ('owner', 'member'):
+                raise MemberError("say whose device it is: role 'owner' (your own) or 'member'")
+            if role == 'owner' and not may_be_owner(r):
+                raise MemberError('this request came from the public address: it can only be a member\'s device '
+                                  '(your own devices register over your Tailscale network)')
+            person = OWNER if role == 'owner' else _member_named(fdir, c, r['name']) or r['name']
+            taken = {str(m['device']).lower() for m in listing(fdir, now) if m['name'] == person
+                     and m['role'] == role and not m['revoked'] and not m['expired']}
+            taken |= {str(x.get('device') or '').lower() for x in c['requests']
+                      if x.get('state') == 'approved' and _approved_as(x) == (person, role)}
+            device = r.get('device') or ''
+            if device and device.lower() in taken:
+                raise MemberError(f'{"you already have" if role == "owner" else person + " already has"} a device '
+                                  f'called {device!r}: revoke that one first, or reject this request')
+            if not device and (role == 'owner' or '' in taken):     # an older console sends no device name
+                device = f'device {rid[:4]}'
+            r.update(person=person, role=role, device=device)
         r['state'] = 'approved' if approve_it else 'rejected'
         r['decided'] = now or time.time()
         return r['name']
-    return _coop_update(fdir, fn)
+    return _coop_update(fdir, fn, now)
 
 
 def find_credential(fdir, credential):
@@ -638,25 +707,38 @@ def find_credential(fdir, credential):
     return any(hmac.compare_digest(str(r.get('sha256') or ''), h) for r in _coop(fdir)['requests'])
 
 
-def claim(fdir, credential, now=None):
+def claim(fdir, credential, now=None, peek=False, via=None):
     """The applicant asks how its request stands. -> {'state': pending|rejected|claimed|unknown, 'name'?} or,
-    the first time after approval, {'state': 'approved', 'name', 'token'}: the member is added now and the token
-    is given only in this one answer (only its hash is kept)."""
+    the first time after approval, {'state': 'approved', 'name', 'role', 'token'}: the device is added now and the
+    token is given only in this one answer (only its hash is kept).
+    R16742: `peek` answers 'approved' without the token and changes nothing: a phone holds that call, so a
+    connection that dies while it sleeps loses no token; it then claims in one short call. `via` (reqroute.way_in):
+    an owner's token is not handed out over the public address. Nothing is written unless a token is given: a write
+    wakes every held call (_COOP_CHANGED), so a look that wrote woke itself and never waited."""
     if not isinstance(credential, str) or not credential:
         return {'state': 'unknown'}
     h = _hash(credential)
 
-    def fn(c):
+    def stands(c):
         r = next((r for r in c['requests'] if hmac.compare_digest(str(r.get('sha256') or ''), h)), None)
-        if r is None:
-            return {'state': 'unknown'}
-        if r.get('state') != 'approved':
-            return {'state': r.get('state'), 'name': r.get('name')}
-        token = add(fdir, r['name'], now)
+        return r, {'state': r.get('state'), 'name': r.get('name')} if r else {'state': 'unknown'}
+
+    r, res = stands(_coop(fdir, now))
+    if res['state'] != 'approved' or peek:
+        return res
+
+    def fn(c):
+        r, res = stands(c)
+        if res['state'] != 'approved':
+            return res
+        person, role = _approved_as(r)
+        if role == 'owner' and via is not None and needs_code(via):
+            raise MemberError('approved as the owner\'s own device: open this page over Tailscale to finish', 403)
+        token = add(fdir, person, now, device=r.get('device') or '', role=role, collected=True)
         r['state'] = 'claimed'
         r['claimed'] = now or time.time()
-        return {'state': 'approved', 'name': r['name'], 'token': token}
-    return _coop_update(fdir, fn)
+        return {'state': 'approved', 'name': r['name'] if role == 'owner' else person, 'role': role, 'token': token}
+    return _coop_update(fdir, fn, now)
 
 
 def _tailscale_exe():
@@ -947,14 +1029,31 @@ def _turn_entry(exe, port, want, was, sharing, run):
                 **({'url': url.group(0).rstrip('.,;)')} if url and got != want else {}))
 
 
-def cooperate_status(fdir):
-    """The owner's view: switch, code, address, pending / approved-not-claimed requests and members (no hashes,
-    no tokens), Funnel state."""
-    c = _coop(fdir)
+def _owner_devices(fdir):
+    """R16742: the owner's devices: this computer first (LOCAL_ID, not revocable), then the registered ones."""
+    try:
+        made = os.path.getmtime(owner_token_path(fdir))
+    except OSError:
+        made = None
+    here = {'id': LOCAL_ID, 'name': OWNER, 'device': '', 'role': 'owner', 'created': made, 'used': None,
+            'expires': None, 'expired': False, 'revoked': None}
+    return [here] + [r for r in listing(fdir) if r['name'] == OWNER]
+
+
+def cooperate_status(fdir, now=None):
+    """The owner's view: switch, code, address, pending / approved-not-claimed requests, the owner's devices and the
+    members with theirs (no hashes, no tokens), Funnel state. R16742: a pending row carries `existing` (the member
+    its name belongs to, or None) and `may_be_owner`."""
+    c = _coop(fdir, now)
 
     def row(r):
-        return {k: r.get(k) for k in ('id', 'name', 'created', 'decided')}
-    return {'enabled': c['enabled'], 'code': c.get('code') if c['enabled'] else None, 'public_url': PUBLIC_URL,
+        out = {k: r.get(k) for k in ('id', 'name', 'device', 'via', 'addr', 'role', 'created', 'decided')}
+        if r.get('state') == 'pending':
+            out.update(via=r.get('via') or 'public', existing=_member_named(fdir, c, r.get('name')),
+                       may_be_owner=may_be_owner(r))
+        return out
+    return {'owner': {'devices': _owner_devices(fdir)},
+            'enabled': c['enabled'], 'code': c.get('code') if c['enabled'] else None, 'public_url': PUBLIC_URL,
             'switching': switch_pending(fdir), 'last_switch': c.get('last_switch'),      # R9104-1
             'pending': [row(r) for r in c['requests'] if r.get('state') == 'pending'],
             'approved': [row(r) for r in c['requests'] if r.get('state') == 'approved'],
@@ -970,21 +1069,22 @@ def cooperate_brief(fdir):
             'switching': switch_pending(fdir)}          # R9104-1: the page redraws the section while it is set
 
 
-def cooperate_op(fdir, op, rid=None, name=None, now=None):
-    """POST /api/cooperate: enable | disable (R9104-1: a request the daemon carries out) | regen | approve | reject
-    (id) | revoke (name: all of that person's tokens; id: that one token). -> the new status."""
+def cooperate_op(fdir, op, rid=None, name=None, now=None, role=None):
+    """POST /api/cooperate: enable | disable (R9104-1: a request the daemon carries out) | regen | approve (id, role:
+    owner | member) | reject (id) | revoke (name: all of that person's tokens; id: that one token). -> the new
+    status."""
     if op in ('enable', 'disable'):
         request_switch(fdir, op, now)
     elif op == 'regen':
         regen(fdir)
     elif op in ('approve', 'reject'):
-        decide(fdir, rid or '', op == 'approve', now)
+        decide(fdir, rid or '', op == 'approve', now, role)
     elif op == 'revoke':
         if not revoke(fdir, name, now, id=rid):
             raise MemberError(f'no active token {rid}' if rid else f'no active member {name}')
     else:
         raise MemberError('op must be enable, disable, regen, approve, reject or revoke')
-    return cooperate_status(fdir)
+    return cooperate_status(fdir, now)
 
 
 # ------------------------------------------------------------------ joining another board (R8635-3, plan R8524)
@@ -1054,12 +1154,14 @@ def joining_status(fdir):
     return {k: j.get(k) for k in ('state', 'name', 'url', 'family', 'created', 'error') if j.get(k) is not None}
 
 
-def join_apply(fdir, code, name, url=None, now=None, post=None):
+def join_apply(fdir, code, name, url=None, now=None, post=None, device=''):
     """Send a join request to the host at `url` (default PUBLIC_URL). -> joining_status. Refused while a request
-    is waiting or this family is already joined (forget it first)."""
+    is waiting or this family is already joined (forget it first). `device`: what the host's owner sees this
+    computer listed as (R16742; may be empty: the host then names it)."""
     post = post or _post_json
     url = _check_host_url(url or PUBLIC_URL)
     _check_name(name)
+    device = _check_device(device, 'member')
     code = _norm_code(code)
     if not code:
         raise MemberError('the code: the 8 characters the board owner gave you')
@@ -1068,7 +1170,8 @@ def join_apply(fdir, code, name, url=None, now=None, post=None):
         raise MemberError('a join request is already waiting' if j['state'] == 'pending'
                           else f'already joined {j.get("url")}: leave it first', 409)
     cred = secrets.token_urlsafe(24)
-    status, res = post(url + '/api/join/apply', {'code': code, 'name': name, 'credential': cred})
+    status, res = post(url + '/api/join/apply', dict({'code': code, 'name': name, 'credential': cred},
+                                                            **({'device': device} if device else {})))
     if status != 200 or not res.get('id'):
         raise MemberError(res.get('error') or f'HTTP {status}', status if 400 <= status < 500 else 502)
     path = coordinator_path(fdir)
@@ -1221,11 +1324,12 @@ def join_forget(fdir):
             local(fdir)
 
 
-def joining_op(fdir, op, code=None, name=None, url=None, now=None):
+def joining_op(fdir, op, code=None, name=None, url=None, now=None, device=None):
     """POST /api/joining (the applicant's console, owner only): apply | check | forget. (R10564-6: no 'open': the
     shared board is an item in this console's family picker; the token never goes into a link.)"""
     if op == 'apply':
-        res = {'joining': join_apply(fdir, code, name if isinstance(name, str) else '', url, now)}
+        res = {'joining': join_apply(fdir, code, name if isinstance(name, str) else '', url, now,
+                                     device=device or '')}
         watch_join(fdir)       # R14214: hears the owner's decision when it is made
         return res
     if op == 'check':

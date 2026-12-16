@@ -354,7 +354,7 @@ function famPath(path) {
 const TOKEN = (() => {
   const m = /[#&]token=([^&]+)/.exec(location.hash);
   if (m) { store('token', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search); }
-  return store('token') || '';
+  return store('token.' + FAMILY) || store('token') || '';   // R16742: a registered device's token is one family's
 })();
 function authed(h) { return TOKEN ? Object.assign({ Authorization: 'Bearer ' + TOKEN }, h || {}) : (h || {}); }
 async function api(path, body) {
@@ -475,7 +475,9 @@ async function fetchState(force, signal) {
   if (r.status === 304) return null;
   let data = null;
   try { data = await r.json(); } catch (e) { data = { error: 'bad response (' + r.status + ')' }; }
+  if (r.status === 401) enrollShow();
   if (!r.ok) throw new Error(data && data.error || ('HTTP ' + r.status));
+  enrollHide();
   S.etag = r.headers.get('ETag');
   return data;
 }
@@ -501,6 +503,89 @@ async function refresh(force, signal) {
     S.lost = gone;
     $('#hstat').innerHTML = !gone ? `${badge('error', 'error')} ${esc(e.message)}` : lostLine();
   } finally { S.busy = false; }
+}
+
+// ------------------------------------------------------------------ registering this device (R16742)
+// The server answered 401: it does not know this browser. The page then asks for a name and a device name (and the
+// Cooperate code when the request comes from outside the owner's tailnet: /api/join/info says), sends a join request
+// with a credential made here, and waits for the owner's answer (held calls, so it shows at once). The credential
+// stays in this browser's storage, so a closed or reloaded page goes on waiting. Not for a shared board (its token
+// is kept by this machine's console).
+const ENROLL = { on: false, waiting: false };
+function enrollHide() {
+  if (!ENROLL.on || ENROLL.waiting) return;
+  ENROLL.on = false; $('#enroll').hidden = true; document.body.classList.remove('enrolling');
+}
+async function enrollShow() {
+  if (ENROLL.on || FAMILY.startsWith('shared:')) return;
+  ENROLL.on = true;
+  // a device let in to another family with a code from the bare address: that family is where it belongs
+  const went = !FAMILY && !store('enroll') && store('enrolled');
+  if (went) { gotoFamily(went); return; }
+  document.body.classList.add('enrolling'); $('#enroll').hidden = false;
+  $('#enroll-why').textContent = TOKEN ? 'This device has no access to this board (any more): it was revoked, or not used for 90 days. Ask again below.'
+    : 'This board does not know this device yet. Its owner approves the request on their computer.';
+  enrollForm('');
+  if (store('enroll')) return enrollWait();
+  try { $('#enroll-code-row').hidden = !(await api('/api/join/info', {})).code_needed; }
+  catch (e) { $('#enroll-code-row').hidden = false; }
+}
+// waiting = true: the request is on its way, only its state shows
+function enrollForm(msg, waiting) {
+  $('#enroll-fields').hidden = !!waiting; $('#enroll-again').hidden = !waiting;
+  $('#enroll-msg').textContent = msg;
+}
+async function enrollSend(e) {
+  e.preventDefault();
+  const name = $('#enroll-name').value.trim(), device = $('#enroll-device').value.trim(), code = $('#enroll-code').value.trim();
+  const cred = [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
+  store('probe', 1);
+  if (store('probe') !== 1) { enrollForm('This browser keeps no data for this page (a private window?), so it could not stay registered. Open it in a normal window.'); return; }
+  const btn = $('#enroll-send'); btn.disabled = true;
+  try {
+    const r = await api('/api/join/apply', Object.assign({ name, device, credential: cred, family: FAMILY || null }, $('#enroll-code-row').hidden ? {} : { code }));
+    store('enroll', { credential: cred, family: r.family, name, device });
+  } catch (err) { enrollForm(err.message); return; } finally { btn.disabled = false; }
+  enrollWait();
+}
+async function enrollWait() {
+  if (ENROLL.waiting) return;
+  ENROLL.waiting = true;
+  let pause = 2000;
+  const rest = ms => new Promise(ok => setTimeout(ok, ms));
+  try {
+    for (;;) {
+      const q = store('enroll');
+      if (!q) return;
+      const ask = { credential: q.credential, family: q.family };
+      try {
+        enrollForm(`Waiting for the owner to let "${q.device}" in (asked as ${q.name}). Keep this page open, or come back later.`, true);
+        // held with `peek`: a connection that dies while a phone sleeps loses no token; then one short call takes it
+        let r = await api('/api/join/claim', { ...ask, hold_s: 25, peek: true });
+        if (r.state === 'approved') r = await api('/api/join/claim', ask);
+        if (!store('enroll')) return;        // forgotten meanwhile
+        if (r.token) return enrolled(q, r.token);
+        pause = 2000;
+        if (r.state === 'pending') { if (!r.hold_s) await rest(5000); continue; }
+        store('enroll', null);
+        enrollForm({ rejected: 'The owner turned the request down.', claimed: 'The access was handed out once and did not arrive here: ask again, with another device name.' }[r.state]
+          || 'The request is gone (nobody answered it in time). Ask again.');
+        return;
+      } catch (err) {
+        enrollForm(`${err.message}. Trying again…`, true);
+        await rest(pause); pause = Math.min(pause * 2, 60000);
+      }
+    }
+  } finally { ENROLL.waiting = false; }
+}
+function enrolled(q, token) {
+  store('token.' + q.family, token); store('enroll', null);
+  if (!FAMILY) store('enrolled', q.family);
+  if (FAMILY === q.family) location.reload(); else gotoFamily(q.family);
+}
+async function enrollForget() {
+  if (!(await ask('Forget this request? The owner may still see it; you can send a new one.'))) return;
+  store('enroll', null); location.reload();
 }
 
 // ------------------------------------------------------------------ live update (R1816)
@@ -2232,8 +2317,8 @@ async function accountOp(op) {
   } catch (e) { toast(e.message, true); }
 }
 // R8635-2 (plan R8524): the Cooperate section — the owner shares this board. A switch, the 8-character code
-// (Copy / New code), join requests waiting (Approve / Reject), approved ones that have not collected their token
-// yet, the members (Revoke, after a confirm) and Tailscale Funnel's state (the daemons turn it, R10169; when it is
+// (Copy / New code), join requests waiting (let in as my own device / a member, or Reject: R16742), approved ones that
+// have not collected their token yet, the devices by person (Revoke one, or all of a member's) and Tailscale Funnel's state (the daemons turn it, R10169; when it is
 // not on, the command to type). Data: GET / POST /api/cooperate (owner only: a page opened with a member token never shows
 // it, and the server answers such a caller 403 anyway). No address box and no hand-made member (R8514): the
 // command line keeps those.
@@ -2249,7 +2334,6 @@ function coopHtml(c) {
   const port = location.port || (location.protocol === 'https:' ? '443' : '80');
   const cmd = (f.command || 'tailscale funnel --bg <console port>').replace('<console port>', port);
   const fState = f.state === 'on' ? badge('on', 'active') : f.state === 'off' ? badge('off', 'error') : badge('unknown', 'waiting');
-  const row = (r, btns) => `<div class="adapter-row coop-row"><span class="mono">${esc(r.name)}</span><span class="muted small">${age(r.created)} ago</span><span class="grow"></span>${btns}</div>`;
   const pend = c.pending || [], appr = c.approved || [], mem = (c.members || []).filter(m => !m.revoked);
   const gone = (c.members || []).length - mem.length;
   // R9104-1: the daemon turns the switch (pushes / syncs the code first); until then it shows what is under way,
@@ -2265,16 +2349,36 @@ function coopHtml(c) {
     ${on ? `<div class="adapter-row"><span class="muted small">Code</span><b class="mono coop-code">${esc(c.code || '')}</b><span class="grow"></span>
       <button id="coop-copy" class="small" data-code="${esc(c.code || '')}" title="Copy the code to send to whoever should join">Copy</button>
       <button id="coop-regen" class="small ghost" title="Issue a new code; the old one stops working at once (members already in keep their access)">New code</button></div>`
-    : '<div class="setrow-what muted small">Off: nobody can ask to join. Turning it on issues a new code.</div>'}
+    : '<div class="setrow-what muted small">Off: nobody can ask to join from the public address; devices on your Tailscale network still can. Turning it on issues a new code.</div>'}
     <div class="setrow-what small"><b>Waiting for you</b> (${pend.length}/${c.max_pending || 20})</div>
-    ${pend.length ? pend.map(r => row(r, `<button class="small coop-op" data-op="approve" data-id="${esc(r.id)}">Approve</button><button class="small ghost coop-op" data-op="reject" data-id="${esc(r.id)}">Reject</button>`)).join('') : '<div class="muted small">none</div>'}
-    ${appr.length ? `<div class="setrow-what small"><b>Approved, token not collected yet</b></div>` + appr.map(r => row(r, '')).join('') : ''}
+    ${pend.length ? pend.map(coopAsk).join('') : '<div class="muted small">none</div>'}
+    ${appr.length ? `<div class="setrow-what small"><b>Approved, not collected yet</b> <span class="muted">(that device gets in when its page next asks)</span></div>` + appr.map(r => `<div class="adapter-row coop-row"><span class="mono">${esc(r.name)}</span>${r.device ? `<span>${esc(r.device)}</span>` : ''}<span class="muted small">as ${r.role === 'owner' ? 'your own device' : 'a member'}</span><span class="grow"></span><button class="small ghost coop-op" data-op="reject" data-id="${esc(r.id)}">Take back</button></div>`).join('') : ''}
+    <div class="setrow-what small"><b>You</b></div>
+    ${((c.owner || {}).devices || []).filter(d => !d.revoked).map(d => coopDevice(d, 'your')).join('')}
     <div class="setrow-what small"><b>Members</b> (${mem.length})</div>
-    ${mem.length ? mem.map(m => row(m, `${coopExecutor(m.executor)}<button class="small ghost coop-op" data-op="revoke" data-name="${esc(m.name)}" title="The member's token stops working at once">Revoke</button>`)).join('') : '<div class="muted small">none</div>'}
+    ${mem.length ? mem.map(m => `<div class="adapter-row coop-row"><span class="mono">${esc(m.name)}</span><span class="grow"></span>${coopExecutor(m.executor)}<button class="small ghost coop-op" data-op="revoke" data-name="${esc(m.name)}" title="Every device of this member stops working at once">Revoke all</button></div>` + (m.devices || []).filter(d => !d.revoked).map(d => coopDevice(d, m.name + "'s")).join('')).join('') : '<div class="muted small">none</div>'}
     ${gone ? `<div class="muted small">${gone} revoked</div>` : ''}
     <div class="adapter-row"><span class="muted small">Tailscale Funnel</span>${fState}<span class="muted small">${esc(f.detail || '')}</span></div>
     ${c.funnel_auto && c.funnel_auto.want === 'lan' && c.funnel_auto.was !== 'public' ? '' : coopFunnelAuto(c.funnel_auto)}
     ${f.state === 'on' ? '' : `<div class="setrow-what muted small">Others reach this board only while Funnel is on. The daemons turn it on while any board on this machine is shared and off when none is; to turn it on by hand, type in a terminal on this machine:</div><div class="setrow-path mono">${esc(cmd)}</div>`}`;
+}
+// R16742: one waiting request: who, which device, which way it came, when; the owner says whose device it is (no
+// default). "My own device" is not offered for a request from outside the tailnet (the server refuses it too).
+const COOP_VIA = { local: ['this computer', 'idle'], tailnet: ['your Tailscale network', 'active'], public: ['public address', 'waiting'], other: ['outside, by another proxy', 'waiting'] };
+function coopAsk(r) {
+  const [via, cls] = COOP_VIA[r.via] || COOP_VIA.public, btn = (role, txt, tip) => `<button class="small coop-op" data-op="approve" data-role="${role}" data-id="${esc(r.id)}" title="${esc(tip)}">${esc(txt)}</button>`;
+  return `<div class="coop-ask"><div class="adapter-row coop-row"><span class="mono">${esc(r.name)}</span><span>${esc(r.device || 'device not named')}</span><span title="${esc(r.addr || '')}">${badge(via, cls)}</span><span class="muted small">${age(r.created)} ago</span></div>
+    ${r.existing ? `<div class="small warn">${esc(r.existing)} is a member already: approving as a member adds this device to ${esc(r.existing)}. Check that it is really theirs.</div>` : ''}
+    <div class="adapter-row coop-row"><span class="small">Let in as</span>${r.may_be_owner ? btn('owner', 'My own device', 'It sees and does what you do on this board') : ''}${btn('member', r.existing ? `Device of member ${r.existing}` : 'New member', 'It gets a member\'s access to this board')}<span class="grow"></span><button class="small ghost coop-op" data-op="reject" data-id="${esc(r.id)}">Reject</button></div></div>`;
+}
+// one device (one token) of a person; whose = "your" / "alice's", for the confirm
+function coopDevice(d, whose) {
+  if (d.id === 'local') return `<div class="adapter-row coop-row coop-dev"><span>This computer</span><span class="muted small">always has access</span></div>`;
+  const left = d.expires ? Math.max(0, Math.ceil((d.expires - Date.now() / 1000) / 86400)) : null;
+  const info = [`added ${age(d.created)} ago`, d.used ? `last used ${age(d.used)} ago` : 'not used yet',
+    d.expired ? 'expired' : left === null ? 'does not expire' : `expires in ${left} d if unused`];
+  const name = d.device || 'device not named';
+  return `<div class="adapter-row coop-row coop-dev"><span>${esc(name)}</span>${d.role === 'executor' ? badge('executor', 'idle') : ''}<span class="muted small">${info.join(' · ')}</span><span class="grow"></span><button class="small ghost coop-op" data-op="revoke" data-id="${esc(d.id)}" data-what="${esc(`${whose} device "${name}"`)}" title="Only this device stops working">Revoke</button></div>`;
 }
 // R14501: a member's executor as the board service last heard it (members.executor_state): online / offline / never
 function coopExecutor(ex) {
@@ -2302,12 +2406,14 @@ async function coopOp(op, el) {
   const body = { op };
   if (el && el.dataset.id) body.id = el.dataset.id;
   if (el && el.dataset.name) body.name = el.dataset.name;
-  if (op === 'revoke' && !(await ask(`Revoke ${body.name}? Their token stops working at once; to come back they ask again with the code.`))) return;
+  if (el && el.dataset.role) body.role = el.dataset.role;
+  if (op === 'revoke' && !(await ask(body.id ? `Revoke ${el.dataset.what}? It stops working at once; the others go on. To come back it has to ask again.`
+    : `Revoke all devices of ${body.name}? They stop working at once; to come back they ask again.`))) return;
   if (op === 'regen' && !(await ask('Issue a new code? The old one stops working at once.'))) return;
   if (op === 'disable' && !(await ask('Stop sharing? The daemon lands the delivered cards, pulls and pushes once more, then turns it off. The code stops working; members already in keep their access until you revoke them.'))) return;
   try {
     const c = await api('/api/cooperate', body);
-    toast({ enable: 'Asked: the daemon turns it on once the code is pushed', disable: 'Asked: the daemon turns it off once the code is in sync', regen: 'New code issued', approve: 'Approved: they get their token when they next ask', reject: 'Rejected', revoke: 'Revoked' }[op] || 'Done');
+    toast({ enable: 'Asked: the daemon turns it on once the code is pushed', disable: 'Asked: the daemon turns it off once the code is in sync', regen: 'New code issued', approve: 'Approved: that device gets in when its page next asks', reject: 'Rejected', revoke: 'Revoked' }[op] || 'Done');
     loadCoop(c); refresh(true);
   } catch (e) { toast(e.message, true); loadCoop(); }
 }
@@ -2828,9 +2934,11 @@ $('#join-form').addEventListener('submit', async e => {
   const code = $('#join-code').value.trim(), name = $('#join-name').value.trim();
   if (!code) { $('#join-code').focus(); return; }
   if (!name) { $('#join-name').focus(); return; }
-  const r = await joinPost({ op: 'apply', code, name });
+  const r = await joinPost({ op: 'apply', code, name, device: $('#join-device').value.trim() });
   if (r) { $('#join-dlg').close(); toast('Request sent: the board owner approves it in ⚙ Cooperate'); refresh(true); }
 });
+$('#enroll-form').addEventListener('submit', enrollSend);   // R16742
+$('#enroll-again').addEventListener('click', enrollForget);
 $('#join-cancel').addEventListener('click', () => $('#join-dlg').close());
 $('#manual-menu .msel-menu').addEventListener('click', e => {
   const b = e.target.closest('button[data-manual]'); if (!b) return;
@@ -2986,6 +3094,7 @@ async function pushConnect() {
   PUSH.upAt = 0;
   try {
     const r = await fetch(famPath('/api/events'), { headers: authed(), signal: ctl.signal, cache: 'no-store' });
+    if (r.status === 401 && !FAMILY.startsWith('shared:')) { PUSH.conn = null; return enrollShow(); }   // R16742: no retry, the page asks to register
     if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
     const rd = r.body.getReader(), dec = new TextDecoder();
     let buf = '';
