@@ -24,6 +24,9 @@ import subprocess
 import sys
 
 from .board import _safe, atomic_write
+from .prompttext import texts
+
+TEXT = texts(__file__)
 
 CTIME_SLACK = 2.0          # seconds of clock jitter tolerated when comparing creation times
 PROCS_SUFFIX = '.procs.json'
@@ -512,7 +515,7 @@ def add_proc(family_dir, workload, instance, pid, label, cmd=None, now=None, cti
     if keep:
         entry['keep'] = True
         if on_exit == RESTART and not cmd:
-            raise ValueError('on_exit=restart needs the command (cmd)')
+            raise ValueError(TEXT('restart-needs-cmd'))
         for k, v in (('on_exit', on_exit), ('log', os.path.abspath(log) if log else None),
                      ('cwd', os.path.abspath(cwd or os.getcwd())), ('restarts', restarts)):
             if v:
