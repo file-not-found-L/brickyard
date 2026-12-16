@@ -699,13 +699,15 @@ def funnel_status(now=None):
     return out
 
 
-# R10169 (plan R10160, overturns R8514 and R10154's per-family switch): Funnel follows sharing, machine-wide. One
-# console serves every family on this machine on one port, and Funnel publishes that port, so it is on while ANY
-# family has its share switch on (cooperate.json `enabled`, read even when that family's daemon is down: the
-# console still serves its members) and off when none has. Each daemon runs funnel_sync after a share switch and
-# once at its start (so a reboot or a hand-made `funnel off` heals); it does nothing when Funnel is already as it
-# should be, and only ever touches the https:443 handler that proxies to the console's port. $AB_FUNNEL_AUTO=off:
-# never (the test suite). The last outcome goes into the console's home family: _runtime/funnel_auto.json.
+# R10169 (plan R10160, overturns R8514 and R10154's per-family switch), R16743 (R16611-15): the machine's https:443
+# entry to the console, in one of three states. One console serves every family on this machine on one port, so the
+# entry is machine-wide: `public` (Tailscale Funnel; the tailnet reaches it too) while ANY family has its share switch
+# on (cooperate.json `enabled`, read even when that family's daemon is down: the console still serves its members);
+# else `lan` (`tailscale serve`: the owner's tailnet only) while "My devices" is on (own_devices.json); else `off`.
+# A daemon runs funnel_sync after either switch and once at its start (so a reboot or a hand-made `funnel off` heals);
+# it does nothing when the entry is already as it should be, and only ever touches the https:443 handler that proxies
+# to the console's port. $AB_FUNNEL_AUTO=off: never (the test suite). The last outcome goes into the console's home
+# family: _runtime/funnel_auto.json.
 FUNNEL_RUN_TIMEOUT = 30.0   # `funnel --bg` waits (polls) when the tailnet has not allowed Funnel yet: cut it here
 
 
@@ -739,69 +741,162 @@ def _run_tailscale(args, timeout):
         return -1, f'{type(e).__name__}: {e}'
 
 
+def _json_in(rc, out):
+    """-> the JSON object a tailscale `--json` call printed (a warning on stderr may follow it), None when none."""
+    i = (out or '').find('{')
+    if rc != 0 or i < 0:
+        return None
+    try:
+        return json.JSONDecoder().raw_decode(out[i:])[0]
+    except ValueError:
+        return None
+
+
 def _https443(data, port):
-    """-> ('ours' | 'other' | 'none', funnel on?) for the https:443 web handler in `tailscale funnel status --json`."""
-    key = next((k for k in (data.get('Web') or {}) if str(k).endswith(':443')), None)
-    if key is None:
-        return 'none', False
-    targets = [str(h.get('Proxy') or '') for h in ((data['Web'][key] or {}).get('Handlers') or {}).values()
+    """-> ('ours' | 'other' | 'none', funnel on?) for https:443 in `tailscale funnel status --json`: ours = every
+    handler on it proxies to the console's port."""
+    web = {k: v for k, v in (data.get('Web') or {}).items() if str(k).endswith(':443')}
+    if not web:
+        tcp = (data.get('TCP') or {}).get('443')      # a raw TCP forward on 443 has no web handler
+        return ('other' if isinstance(tcp, dict) and tcp.get('TCPForward') else 'none'), False
+    targets = [str(h.get('Proxy') or '') for v in web.values() for h in ((v or {}).get('Handlers') or {}).values()
                if isinstance(h, dict)]
     ours = bool(targets) and all(re.search(rf':{port}(/|$)', t) for t in targets)
-    return ('ours' if ours else 'other'), bool((data.get('AllowFunnel') or {}).get(key))
+    return ('ours' if ours else 'other'), any((data.get('AllowFunnel') or {}).get(k) for k in web)
+
+
+def _entry(exe, port, run):
+    """-> ('public' | 'lan' | 'off' | 'other' (443 serves something else), '') or (None, why) when unreadable."""
+    rc, out = run([exe, 'funnel', 'status', '--json'], 8)
+    data = _json_in(rc, out)
+    if not isinstance(data, dict):
+        return None, (out or '').strip()[-300:]
+    who, on = _https443(data, port)
+    return {'none': 'off', 'other': 'other'}.get(who) or ('public' if on else 'lan'), ''
+
+
+def own_devices_path(fdir):
+    return os.path.join(_runtime(fdir), 'own_devices.json')
+
+
+def own_devices(fdir):
+    """R16743: the "My devices" switch, one for this machine -> {'enabled', 't' (when it was last set; None: never)}.
+    The newest of the records of this family and those beside it: set_own_devices writes two of them."""
+    from .daemon import console
+    recs = [_read(own_devices_path(d), {}) for d in [os.path.abspath(fdir)] + console._sibling_dirs(fdir)]
+    rec = max((r for r in recs if isinstance(r, dict)), key=lambda r: r.get('t') or 0, default={})
+    return {'enabled': bool(rec.get('enabled')), 't': rec.get('t')}
+
+
+def set_own_devices(fdir, on, now=None):
+    """The console only records the wish; a daemon turns the entry (funnel_sync). Written to this page's family and to
+    the console's home family, so either one's daemon hears of it and deleting a family does not lose it. Setting it
+    again to what it is asks for another try."""
+    for d in {os.path.normcase(d): d for d in (os.path.abspath(fdir), _console_home(fdir)[0])}.values():
+        os.makedirs(_runtime(d), exist_ok=True)
+        _write(own_devices_path(d), {'enabled': bool(on), 't': now or time.time()})
+        _ring(d)
+
+
+def own_devices_handled(fdir, t):
+    """-> True when some daemon's funnel_sync already acted on the switch as it was set at `t`."""
+    return (_read(funnel_auto_path(fdir), None) or {}).get('devices_t') == t
+
+
+def tailnet_ready(exe, run=_run_tailscale):
+    """What this machine's Tailscale lacks for an https address in the tailnet (`tailscale status --json`, read-only).
+    -> {'address': 'https://<name>'} or {'missing': one sentence, 'url'?}."""
+    if not exe:
+        return {'missing': '这台电脑没装 Tailscale：先安装并登录', 'url': 'https://tailscale.com/download'}
+    rc, out = run([exe, 'status', '--peers=false', '--json'], 8)
+    st = _json_in(rc, out)
+    if not isinstance(st, dict):
+        return {'missing': 'Tailscale 没有回应：先打开它再试'}
+    state = st.get('BackendState')
+    if state in ('NeedsLogin', 'NoState'):
+        return {'missing': '这台电脑的 Tailscale 没登录：先登录'}
+    if state == 'NeedsMachineAuth':
+        return {'missing': '这台电脑还没被批准加入你的 tailnet：先在 Tailscale 管理页批准它',
+                'url': 'https://login.tailscale.com/admin/machines'}
+    if state != 'Running':
+        return {'missing': 'Tailscale 没有连接：先在它的菜单里点连接'}
+    names = [n for n in st.get('CertDomains') or [] if n]
+    if not names:
+        return {'missing': '你的 tailnet 没开 HTTPS 证书：先在 Tailscale 管理页的 DNS 一页打开 HTTPS Certificates',
+                'url': 'https://login.tailscale.com/admin/dns'}
+    return {'address': 'https://' + names[0]}
+
+
+def own_devices_status(fdir, run=_run_tailscale):
+    """GET /api/own_devices (owner only): the switch, whether a daemon still has to act on it, the entry's state now,
+    the address the owner's devices open, what is missing, the daemons' last outcome."""
+    dev, last = own_devices(fdir), _read(funnel_auto_path(fdir), None)
+    exe, port = _tailscale_exe(), (_console_home(fdir)[1] or {}).get('port')
+    ready = tailnet_ready(exe, run)
+    return {'enabled': dev['enabled'], 'pending': bool(dev['t']) and (last or {}).get('devices_t') != dev['t'],
+            'state': (_entry(exe, port, run)[0] if exe and port else None) or 'unknown',
+            'address': ready.get('address'), 'missing': ready.get('missing'), 'url': ready.get('url'), 'last': last}
+
+
+def own_devices_op(fdir, op, now=None, run=_run_tailscale):
+    """POST /api/own_devices {op: enable | disable}. -> own_devices_status."""
+    if op not in ('enable', 'disable'):
+        raise MemberError('op must be enable or disable')
+    set_own_devices(fdir, op == 'enable', now)
+    return own_devices_status(fdir, run)
+
+
+_ENTRY_CMD = {'public': ['funnel', '--bg', '--yes'], 'lan': ['serve', '--bg', '--yes'],
+              'off': ['funnel', '--yes', '--https=443', 'off']}
+_ENTRY_ACTION = {'public': 'on', 'lan': 'lan', 'off': 'off'}
 
 
 def funnel_sync(fdir, run=_run_tailscale, now=None):
-    """R10169: make Funnel match "some family on this machine shares". -> {'action': none|on|off|skip, 'ok',
-    'message', 'url'?, 'want', 't'}; written to funnel_auto.json unless nothing had to be done."""
+    """R10169, R16743: bring the https:443 entry to what the switches ask for (public / lan / off, above). `serve` on a
+    public entry takes it back to the tailnet in one step (it drops AllowFunnel, the handler stays). After a change
+    the state is read again: it is ok only when it is what was asked. -> {'action': none|on (public)|lan|off|skip, 'ok',
+    'message', 'url'?, 'want', 'was', 'devices_t', 't'}; written to funnel_auto.json."""
     if os.environ.get('AB_FUNNEL_AUTO') == 'off':
         return {'action': 'skip', 'ok': True, 'message': 'AB_FUNNEL_AUTO=off'}
     home, rec = _console_home(fdir)
-    sharing = sharing_families(fdir)
-    want = bool(sharing)
-    port = (rec or {}).get('port')
-    res = {'want': want, 'sharing': [os.path.basename(d) for d in sharing], 't': now or time.time()}
-    exe = _tailscale_exe()
+    port, exe = (rec or {}).get('port'), _tailscale_exe()
     os.makedirs(_runtime(home), exist_ok=True)
     with FileLock(os.path.join(_runtime(home), 'funnel.lock'), timeout=FUNNEL_RUN_TIMEOUT * 3):
-        if not exe:
-            res.update(action='skip', ok=not want, message='这台电脑没装 Tailscale，没法打开 Funnel' if want else '')
-        elif not port:
-            res.update(action='skip', ok=not want,
-                       message='没找到控制台的端口（控制台没启动过），没法打开 Funnel' if want else '')
+        # read under the lock: a sync that waited for another one must not act on switches turned since
+        dev = own_devices(fdir)
+        sharing = [os.path.basename(d) for d in sharing_families(fdir)]
+        want = 'public' if sharing else 'lan' if dev['enabled'] else 'off'
+        res = {'want': want, 'sharing': sharing, 'devices_t': dev['t'], 't': now or time.time()}
+        path = os.path.join(_runtime(home), 'funnel_auto.json')
+        entry = 'Funnel' if want == 'public' else '内网入口'
+        if not exe or not port:
+            why = '这台电脑没装 Tailscale' if not exe else '没找到控制台的端口（控制台没启动过）'
+            res.update(action='skip', ok=want == 'off', message='' if want == 'off' else f'{why}，没法打开 {entry}')
         else:
-            rc, out = run([exe, 'funnel', 'status', '--json'], 8)
-            try:
-                data = json.loads(out) if rc == 0 else None
-            except ValueError:
-                data = None
-            if not isinstance(data, dict):
-                res.update(action='skip', ok=False, message='读不到 Funnel 状态：' + out.strip()[-300:])
+            was, why = _entry(exe, port, run)
+            res['was'] = was
+            if was is None:
+                res.update(action='skip', ok=False, message='读不到 Tailscale 的 443 端口状态：' + why)
+            elif was == want or was == 'other' and want == 'off':
+                res.update(action='none', ok=True, message='')     # written too: clears an old failure
+                prev = _read(path, None)
+                if isinstance(prev, dict) and prev.get('ok') and prev.get('want') == want:    # keep what was done last
+                    res = dict(prev, action='none', sharing=sharing, devices_t=dev['t'])
+            elif was == 'other':
+                res.update(action='skip', ok=False, message='Tailscale 的 443 端口已经转发给别的服务，没有改动它；要让'
+                           + ('别人' if want == 'public' else '你的设备') + '连上看板，先关掉那个设置，再运行 tailscale '
+                           + f"{'funnel' if want == 'public' else 'serve'} --bg {port}")
             else:
-                who, on = _https443(data, port)
-                if want and who == 'ours' and on or not want and not (who == 'ours' and on):
-                    res.update(action='none', ok=True, message='')     # written too: clears an old failure
-                elif want and who == 'other':
-                    res.update(action='skip', ok=False, message=f'Tailscale 的 443 端口已经转发给别的服务，没有改动它；'
-                               f'要让别人连上看板，先关掉那个设置，再运行 tailscale funnel --bg {port}')
+                # taking a public entry back never waits for what is missing: only opening one asks first
+                lack = tailnet_ready(exe, run) if want == 'lan' and was == 'off' else {}
+                if lack.get('missing'):
+                    res.update(action='skip', ok=False, message='没能打开内网入口：' + lack['missing'],
+                               **({'url': lack['url']} if lack.get('url') else {}))
                 else:
-                    cmd = [exe, 'funnel', '--bg', '--yes', str(port)] if want else \
-                        [exe, 'funnel', '--yes', '--https=443', 'off']
-                    rc, out = run(cmd, FUNNEL_RUN_TIMEOUT)
-                    url = re.search(r'https://login\.tailscale\.com/\S+', out or '')
-                    ok = rc == 0
-                    what = '打开' if want else '关闭'
-                    if ok:
-                        msg = f'已自动{what} Funnel（' + ('有族在共享：' + '、'.join(res['sharing']) if want
-                                                         else '本机没有族在共享') + '）'
-                    elif rc is None:
-                        msg = (f'自动{what} Funnel 卡住了：Tailscale 在等你在它的网页上允许 Funnel（HTTPS 证书和 '
-                               'funnel 节点权限），打开下面的链接允许后，下次切换共享或守护进程重启时会再试')
-                    else:
-                        msg = f'自动{what} Funnel 失败：' + (out or '').strip()[-300:]
-                    res.update(action='on' if want else 'off', ok=ok, message=msg,
-                               **({'url': url.group(0).rstrip('.,;)')} if url else {}))
+                    res.update(_turn_entry(exe, port, want, was, sharing, run))
         _funnel_cache.clear()
-        _write(os.path.join(_runtime(home), 'funnel_auto.json'), res)
+        _write(path, res)
+    _ring(home, console_only=True)
     return res
 
 
@@ -823,6 +918,33 @@ def _people_rows(fdir):
                'revoked': None if live else max(r['revoked'] for r in mine), 'devices': rows}
         out.append(dict(row, executor=ex.get(name)) if live else row)
     return out
+
+
+def _turn_entry(exe, port, want, was, sharing, run):
+    """Run the one command that takes the entry from `was` to `want`, then read it again. -> funnel_sync's fields."""
+    rc, out = run([exe] + _ENTRY_CMD[want] + ([str(port)] if want != 'off' else []), FUNNEL_RUN_TIMEOUT)
+    got, why = _entry(exe, port, run)
+    url = re.search(r'https://login\.tailscale\.com/\S+', out or '')
+    said = (out or '').strip()[-300:]
+    what = {'public': '打开 Funnel', 'lan': '打开内网入口',
+            'off': '关闭 Funnel' if was == 'public' else '关闭内网入口'}[want]
+    if got == want:
+        msg = (f'已自动{what}（有族在共享：' + '、'.join(sharing) + '）' if want == 'public' else
+               f'已自动{what}（本机没有族在共享' + ('' if was == 'public' else '，“我的设备”也关着') + '）' if want == 'off' else
+               '本机没有族在共享了，已关掉公网入口，只留内网（“我的设备”开着）' if was == 'public' else
+               f'已自动{what}（“我的设备”开着）')
+    elif want != 'public' and got == 'public':
+        msg = ('公网入口没关掉，从公网仍能连到控制台。请在这台电脑上运行 tailscale funnel --https=443 off'
+               + (f'。Tailscale 的回答：{said}' if said else ''))
+    elif got is None:
+        msg = f'自动{what}后读不到 443 端口的状态，没法确认' + ('公网入口已关' if was == 'public' else '是否成功') + f'：{why}'
+    elif rc is None:
+        msg = (f'自动{what}卡住了：Tailscale 在等你在它的网页上允许' + (' Funnel（HTTPS 证书和 funnel 节点权限）'
+               if want == 'public' else '（HTTPS 证书）') + '，打开下面的链接允许后，下次切换或守护进程重启时会再试')
+    else:
+        msg = f'自动{what}失败：' + (said or f'443 端口现在的状态是 {got}')
+    return dict({'action': _ENTRY_ACTION[want], 'ok': got == want, 'message': msg},
+                **({'url': url.group(0).rstrip('.,;)')} if url and got != want else {}))
 
 
 def cooperate_status(fdir):

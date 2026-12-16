@@ -530,8 +530,20 @@ class CooperateTest(ServerBase):
         for h in (FWD, dict(FWD, Authorization='Bearer ' + tok)):
             self.assertEqual(self.c.get('/api/cooperate', headers=h)[0], 403)
             self.assertEqual(self.c.post('/api/cooperate', {'op': 'enable'}, headers=h)[0], 403)
+            self.assertEqual(self.c.get('/api/own_devices', headers=h)[0], 403)        # R16743
+            self.assertEqual(self.c.post('/api/own_devices', {'op': 'enable'}, headers=h)[0], 403)
+        self.assertFalse(members.own_devices(self.fdir)['enabled'])
         self.assertFalse(members._coop(self.fdir)['enabled'])
         self.assertEqual(self.claim('q' * 24)[1]['state'], 'unknown')
+
+    def test_own_devices_switch_records_the_wish(self):
+        """R16743: off by default; the console only records it (pending until a daemon acted)."""
+        st = self.c.get('/api/own_devices')[1]
+        self.assertEqual((st['enabled'], st['pending'], st['state']), (False, False, 'unknown'))
+        self.assertIn('没装', st['missing'])
+        c, st, _ = self.c.post('/api/own_devices', {'op': 'enable'})
+        self.assertEqual((c, st['enabled'], st['pending']), (200, True, True))
+        self.assertEqual(self.c.post('/api/own_devices', {'op': 'x'})[0], 400)
 
     def test_funnel_status_parse(self):
         members._funnel_cache.clear()
@@ -557,7 +569,8 @@ class FunnelSyncTest(unittest.TestCase):
         for d in (self.a, self.b):
             os.makedirs(os.path.join(d, '_board'))
         console.write_record(self.a, [], '127.0.0.1', 8765)       # the one console, home family a (this process)
-        self.status, self.calls = {}, []
+        self.status, self.calls, self.broken = {}, [], False
+        self.ts = {'BackendState': 'Running', 'CertDomains': ['h.ts.net']}
         p = mock.patch.object(members, '_tailscale_exe', return_value='ts')
         p.start()
         self.addCleanup(p.stop)
@@ -566,10 +579,22 @@ class FunnelSyncTest(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def run_ts(self, args, timeout):
+        """A fake tailscale: keeps the serve config as the real one does (`serve` on a public entry drops
+        AllowFunnel, `--https=443 off` drops the handler). self.broken: it says yes and changes nothing."""
         self.calls.append(args[1:])
         if args[1:3] == ['funnel', 'status']:
-            return 0, json.dumps(self.status)
+            return 0, json.dumps(self.status) + '\nWarning: client version differs'
+        if args[1] == 'status':
+            return 0, json.dumps(self.ts)
+        if not self.broken:
+            if args[-1] == 'off':
+                self.status = {}
+            else:
+                self.served('http://127.0.0.1:' + args[-1], on=args[1] == 'funnel')
         return 0, ''
+
+    def changes(self):
+        return [c for c in self.calls if c[:2] != ['funnel', 'status'] and c[0] != 'status']
 
     def served(self, target='http://127.0.0.1:8765', on=True):
         self.status = {'Web': {'h.ts.net:443': {'Handlers': {'/': {'Proxy': target}}}},
@@ -584,7 +609,7 @@ class FunnelSyncTest(unittest.TestCase):
         members.enable(self.b)                                      # b shares (a sibling: same console port)
         res = self.sync(self.b)
         self.assertEqual((res['action'], res['ok'], res['sharing']), ('on', True, ['b']))
-        self.assertEqual(self.calls[-1], ['funnel', '--bg', '--yes', '8765'])
+        self.assertEqual(self.changes(), [['funnel', '--bg', '--yes', '8765']])
         with open(members.funnel_auto_path(self.b), encoding='utf-8') as fh:
             self.assertEqual(json.load(fh)['action'], 'on')
         self.assertTrue(os.path.isfile(os.path.join(self.a, '_runtime', 'funnel_auto.json')))  # console's home
@@ -601,7 +626,7 @@ class FunnelSyncTest(unittest.TestCase):
         self.assertEqual(self.sync(self.a)['action'], 'none')     # b still shares: stays on
         members.disable(self.b)
         res = self.sync(self.b)
-        self.assertEqual((res['action'], self.calls[-1]), ('off', ['funnel', '--yes', '--https=443', 'off']))
+        self.assertEqual((res['action'], res['ok'], self.changes()), ('off', True, [['funnel', '--yes', '--https=443', 'off']]))
         self.served('http://127.0.0.1:3000')                       # 443 serves something else of the user's
         self.assertEqual(self.sync(self.b)['action'], 'none')     # left alone
         members.enable(self.b)
@@ -620,9 +645,102 @@ class FunnelSyncTest(unittest.TestCase):
         self.assertEqual((res['action'], res['ok'], res['url']), ('on', False, 'https://login.tailscale.com/f/funnel?node=abc'))
         self.assertEqual(members.cooperate_status(self.a)['funnel_auto']['url'], res['url'])
 
+    def test_my_devices_opens_the_tailnet_only_and_closes_again(self):
+        """R16743: nobody shares + My devices on = `serve` (never Funnel); off again = closed."""
+        members.set_own_devices(self.b, True, now=5)       # set from b's page: one switch for the machine
+        self.assertEqual(members.own_devices(self.a), {'enabled': True, 't': 5})
+        res = self.sync(self.a)
+        self.assertEqual((res['action'], res['ok'], res['want'], res['devices_t']), ('lan', True, 'lan', 5))
+        self.assertEqual(self.changes(), [['serve', '--bg', '--yes', '8765']])
+        self.assertEqual(self.status['AllowFunnel'], {'h.ts.net:443': False})
+        said = res['message']
+        self.assertEqual((self.sync(self.b)['action'], len(self.changes())), ('none', 1))
+        st = members.own_devices_status(self.b, run=self.run_ts)
+        self.assertEqual((st['enabled'], st['pending'], st['state'], st['address'], st['missing']),
+                         (True, False, 'lan', 'https://h.ts.net', None))
+        self.assertEqual(st['last']['message'], said)      # a second daemon with nothing to do keeps it
+        members.set_own_devices(self.a, False, now=6)
+        self.assertTrue(members.own_devices_status(self.a, run=self.run_ts)['pending'])
+        res = self.sync(self.a)
+        self.assertEqual((res['action'], res['ok'], self.status), ('off', True, {}))
+
+    def test_sharing_off_goes_back_to_the_tailnet_not_to_closed(self):
+        members.set_own_devices(self.a, True)
+        members.enable(self.b)
+        self.assertEqual(self.sync(self.a)['action'], 'on')
+        members.disable(self.b)
+        res = self.sync(self.b)
+        self.assertEqual((res['action'], res['ok'], res['was']), ('lan', True, 'public'))
+        self.assertEqual(self.changes(), [['funnel', '--bg', '--yes', '8765'], ['serve', '--bg', '--yes', '8765']])
+        self.assertFalse(self.status['AllowFunnel']['h.ts.net:443'])
+
+    def test_still_public_after_the_change_is_reported(self):
+        """Tailscale answers yes but the entry stays public: not ok, with the command (My devices on and off)."""
+        self.broken = True
+        for on in (True, False):
+            members.set_own_devices(self.a, on)
+            self.served()
+            res = self.sync(self.a)
+            self.assertFalse(res['ok'], res)
+            self.assertIn('tailscale funnel --https=443 off', res['message'])
+        self.status = {}
+        members.enable(self.a)
+        self.assertFalse(self.sync(self.a)['ok'])          # and one that did not open is not called open
+
+    def test_taking_public_back_does_not_wait_for_what_is_missing(self):
+        members.set_own_devices(self.a, True)
+        self.ts = {'BackendState': 'Running', 'CertDomains': None}
+        self.served()
+        self.assertEqual((self.sync(self.a)['action'], self.status['AllowFunnel']['h.ts.net:443']), ('lan', False))
+
+    def test_443_of_another_service_is_left_alone(self):
+        members.set_own_devices(self.a, True)
+        other = {'TCP': {'443': {'TCPForward': '127.0.0.1:22'}}}
+        mixed = {'Web': {'h.ts.net:443': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:8765'}, '/x': {'Proxy': 'http://127.0.0.1:3000'}}}}}
+        for self.status in (other, mixed):
+            res = self.sync(self.a)
+            self.assertEqual((res['action'], res['ok'], self.changes()), ('skip', False, []))
+            self.assertIn('tailscale serve --bg 8765', res['message'])
+            self.assertEqual(members.own_devices_status(self.a, run=self.run_ts)['state'], 'other')
+
+    def test_what_is_missing_is_said(self):
+        members.set_own_devices(self.a, True)
+        for ts, word in (({'BackendState': 'NeedsLogin'}, '登录'), ({'BackendState': 'Stopped'}, '连接'),
+                         ({'BackendState': 'Running', 'CertDomains': None}, 'HTTPS')):
+            self.ts = ts
+            res = self.sync(self.a)
+            self.assertEqual((res['ok'], self.changes()), (False, []))
+            self.assertIn(word, res['message'])
+            self.assertIn(word, members.own_devices_status(self.a, run=self.run_ts)['missing'])
+        with mock.patch.object(members, '_tailscale_exe', return_value=None):
+            self.assertFalse(self.sync(self.a)['ok'])
+            self.assertIn('没装', members.own_devices_status(self.a, run=self.run_ts)['missing'])
+
+    def test_daemon_runs_it_at_start_and_once_per_setting(self):
+        """The daemon's step: at its start, then only when the switch was set anew and no other daemon acted on it."""
+        from types import SimpleNamespace
+        from brickyard.daemon import clocks, core_cloud
+        ran = []
+        tick = SimpleNamespace(dry=False, family_dir=self.a, reg=SimpleNamespace(log=lambda e: None))
+
+        def step():
+            with mock.patch.object(members, 'funnel_sync', side_effect=lambda f: ran.append(f) or {'action': 'none', 'ok': True}), \
+                    mock.patch.object(core_cloud.threading, 'Thread', side_effect=lambda target, **k: SimpleNamespace(start=target)):
+                core_cloud.CloudSteps.funnel_checks(tick)
+            return len(ran)
+        self.assertEqual((step(), step()), (1, 1))
+        tok = clocks.control_token(self.a)
+        members.set_own_devices(self.b, True, now=7)        # from b's page: a, the console's home, hears of it too
+        self.assertNotEqual(clocks.control_token(self.a), tok)
+        self.assertEqual((step(), step()), (2, 2))
+        members.set_own_devices(self.a, False, now=8)
+        self.sync(self.b)                                   # b's daemon was first
+        self.assertEqual(step(), 2)
+
     def test_off_switch(self):
         with mock.patch.dict(os.environ, {'AB_FUNNEL_AUTO': 'off'}):
             members.enable(self.a)
+            members.set_own_devices(self.a, True)
             self.assertEqual(self.sync(self.a)['action'], 'skip')
         self.assertEqual(self.calls, [])
 

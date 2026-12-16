@@ -2026,7 +2026,7 @@ async function loadSettings() {
     s.entries.forEach(e => { let g = groups.find(x => x.name === e.group); if (!g) { g = { name: e.group, rows: [] }; groups.push(g); } g.rows.push(e); });
     S.worktrees = s.worktrees || null;
     S.policy = s.policy || null;
-    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + (TOKEN ? '' : '<section id="coop-sec" class="setgrp adapter-pick"><h3>Cooperate</h3><div class="muted small">loading…</div></section>') + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + memoryHtml(s.memory, s.goal) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
+    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + (TOKEN ? '' : '<section id="coop-sec" class="setgrp adapter-pick"><h3>Cooperate</h3><div class="muted small">loading…</div></section><section id="dev-sec" class="setgrp adapter-pick"><h3>My devices</h3><div class="muted small">loading…</div></section>') + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + memoryHtml(s.memory, s.goal) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
       <div class="setrow${e.exists ? '' : ' missing'}">
         <div class="setrow-head">
           <span class="setrow-label">${esc(e.label)}</span>
@@ -2040,7 +2040,7 @@ async function loadSettings() {
         <div class="setrow-path mono">${esc(e.path)}</div>
       </div>`).join('') + '</section>').join('');
     const asel = $('#adapter-select'); if (asel) adapterInfo(asel.value);
-    if (!TOKEN) loadCoop();
+    if (!TOKEN) { loadCoop(); loadDevices(); }
   } catch (e) { meta.textContent = ''; body.innerHTML = `<div class="msg sys">${esc(e.message)}</div>`; }
 }
 // R1891: the plan's `## Goal` line, edited in place (POST /api/goal replaces it and commits task_plan.md)
@@ -2273,7 +2273,7 @@ function coopHtml(c) {
     ${mem.length ? mem.map(m => row(m, `${coopExecutor(m.executor)}<button class="small ghost coop-op" data-op="revoke" data-name="${esc(m.name)}" title="The member's token stops working at once">Revoke</button>`)).join('') : '<div class="muted small">none</div>'}
     ${gone ? `<div class="muted small">${gone} revoked</div>` : ''}
     <div class="adapter-row"><span class="muted small">Tailscale Funnel</span>${fState}<span class="muted small">${esc(f.detail || '')}</span></div>
-    ${coopFunnelAuto(c.funnel_auto)}
+    ${c.funnel_auto && c.funnel_auto.want === 'lan' && c.funnel_auto.was !== 'public' ? '' : coopFunnelAuto(c.funnel_auto)}
     ${f.state === 'on' ? '' : `<div class="setrow-what muted small">Others reach this board only while Funnel is on. The daemons turn it on while any board on this machine is shared and off when none is; to turn it on by hand, type in a terminal on this machine:</div><div class="setrow-path mono">${esc(cmd)}</div>`}`;
 }
 // R14501: a member's executor as the board service last heard it (members.executor_state): online / offline / never
@@ -2310,6 +2310,35 @@ async function coopOp(op, el) {
     toast({ enable: 'Asked: the daemon turns it on once the code is pushed', disable: 'Asked: the daemon turns it off once the code is in sync', regen: 'New code issued', approve: 'Approved: they get their token when they next ask', reject: 'Rejected', revoke: 'Revoked' }[op] || 'Done');
     loadCoop(c); refresh(true);
   } catch (e) { toast(e.message, true); loadCoop(); }
+}
+// R16743 (R16611-15): the My devices section — one switch for this computer: with Cooperate off everywhere, the
+// owner's own devices still reach this console inside their tailnet (tailscale serve). The console records the wish,
+// a daemon turns it (members.funnel_sync); until then the section asks again every 2 s, for a minute at most.
+async function loadDevices(d, tries = 0) {
+  if (!$('#dev-sec')) return;
+  try { if (!d) d = await api('/api/own_devices'); }
+  catch (e) { const s = $('#dev-sec'); if (s) s.innerHTML = `<h3>My devices</h3><div class="msg sys">${esc(e.message)}</div>`; return; }
+  const sec = $('#dev-sec'); if (!sec) return;
+  sec.innerHTML = devicesHtml(d, tries >= 30);
+  clearTimeout(S.devTimer);
+  if (d.pending && tries < 30) S.devTimer = setTimeout(() => loadDevices(null, tries + 1), 2000);
+}
+function devicesHtml(d, late) {
+  const a = d.last, up = d.state === 'lan' || d.state === 'public';
+  const about = a && !d.pending && (a.want === 'lan' || a.was === 'lan' || (d.enabled && !a.ok));
+  const link = d.url ? ` <a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.url)}</a>` : '';
+  return `<h3>My devices</h3>
+    <div class="adapter-row"><label title="One switch for this computer, whatever plan family is open. On: your phone or laptop signed in to your Tailscale network can open this console even while Cooperate is off. Nothing is opened to the public"><input type="checkbox" id="dev-switch"${d.enabled ? ' checked' : ''}> Let my own devices connect over Tailscale</label>
+      ${d.pending ? `<span class="small">${late ? 'Waiting for the daemon (is it running?)' : d.enabled ? 'Turning on…' : 'Turning off…'}</span>` : ''}</div>
+    ${d.missing ? `<div class="setrow-what small warn">${esc(d.missing)}${link}</div>` : ''}
+    ${d.enabled && d.address && up ? `<div class="adapter-row"><span class="muted small">Open on your device</span><b class="mono">${esc(d.address)}</b><span class="grow"></span><button class="small copy" data-path="${esc(d.address)}" title="Copy the address">Copy</button></div>` : ''}
+    ${about && !(d.missing && !a.ok) ? coopFunnelAuto(a) : ''}
+    ${d.enabled && !d.pending && !up ? `<div class="adapter-row"><span class="small warn">Your devices cannot connect yet.</span><span class="grow"></span><button id="dev-retry" class="small">Try again</button></div>` : ''}
+    <div class="setrow-what muted small">${d.state === 'public' && d.enabled ? 'A board on this computer is shared, so this address is public now; when sharing stops it goes back to your Tailscale network only.' : d.enabled ? 'Only devices in your Tailscale network reach this address.' : 'Off: your other devices reach this console only while a board on this computer is shared.'}</div>`;
+}
+async function devicesOp(op) {
+  try { loadDevices(await api('/api/own_devices', { op })); }
+  catch (e) { toast(e.message, true); loadDevices(); }
 }
 // the ⚙ button gets a red dot while join requests wait (/api/state `cooperate.pending`, owner only); a new one
 // also says so in a toast, and refreshes the section when the drawer is open
@@ -2853,12 +2882,14 @@ $('#settings-body').addEventListener('click', e => {
     toast('Copy failed: ' + err.message, true);
   });
   if (e.target.closest('#coop-regen')) return coopOp('regen');
+  if (e.target.closest('#dev-retry')) return devicesOp('enable');   // R16743
   const co = e.target.closest('button.coop-op'); if (co) return coopOp(co.dataset.op, co);
   if (e.target.closest('a.to-code-sec')) { e.preventDefault(); const cs = $('#code-sec'); if (cs) cs.scrollIntoView({ behavior: 'smooth', block: 'start' }); }   // R9095-1
 });
 $('#settings-body').addEventListener('change', e => {
   if (e.target.id === 'adapter-select') adapterInfo(e.target.value);
   if (e.target.id === 'coop-switch') { const on = e.target.checked; e.target.checked = !on; coopOp(on ? 'enable' : 'disable'); }   // R8635-2: the server's answer redraws it
+  if (e.target.id === 'dev-switch') devicesOp(e.target.checked ? 'enable' : 'disable');   // R16743
   if (e.target.id === 'policy-scope') policyScopeChange(e.target);
 });
 // toggle does not bubble: capture it, so the Policy section stays open across its own redraws

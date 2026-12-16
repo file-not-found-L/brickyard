@@ -78,6 +78,9 @@ R8635-1 (Cooperate, plan R8524; brickyard.members):
 GET  /api/cooperate   owner only: {enabled, code, public_url, pending, approved, members, funnel} (no hashes/tokens)
 POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke, id?, name?} owner only (remote: 403);
                       R9104-1: enable/disable only record the request (`switching`), the daemon turns it
+GET  /api/own_devices  owner only, R16743: the "My devices" switch, one for this machine (members.own_devices_status):
+                      {enabled, pending, state: public|lan|off|other|unknown, address, missing, url, last}
+POST /api/own_devices  {op: enable|disable} owner only, at this machine (remote: 403): records the wish, a daemon turns it
 POST /api/join/apply  {code, name, credential?}  no token: a join request to the family whose code matches
 POST /api/join/claim  {credential, family?, hold_s?}  no token: how it stands; the member token once after approval;
                       R14214: with hold_s (<= 25) held while still pending, answered when the owner decides
@@ -183,7 +186,7 @@ MEMBER_RUNNER = set(boardsvc.ROUTES)     # R14993: with /api/member/view (boardv
 JOIN_PUBLIC = {'/api/join/apply', '/api/join/claim'}
 JOIN_MAX_BODY = 4096
 RUNNER_VIEWS = {'/api/runner/sessions', '/api/runner/attach', '/api/runner/steps'}   # R14736
-OWNER_ONLY = {'/api/cooperate', '/api/runner'} | RUNNER_VIEWS
+OWNER_ONLY = {'/api/cooperate', '/api/own_devices', '/api/runner'} | RUNNER_VIEWS
 MAX_BODY = 48 << 20   # headroom for base64 image attachments on /api/submit & /api/quote (R2820, R2855); plain actions are tiny
 CODE_HTTP = {2: 400, 3: 409, 4: 404}
 CTYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}   # not the OS registry
@@ -777,6 +780,15 @@ def make_handler(fams):
             bound = self.server.server_address[0]
             return name in LOOPBACK or name == str(bound).lower()
 
+        def _machine_dir(self, app):
+            """R16743: where a setting of the whole computer is read and set from this page: its family, or the
+            console's home family when the page shows one kept elsewhere (registered_roots), whose daemon does not
+            know this console."""
+            home = fams.home.fdir
+            beside = os.path.normcase(os.path.dirname(os.path.abspath(app.fdir))) == \
+                os.path.normcase(os.path.dirname(os.path.abspath(home)))
+            return app.fdir if beside else home
+
         def _is_remote(self):
             """R8369: not the owner at this machine: a proxy/tunnel header, a peer that is not loopback, or a Host
             that is not loopback / the bound host (Tailscale Funnel connects from 127.0.0.1 with the public Host)."""
@@ -927,6 +939,7 @@ def make_handler(fams):
                 '/api/card': lambda app: self._card(app, q, member),
                 '/api/titles': lambda app: self._titles(app, q, member),
                 '/api/cooperate': lambda app: members.cooperate_status(app.fdir),   # R8635-1, owner only
+                '/api/own_devices': lambda app: members.own_devices_status(self._machine_dir(app)),   # R16743, owner only
             }
             fn = routes.get(u.path)
             if fn is None:
@@ -1306,6 +1319,11 @@ def make_handler(fams):
                     res = members.joining_op(jf.fdir, g('op', ''), g('code'), g('name'), g('url'), jf.now)
                     self._send(200, dict(res, ok=True))
                 return self._guard(joining)
+            if u.path == '/api/own_devices':   # R16743: asks tailscale: not under this family's lock either
+                def own_devices():
+                    df = fams.get(fam)
+                    self._send(200, dict(members.own_devices_op(self._machine_dir(df), g('op', ''), df.now), ok=True))
+                return self._guard(own_devices)
             fam = g('family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family')
             try:
                 app = fams.get(fam)

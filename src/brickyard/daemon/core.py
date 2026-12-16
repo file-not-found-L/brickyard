@@ -504,8 +504,9 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         for r in self.reg.active():
             if r['state'] != 'stopping':
                 self.live.setdefault(r['workload'], set()).add(r['id'])
-        if self.wants({clocks.STARTUP}):
-            self.funnel_checks()     # R10626: at this process's start (and after a share switch, cooperate_switch_done)
+        if self.wants({clocks.STARTUP, clocks.CONTROL}):
+            # R10626: at this process's start (and after a share switch, cooperate_switch_done); R16743: "My devices"
+            self.funnel_checks()
         self.head_steps.clear()
         for name, _trig in clocks.STEPS:
             if self.split and name in clocks.EXECUTOR_STEPS:

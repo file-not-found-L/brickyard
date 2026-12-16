@@ -168,7 +168,7 @@ def control_files(fdir):
     from .policy import global_policy_path
     p, rt = paths(fdir), runtime_dir(fdir)
     return [p['decisions'], p['plan'], global_policy_path() or '', os.path.join(rt, 'instances.json'),
-            os.path.join(rt, 'rewinds.json'), os.path.join(rt, 'cooperate.json')]
+            os.path.join(rt, 'rewinds.json'), os.path.join(rt, 'cooperate.json'), os.path.join(rt, 'own_devices.json')]
 
 
 def control_token(fdir):

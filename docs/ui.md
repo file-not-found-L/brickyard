@@ -370,8 +370,28 @@ the owner's own page, never on one opened with a member token):
   and its tooltip says how many; a new one also shows a toast. Approved ones that have not collected their
   token yet are listed under them (the token is made when they collect it, `POST /api/join/claim`, once).
 - **Members**: active members with Revoke (after a confirm; the token stops working at once).
-- **Tailscale Funnel**: on / off / unknown, read from `tailscale funnel status` (the console never turns it on).
-  When it is not on, the section shows the command to type on this machine, e.g. `tailscale funnel --bg 8765`.
+- **Tailscale Funnel**: on / off / unknown, read from `tailscale funnel status`. The daemons turn it on while any
+  family on this machine is shared. When it is not on, the section shows the command to type on this machine, e.g.
+  `tailscale funnel --bg 8765`.
+
+My devices (R16743): a switch of its own in the ⚙ drawer, one for the whole computer, off by default, set only on the
+computer itself. On, your own devices signed in to your Tailscale network reach this console while Cooperate is off; the
+section shows the address to open on them. What a device may see still needs its token. The computer's https:443 entry
+has three states, and the daemons keep it at the one the switches ask for (at their start and after either switch):
+
+| Cooperate on in any family | My devices | https:443 |
+|---|---|---|
+| yes | on or off | public (Tailscale Funnel), your tailnet too |
+| no | on | your tailnet only (`tailscale serve`) |
+| no | off | closed |
+
+- Turning Cooperate off with My devices on takes the entry from public back to the tailnet. The state is read again
+  after every change; if it is still public, both sections say so with the command to type.
+- Only the 443 entry that leads to this console's port is ever changed. If 443 serves something else, it is left alone
+  and the section says so. `AB_FUNNEL_AUTO=off` in the daemon's environment: nothing is changed at all.
+- The section says in one sentence what is missing: Tailscale not installed, not signed in, not connected, or HTTPS
+  certificates off in your tailnet. Put it right, then **Try again**.
+- Revoking your last device does not turn it off; only you do.
 
 Where things live (R9045, R11095-1, R11547-1, R12045). Code lives in each code repository, knowledge and family
 skills in a separate knowledge repository (the plan folder's `.brickyard/`), both on the owner's machine with the

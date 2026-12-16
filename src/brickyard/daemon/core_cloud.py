@@ -10,6 +10,7 @@ from .policy import read_policy_raw
 from .registry import action
 
 _FUNNEL_STARTED, _FUNNEL_DUE = set(), set()   # R10169: families (normcase dir) checked in this process / to recheck
+_DEVICES_SEEN = {}      # R16743: family (normcase dir) -> when the "My devices" switch this process last acted on was set
 _INLINE_CLOUD = {}      # R10653: tests (SyncRunner): family_dir -> cloudsync.InlinePusher
 
 
@@ -100,15 +101,20 @@ class CloudSteps:
         return True
 
     def funnel_checks(self):
-        """R10169: once at this daemon process's start and after each share switch it turned, members.funnel_sync
-        (Funnel on while any family on this machine shares, off when none does), in a thread: a tailscale call
-        can wait up to members.FUNNEL_RUN_TIMEOUT and the tick must not."""
+        """R10169: once at this daemon process's start, after each share switch it turned and (R16743) when the user
+        set "My devices", members.funnel_sync (the https:443 entry public, tailnet only or off), in a thread: a
+        tailscale call can wait up to members.FUNNEL_RUN_TIMEOUT and the tick must not."""
         key = os.path.normcase(os.path.abspath(self.family_dir))
-        if self.dry or os.environ.get('AB_FUNNEL_AUTO') == 'off' or key in _FUNNEL_STARTED and key not in _FUNNEL_DUE:
+        if self.dry or os.environ.get('AB_FUNNEL_AUTO') == 'off':
+            return
+        from .. import members
+        t = members.own_devices(self.family_dir)['t']
+        asked = t != _DEVICES_SEEN.get(key) and not members.own_devices_handled(self.family_dir, t)
+        _DEVICES_SEEN[key] = t
+        if key in _FUNNEL_STARTED and key not in _FUNNEL_DUE and not asked:
             return
         _FUNNEL_STARTED.add(key)
         _FUNNEL_DUE.discard(key)
-        from .. import members
         fdir, reg = self.family_dir, self.reg
 
         def go():
