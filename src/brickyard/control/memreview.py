@@ -22,6 +22,14 @@ a program prompt has its own function and what prompt_index.json adds. As for a 
 change of it counts only when the changed lines touch a name the prompt mentions, or the symbol its watch names. The prompt is then in the next review with what moved and its `stale_if`. Only the repositories' HEADs of
 the last pass are kept (state 'mem_heads'), and what waits for a review ('mem_moved').
 
+R17239 (R17209-7): a model runs that has not run before (look_models, model_new): neither text nor code changed, but
+what a prompt makes up for may be gone. The models are those the boards' `ran` events name in the last MODEL_DAYS days:
+this family's own for its own rules, every family's for the shared rules and the program's prompts. Every rule and
+program prompt then goes into the next review but those whose `class:` (promptclass.py) is `interface` alone; what
+the review asks is by class (section). The models already gone through are kept (state 'models'); with none kept yet
+every model in use is new, so the first pass goes through the stock. The goal, the preferences and the configs are
+never called up by a model.
+
 Who decides (the review's text, section): rules by misfiring, duplication and whether there is a clear moment that
 calls on them; a misfiring or duplicate rule (or sentence of one) is deleted by the reviewer without asking
 (R13323, R13340 as changed in R13373), no record of a rule's effect is kept; a plan rule is changed in place (same
@@ -36,7 +44,7 @@ import re
 from collections import namedtuple
 
 from .. import knowledge as kn
-from .. import promptscan
+from .. import promptclass, promptscan
 from ..frontmatter import front_matter
 from ..promptscope import RULES_DIR, is_engine
 from .common import paths
@@ -47,12 +55,16 @@ ENGINE = 'brickyard'       # the repo name of brickyard's own code in a `watch:`
 _USER_SEC_RE = re.compile(r'^\s*\[user\]\s*$(.*?)(?=^\s*\[|\Z)', re.M | re.S)
 
 
-_WATCH_RE = re.compile(r'\A(---\n(?:(?!---\n).*\n)*?)watch:.*\n(?:[ \t]+-.*\n)*')
+_NOT_TEXT_RES = [re.compile(r'\A(---\n(?:(?!---\n).*\n)*?)' + k + r':.*\n(?:[ \t]+-.*\n)*') for k in ('watch', 'class')]
 
 
 def _sig(text):
-    """A hash of the text; a rule's `watch:` lines (what calls the review up, not what an instance reads) left out."""
-    return hashlib.sha1(_WATCH_RE.sub(r'\1', (text or '').replace('\r\n', '\n')).encode('utf-8')).hexdigest()[:16]
+    """A hash of the text; a rule's `watch:` and `class:` lines (what calls the review up, not what an instance reads)
+    left out."""
+    text = (text or '').replace('\r\n', '\n')
+    for r in _NOT_TEXT_RES:
+        text = r.sub(r'\1', text)
+    return hashlib.sha1(text.encode('utf-8')).hexdigest()[:16]
 
 
 def _read(p):
@@ -149,8 +161,8 @@ def units(family, repo_map):
 
 
 # what a prompt depends on: watch (None: the rule does not say), the text its names are looked for in, its stale_if, the
-# symbols its watch names (its own function is none: that every edit of it touches its name says nothing)
-Dep = namedtuple('Dep', 'watch text stale_if named')
+# symbols its watch names (its own function is none: that every edit of it touches its name says nothing), its classes
+Dep = namedtuple('Dep', 'watch text stale_if named classes', defaults=(None,))
 
 
 def symbols_of(watch):
@@ -170,7 +182,8 @@ def rule_dep(text):
     fm = front_matter(text) or {}
     said = [str(fm.get(k) or '') for k in ('brief', 'stale_if', 'when', 'head')]
     body = re.sub(r'\A---\r?\n.*?\r?\n---[ \t]*\r?\n', '', text, count=1, flags=re.S)
-    return Dep(watch_of(fm), '\n'.join(said + [body]), said[1], symbols_of(watch_of(fm)))
+    return Dep(watch_of(fm), '\n'.join(said + [body]), said[1], symbols_of(watch_of(fm)),
+               promptclass.read(fm.get('class')))
 
 
 def is_program(name):
@@ -270,20 +283,86 @@ def _changed(repos, base, heads):
     return changed
 
 
+MODEL_DAYS = 30         # a model is in use when an instance started on it in the last MODEL_DAYS days
+MODELS_EVERY = 3600.0   # the other families' boards are asked which models they ran at most this often
+PEERS_WAIT = 6 * 3600.0     # a family that never answered holds the shared rules' first review back this long
+
+
+def look_models(family, repo_map, items, now, st):
+    """Bring state 'models' up to date: `use` {'own': this family's models in use, 'all': every family's (only where
+    the shared rules are kept)}, `unread` the families whose board did not answer (what they last said stays).
+    No 'all' while a family has not answered yet, for PEERS_WAIT at most: after an update the board services come up
+    one by one, and each family heard later would call the same rules up again for its models.
+    -> the models not gone through yet, as one string for knowstale.gate_key ('' for none)."""
+    from ..famcount import models_run, peer_models
+    since = now - MODEL_DAYS * 86400
+    m = st.setdefault('models', {})
+    own = models_run(items, since)
+    m['use'] = {'own': sorted(own)}
+    if engine_repo(repo_map):
+        if now - float(m.get('t') or 0) >= MODELS_EVERY:
+            got, m['unread'] = peer_models(family, since)
+            m['peers'] = {**{n: p for n, p in (m.get('peers') or {}).items() if n in m['unread']}, **got}
+            m['t'] = now
+        if now - m.setdefault('asked', now) >= PEERS_WAIT or all(n in m['peers'] for n in m['unread']):
+            m['use']['all'] = sorted({*own, *(x for p in m['peers'].values() for x, t in p.items() if t >= since)})
+    return ''.join(f'|{k}:{x}' for k, new in sorted(_new_models(st).items()) for x in new)
+
+
+def _new_models(st):
+    m = st.get('models') or {}
+    return {k: [x for x in use if x not in ((m.get('seen') or {}).get(k) or ())]
+            for k, use in (m.get('use') or {}).items()}
+
+
+def model_new(deps, st):
+    """-> {unit: what its row says of the new models} of the rules and program prompts a model not seen before calls
+    up, with those still waiting for a review (state 'mem_model': {unit: the new models})."""
+    def scope(n):
+        return 'own' if n.startswith('skills/') else 'all'
+    ask = {n for n, d in deps.items() if promptclass.needs_review(d.classes)}
+    waiting = st['mem_model'] = {n: w for n, w in (st.get('mem_model') or {}).items() if n in ask}
+    new, m = _new_models(st), st.get('models') or {}
+    for n in ask:
+        if new.get(scope(n)):
+            waiting[n] = sorted({*waiting.get(n, ()), *new[scope(n)]})
+    for k, xs in new.items():
+        if xs:
+            seen = m.setdefault('seen', {})
+            seen[k] = sorted({*(seen.get(k) or ()), *xs})
+
+    def say(n):
+        use = ', '.join((m.get('use') or {}).get(scope(n)) or ()) or 'none'
+        unread = ', '.join(m.get('unread') or ()) if scope(n) == 'all' else ''
+        return (f'{", ".join(waiting[n])} (in use in the last {MODEL_DAYS} days: {use}'
+                + (f'; not known for {unread}, whose board did not answer' if unread else '') + ')')
+    return {n: say(n) for n in waiting}
+
+
 def listing(family, repo_map):
-    """-> [(unit, watch values or None, text)] of everything the review goes through besides knowledge/ (`ab plan
-    prompts`)."""
+    """-> [(unit, watch values or None, text, its class in words)] of everything the review goes through besides
+    knowledge/ (`ab plan prompts`)."""
     sigs, lines, deps = units(family, repo_map)
     fs = files(family, repo_map)
     return [(n, deps[n].watch if n in deps else [],
-             deps[n].text if n in deps else lines.get(n) or f'(the user decides: {fs.get(n, "")})') for n in sorted(sigs)]
+             deps[n].text if n in deps else lines.get(n) or f'(the user decides: {fs.get(n, "")})',
+             (promptclass.words(deps[n].classes) or '(no class)') if n in deps else '-') for n in sorted(sigs)]
 
 
 def unwatched(family):
-    """-> the warnings of `ab plan lint` about this family's own rules: no `watch:` line, or a repo nothing maps."""
+    """-> the warnings of `ab plan lint` about this family's own rules: no `watch:` line, or a repo nothing maps; no
+    `class:` line, or one that does not parse."""
     out, known = [], {k.casefold() for k in kn.repos(family)} | {ENGINE}
     for n, p in _rule_dirs(os.path.join(kn.home(family), 'skills')):
-        w = watch_of(front_matter(_read(p) or '') or {})
+        fm = front_matter(_read(p) or '') or {}
+        w = watch_of(fm)
+        try:
+            if promptclass.parse(fm.get('class')) is None:
+                out.append(f'skills/{n}: no `class:` line: say whether it is `interface` (how the program is used), '
+                           '`wish` (what the user requires) or `habit` (a mistake models make), one `- <class>: <part>` '
+                           'line each for a mixed text; without it every new model calls all of it up for review')
+        except ValueError as e:
+            out.append(f'skills/{n}: {e}')
         if w is None:
             out.append(f'skills/{n}: no `watch:` line: name the code it depends on (`watch: [<repo>:<path>#<symbol>]`, '
                        'or `watch: none (<why>)`), else a change of that code never calls it up for review')
@@ -309,19 +388,26 @@ def fingerprint(family, repo_map):
 WHY = 'written or changed since the last pass'
 
 
-def rows(names, lines, family, repo_map, written, moved, deps):
+def rows(names, lines, family, repo_map, written, moved, deps, models=None):
     """-> [(listed name, row text)] of the review's memory part, one row per file (the goal/direction lines of
     task_plan.md go under one row, each quoted). written: those whose text changed; moved {unit: why}, deps:
-    code_moved."""
-    fs = files(family, repo_map)
+    code_moved; models {unit: which}: model_new."""
+    fs, models = files(family, repo_map), models or {}
 
     def why(n):
         d = deps.get(n)
         out = '; '.join(([WHY] if n in written else [])
                         + ([f'its text did not change, the code it depends on did: {moved[n]}'
-                            if n not in written else f'its code changed too: {moved[n]}'] if n in moved else []))
+                            if n not in written else f'its code changed too: {moved[n]}'] if n in moved else [])
+                        + ([f'a model runs that did not run before: {models[n]}'] if n in models else []))
         if d and d.watch is None:
             out += '; it has no `watch:` line: add one that names the code it depends on'
+        if d and d.classes:
+            out += f'; class: {promptclass.words(d.classes)}'
+        elif d and is_program(n):
+            out += '; class: not said' if n in models else ''
+        elif d:
+            out += '; it has no `class:` line: add one'
         return out + (f'; stale_if: {d.stale_if}' if d and d.stale_if else '')
     out = []
     plan = [lines[n] for n in names if n.startswith('task_plan.md#') and n in lines]
@@ -352,7 +438,7 @@ def section(mem_rows):
     lines = '\n'.join(f'- memory: {n}: {what}' for n, what in mem_rows)
     return (f'Other memory to go through, keep / rewrite / delete (R13573: the same pass, for the goal, direction, '
             f'rules, the prompts the program puts together, preferences and configs; called up because their text or '
-            f'the code they depend on changed):\n\n{lines}\n\n'
+            f'the code they depend on changed, or a model runs that did not run before):\n\n{lines}\n\n'
             'Go through each one unit by unit (a rule one by one, a goal/direction line one by one, a config entry by '
             'entry), sentence by sentence, as above: a sentence stays only when there is a clear moment that calls '
             'on it and nothing else already says it. A line or rule the user just wrote or answered (git log names '
@@ -361,6 +447,21 @@ def section(mem_rows):
             'then check each sentence against the code as it is now, and its `stale_if` first: the condition is met '
             '-> delete the rule; the condition itself names something that is gone -> correct it. `watch:` names the '
             'wrong code -> correct that line.\n'
+            '- called up by a new model (R17209): by the class of each part, which its row names. `habit` (it makes up '
+            'for a mistake models make): for every model the row says is in use, not only the new one, ask whether it '
+            'would still make that mistake without the sentence; delete it only when none would; not sure, or a '
+            'board did not answer -> keep it. `wish` (what the user requires): the meaning stays as it is; look only '
+            'whether fewer words, without emphasis or urging, say the same. `interface` (how the program is used): '
+            'not looked at for a model. No class given: judge which one each sentence is, then the same.\n'
+            '- no `class:` line in a rule: add it. `class: interface`, `class: wish` or `class: habit`; a text of '
+            'several classes has under `class:` one line `  - <class>: <which part>` for each.\n'
+            '- an important requirement that only words hold up (nothing in the program refuses or checks it when an '
+            'instance does not follow it), and a program could tell for certain that it was broken: ask the user '
+            'whether to make it a check in the program, one question card per requirement (`ab post --to user --kind '
+            'request --needs-changes`): what is required, what happens now when it is ignored, what the check would look '
+            'at and refuse; options: make the check / leave it as words. Not when a program can only guess, '
+            'and not what the user was asked already (`ab list` has the cards). Keep the words meanwhile and name the '
+            'card in that memory\'s line of the result.\n'
             '- a rule (skills/, actionrules/) or a program prompt (`<file>#<symbol>`; `ab plan prompts <plan> --text` '
             'prints each): it misfires (fires at moments it does not fit) or repeats another '
             'rule, the code or docs -> delete it (or the sentence) yourself, no question to the user (R13323, '

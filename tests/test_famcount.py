@@ -92,6 +92,28 @@ class FamCountTests(unittest.TestCase):
         self.assertEqual(r['by'], {'a': 1, 'b': 0})
         self.assertIn('no board service', r['errors']['b'])
 
+    def test_models_run_and_the_other_families_models(self):
+        """R17239: the models instances ran on, from the cards' runs; a failed turn's `<synthetic>` and an alias are
+        no model; the families beside this one are asked through their board service, one that does not answer is
+        named."""
+        from unittest import mock
+        from brickyard import boardclient, memberwork
+        items = {'R1': {'runs': [{'model': 'claude-x-5', 't': BASE}, {'model': '<synthetic>', 't': BASE + 9},
+                                 {'model': None, 't': BASE}, {'model': 'opus', 't': BASE}]},
+                 'R2': {'runs': [{'model': 'claude-x-5[1m]', 't': BASE + 5}, {'model': 'claude-old-4', 't': BASE - 50}]},
+                 'R3': {}}
+        self.assertEqual(famcount.models_run(items, BASE), {'claude-x-5': BASE + 5})
+        board = mock.Mock(**{'fold.return_value': items})
+        self.assertEqual(memberwork.board_call(board, 'models', [BASE], {}), {'claude-x-5': BASE + 5})
+        self.assertIn('models', memberwork.READ_METHODS)
+        with mock.patch.object(boardclient, 'call', lambda root, method, since: {'claude-y-6': since}):
+            self.assertEqual(famcount.peer_models(self.a, BASE), ({'b': {'claude-y-6': BASE}}, []))
+
+        def down(*a):
+            raise boardclient.ServiceError('no board service recorded for family b')
+        with mock.patch.object(boardclient, 'call', down):
+            self.assertEqual(famcount.peer_models(self.a, BASE), ({}, ['b']))
+
     def test_kept_records_and_counts_are_used_again_until_keep_s_passes(self):
         """R15722: the daemon's run loop runs gate_waits on every board event; with keep_s a later Families of the
         process reads no family again (nor counts a gate again) until keep_s has passed, then reads afresh."""

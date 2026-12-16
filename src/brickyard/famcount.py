@@ -111,6 +111,34 @@ def served_board_records(board_dir, since_t=None):
     return boardclient.call(board_dir, 'board_records', since_t)
 
 
+def models_run(items, since_t=0):
+    """R17239: the models the instances of a board ran on since `since_t` -> {model id: when the last of them started},
+    from its cards' `runs` (Board.ran). Not a model: `<synthetic>`, the name a runtime gives a turn that failed
+    before a model answered, and a name without a version number (`opus`), which a card may ask for and the runtime
+    then reports by its id. `claude-x-1[1m]` is claude-x-1 with another context size."""
+    out = {}
+    for it in (items or {}).values():
+        for r in it.get('runs') or ():
+            m, t = re.sub(r'\[[^\]]*\]$', '', str(r.get('model') or '').strip()), r.get('t') or 0
+            if t >= since_t and re.search(r'\d', m) and not m.startswith('<'):
+                out[m] = max(t, out.get(m, 0))
+    return out
+
+
+def peer_models(family_dir, since_t=0):
+    """-> ({family: models_run} of the families beside this one, [those whose board service did not answer])."""
+    from . import boardclient
+    got, unread = {}, []
+    for name, d in family_dirs(family_dir)[1:]:
+        if not os.path.isdir(os.path.join(d, '_board')):
+            continue
+        try:
+            got[name] = dict(boardclient.call(os.path.join(d, '_board'), 'models', since_t))
+        except Exception:       # not running, or of a version without the call: asked again next time
+            unread.append(name)
+    return got, unread
+
+
 class Families:
     """Every family's records for one pass (a daemon tick, a console request, one recheck card): each family's
     source is read once per day it starts on. `family_dir` None: the own family only (a test's stand-in tick).

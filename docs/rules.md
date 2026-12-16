@@ -98,7 +98,7 @@ per rule; the reasons and history live here (R3180).
   skill `start-playbooks` that said so in every brief was removed in R6275 (the user's pick, R6329). Internal names (`manual_skills`, `/api/manual`,
   card type `manual:<topic>`) kept so existing policies and cards still work.
 - Adding a headless rule: one needed only while doing one thing goes into an `actionrules` topic
-  (one folder `src/brickyard/actionrules/jit/<topic>/RULE.md`: brief words, moment, trigger, text;
+  (one folder `src/brickyard/actionrules/jit/<topic>/RULE.md`: brief words, class, moment, trigger, text;
   `tests/test_action_rules.py`); one every item needs is a start skill (a folder `principle/start-<name>` with
   `trigger: start`; without `no handoff` in its `if:` rotation successors get it too) with its marker in
   `briefs.HEADLESS_MUST` (`tests/test_briefs.py` checks start_brief and

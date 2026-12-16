@@ -3,6 +3,7 @@ order: 170
 brief: split an item that is big or has parts that stand alone
 stale_if: done items stop showing one worker doing parts in a row that others could have started (R913), or the daemon splits items by itself
 watch: [brickyard:src/brickyard/cli.py#split_hint, brickyard:src/brickyard/board_overlap.py]
+class: habit
 part: step
 trigger: start
 if:

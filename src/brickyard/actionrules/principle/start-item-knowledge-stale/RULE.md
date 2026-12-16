@@ -3,6 +3,7 @@ order: 271
 brief: what to do with a listed knowledge entry marked stale (check on use)
 stale_if: listed entries no longer carry the stale tag, or a stale mark is cleared some other way than stamping
 watch: [brickyard:src/brickyard/knowledge.py#stale_mark, brickyard:src/brickyard/knowhints.py#hints, brickyard:src/brickyard/plan.py#knowledge_main]
+class: interface
 part: section
 trigger: start
 if:

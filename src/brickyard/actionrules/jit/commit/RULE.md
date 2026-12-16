@@ -3,6 +3,10 @@ order: 40
 brief: first code change, tests, commit
 stale_if: the merge queue no longer lands and tests branches (the text then describes a gone flow), or instances no longer run the full suite or commit without an R id while it is given; its first paragraph (R2502): done items stop showing hand-made code where a mature tool existed, or a guard loosened without being named (finding the cause before the change is the skill `root-cause`)
 watch: [brickyard:src/brickyard/daemon/mergequeue.py, brickyard:src/brickyard/precheck.py#gate, brickyard:src/brickyard/gittrack.py, brickyard:src/brickyard/turnaudit.py#gate, brickyard:src/brickyard/control/knowstale.py#parse_renames]
+class:
+  - wish: the paragraph "Before you write more", and "One commit per task"
+  - habit: the line "Tests" up to "(the merge queue does)"
+  - interface: the rest (`rename:` lines, running the tests, the merge queue, waiting for a restart)
 when: After the worker's first change to a file outside the plan folder, or its first `git commit` of a repo outside the plan folder (runtime hook; the command itself is git, not a text that names it, R6275; anywhere in a command chain after `&&`, `;`, `|` or a newline, a leading `cd <dir>` naming its dir, R13893).
 head: You are changing code. For the tests and the commit
 trigger:

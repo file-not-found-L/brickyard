@@ -3,6 +3,7 @@ order: 180
 brief: a code item starts from the code map
 stale_if: `ab code map` is removed, or code items start from the right files without this step
 watch: [brickyard:src/brickyard/codemap.py#main, brickyard:src/brickyard/codemap.py#render]
+class: habit
 part: step
 trigger: start
 if:

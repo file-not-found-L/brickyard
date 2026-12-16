@@ -3,6 +3,7 @@ order: 115
 brief: a worker that takes over reads the hand-off first
 stale_if: rolling replace and hand-offs are removed from the daemon
 watch: [brickyard:src/brickyard/handoff.py, brickyard:src/brickyard/daemon/core_handover.py#HandoverSteps.successor, brickyard:src/brickyard/daemon/briefs.py#peer_brief]
+class: interface
 part: head
 trigger: start
 if:

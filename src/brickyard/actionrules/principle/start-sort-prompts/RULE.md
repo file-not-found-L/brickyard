@@ -3,6 +3,7 @@ order: 192
 brief: a review of the prompts, or a fix it set off (modify prompts): correct prompts without the user's tick, nothing else
 stale_if: reviews stop being posted with `modify: prompts` (R16901), or their fixes again close with "needs Allow changes"
 watch: [brickyard:src/brickyard/promptscope.py, brickyard:src/brickyard/promptscan.py#prompt_edit, brickyard:src/brickyard/control/memreview.py#section]
+class: wish
 part: step
 trigger: start
 if:

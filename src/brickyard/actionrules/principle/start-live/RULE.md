@@ -3,6 +3,9 @@ order: 210
 brief: "`done` only when it is live, else `wait`"
 stale_if: `ab wait --on restart:/children/after:/user` is removed, `ab done --after-merge` is removed, or `ab done` refuses an item that is not live yet by itself
 watch: [brickyard:src/brickyard/board.py#Board.wait, brickyard:src/brickyard/board_waits.py#wait_gate, brickyard:src/brickyard/board.py#Board._after_merge]
+class:
+  - wish: `done` means the user can see it now
+  - interface: the rest (`--after-merge`, `ab wait`, `--resume`)
 part: step
 trigger: start
 if:

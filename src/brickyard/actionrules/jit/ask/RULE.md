@@ -3,6 +3,9 @@ order: 50
 brief: after a question to the user
 stale_if: a tool links a post to the open questions it needs by itself (no manual --after), or done items stop showing tasks started before their answer or refused steps retried another way (R242)
 watch: [brickyard:src/brickyard/cli.py#ask_dep_hint, brickyard:src/brickyard/board_options.py, brickyard:src/brickyard/causegate.py#settle, brickyard:src/brickyard/cli.py#dependency_waits]
+class:
+  - wish: one card asks one question, its options are alternatives; a picked option is decided and never asked again
+  - interface: the rest (which `ab` command waits for what)
 when: Printed by `ab post`, the one line that fits the post. A question to you with an option that names another option of the same card as something to do on top ("A plus …"): it is not posted, `ab post` refuses it and prints how a card is written (one question, options that are alternatives, unrelated changes on cards of their own); the same command sent again posts it. A card written that way is posted at once. After a question to you: how the worker waits for your answer. A refused step handed to you (`--type unblock`): how it waits for you to do it. A task that names a question you have not answered yet, posted without `--after` on it: that the dependency is missing.
 trigger:
   - ab-post question

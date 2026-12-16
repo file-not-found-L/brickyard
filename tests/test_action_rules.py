@@ -278,6 +278,8 @@ class TopicFolders(unittest.TestCase):
         # R2342: every skill says when it goes stale (Reflect checks each against knowledge/)
         for k, r in ar.RULES.items():
             self.assertGreater(len(r['stale_if']), 20, f'{k}/RULE.md has no stale_if')
+            # R17239: ... and which class of text it is (promptclass.py), for the review a new model calls up
+            self.assertTrue(r['class'], f'{k}/RULE.md has no `class:` line')
         orders = [r['order'] for r in ar.RULES.values()]
         self.assertEqual(len(set(orders)), len(orders))
         for k in ar.START:
@@ -325,6 +327,18 @@ class TopicFolders(unittest.TestCase):
                     'ab-reflect', 'ab-reflect page'):
             with self.assertRaises(ValueError):
                 ar.parse_trigger(bad)
+
+    def test_a_class_line_that_is_not_understood_is_an_error(self):
+        """R17239: one class for the whole text, or each class with the part it is for."""
+        from brickyard import promptclass as pc
+        self.assertEqual(pc.parse('habit'), [('habit', '')])
+        mixed = pc.parse(['wish: never push: not once', 'interface: the rest'])
+        self.assertEqual(mixed, [('wish', 'never push: not once'), ('interface', 'the rest')])
+        self.assertIsNone(pc.parse(None))
+        for bad in ('rule', ['wish: a', 'b: c'], ['wish', 'interface: the rest']):
+            with self.assertRaises(ValueError):
+                pc.parse(bad)
+        self.assertEqual([pc.needs_review(x) for x in (None, mixed, pc.parse('interface'))], [True, True, False])
 
     def test_a_new_folder_is_a_new_topic(self):
         with tempfile.TemporaryDirectory() as d:

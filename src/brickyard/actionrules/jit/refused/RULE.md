@@ -3,6 +3,9 @@ order: 30
 brief: a step is refused for good
 stale_if: the calls it names (push, recursive delete, worktree remove, branch -D, making or deleting a tag, home config writes) become approvable headless, or `ab publish` / `--type unblock` are removed (R1464)
 watch: [brickyard:src/brickyard/publish.py, brickyard:adapters/claude_code/runtime_claude.py, brickyard:adapters/claude_code/action_rules_hook.py#home_config]
+class:
+  - wish: "Never push on your own initiative"; only for an item the user posted asking for a push
+  - interface: the rest (what is refused for good, the command instead)
 when: Just before a call that is refused for good, such as a recursive delete or a write to the home config (runtime hook).
 head: If this call is refused, it is refused for good: nobody can approve it
 trigger:

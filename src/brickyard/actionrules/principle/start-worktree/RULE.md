@@ -3,6 +3,7 @@ order: 280
 brief: the worker's own git worktree
 stale_if: workers stop getting their own git worktree
 watch: [brickyard:src/brickyard/daemon/worktrees.py#brief_parts, brickyard:src/brickyard/daemon/core_starts.py#StartSteps.take_worktree]
+class: interface
 part: section
 trigger: start
 if:

@@ -3,6 +3,7 @@ order: 270
 brief: knowledge entries that may bear on the item
 stale_if: the hints `knowledge find` gives stop bearing on the items (workers read none of them), or knowledge/ is replaced
 watch: [brickyard:src/brickyard/knowhints.py#hints, brickyard:src/brickyard/knowhints.py#heads]
+class: interface
 part: section
 trigger: start
 if:
