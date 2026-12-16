@@ -91,7 +91,9 @@ from datetime import datetime
 from .. import knowledge as kn
 from ..boardclient import open_board
 from ..promptscope import PROMPTS
+from ..prompttext import texts
 
+TEXT = texts(__file__)
 REVIEW_TYPE = 'knowledge-review'
 GIT_TIMEOUT = 20
 REASON_MAX = 160
@@ -527,11 +529,11 @@ def restamp_value(fm, repo_map, heads, today):
 def entry_reason(fm, repo_map, items, today, heads, cache, name, touched=None):
     exp = _str(fm, 'expires')
     if kn._DATE_RE.match(exp) and exp < today:
-        return f'expires {exp} passed'
+        return TEXT('stale.expires', day=exp)
     until = _str(fm, 'until')
     m = _RID_RE.search(until)
     if m and (items.get(m.group(0)) or {}).get('state') == 'done':
-        return f'until {m.group(0)}: that item is done'
+        return TEXT('stale.until', id=m.group(0))
     paths = _code_paths(fm, repo_map)
     if not paths:
         return ''
@@ -666,7 +668,7 @@ def rename_reason(text, rows, seen, name):
         key = f'{name}|{sha}|{old}'
         if key in seen or not _word_re(old).search(text) or new in text:
             continue
-        return (f'renamed in brickyard {sha} {date}: "{old}" is now "{new}"')[:REASON_MAX], key
+        return TEXT('stale.renamed', sha=sha, date=date, old=old, new=new)[:REASON_MAX], key
     return '', ''
 
 
@@ -1032,18 +1034,10 @@ def pairs_section(family, pairs):
     fam = family.replace('\\', '/')
     rows = []
     for e, hits in pairs:
-        rows.append(f'- knowledge/{e["name"]} ({e["title"][:80]})')
-        rows += [f'    vs knowledge/{c["name"]} ({c["title"][:80]}; shared: {" ".join(shared[:5])})'
+        rows.append(TEXT('pairs.row', name=e["name"], title=e["title"][:80]))
+        rows += [TEXT('pairs.against', name=c["name"], title=c["title"][:80], shared=" ".join(shared[:5]))
                  for c, _, shared in hits]
-    return ('Cross-check (R1491): entries anchored on user:/env:/tool: are never marked stale by a commit, so a '
-            'later decision written in a code-anchored entry can contradict them unseen. Each is listed with the '
-            'code-anchored entries on the same topic (word overlap, new pairings only; `ab plan knowledge pairs '
-            f'"{fam}"` lists all):\n' + '\n'.join(rows) + '\n'
-            'For each pair read both: they agree or are about different things -> nothing to change; they '
-            'contradict -> the newer decision holds unless the user said otherwise: delete the outdated entry '
-            '(`git rm`) or merge what still holds into one entry; a code-anchored entry contradicting the user\'s '
-            'own words -> fix that one (or ask the user when unclear). In the result name every pair: agree / '
-            'unrelated / deleted / merged, with the reason.')
+    return TEXT('pairs', fam=fam, rows='\n'.join(rows))
 
 
 # R6642 (R6629 option B): an entry the briefs and the file hook keep listing but no instance opens costs listing
@@ -1113,7 +1107,7 @@ def unused_extra(cands, stale, st, now, days=UNUSED_DAYS, limit=None):
     return rows[:limit or REVIEW_PART]
 
 
-WRITTEN_WHY = 'written or changed since the last pass'
+WRITTEN_WHY = TEXT('written')
 
 
 def review_rows(stale, written=(), cands=None, extra=()):
@@ -1124,9 +1118,9 @@ def review_rows(stale, written=(), cands=None, extra=()):
 
     def use(n, k=None):
         k = cands.get(n) if k is None else k
-        return (f'listed on {k} items in {UNUSED_DAYS} days, opened on none: delete it unless you name the moment '
-                'a worker calls on it') if k else ''
-    rows = [(n, fm, '; '.join(x for x in (f'{_str(fm, "stale")} (since {_str(fm, "stale_since") or "?"})', use(n))
+        return TEXT('unused', k=k, days=UNUSED_DAYS) if k else ''
+    rows = [(n, fm, '; '.join(x for x in (TEXT('stale.since', why=_str(fm, "stale"),
+                                               since=_str(fm, "stale_since") or "?"), use(n))
                               if x)) for n, fm in stale]
     rows += [(n, fm, '; '.join(x for x in (WRITTEN_WHY, use(n)) if x)) for n, fm in written]
     have = {r[0] for r in rows}
@@ -1146,41 +1140,10 @@ def review_body(family, rows, pairs=(), mem=()):
         tail = f'\n\n{pairs_section(family, pairs)}' if pairs else ''
         return head + memreview.section(mem) + tail
     if not rows:
-        return (pairs_section(family, pairs) + f'\nRun `ab plan lint "{fam}"`, then `ab plan knowledge commit "{fam}" -m '
-                '"R<id>: cross-check knowledge" knowledge/<files>`.')
-    lines = '\n'.join(f'- knowledge/{n}: {why} (anchor {_str(fm, "anchor") or "-"})' for n, fm, why in rows)
+        return pairs_section(family, pairs) + TEXT('review.pairs-only', fam=fam)
+    lines = '\n'.join(TEXT('review.row', n=n, why=why, anchor=_str(fm, "anchor") or "-") for n, fm, why in rows)
     tail = f'\n\n{pairs_section(family, pairs)}' if pairs else ''
-    return (f'{len(rows)} knowledge entr{"y" if len(rows) == 1 else "ies"} to go through, keep / rewrite / delete '
-            '(R13311-1: the one pass every entry gets; reconcile calls it up when an entry is written or changed, '
-            'when the code it is about changed, and when it is listed to workers again and again and opened by none):'
-            f'\n\n{lines}\n\n'
-            'Go through each entry sentence by sentence. A sentence stays only when a later worker has a clear moment '
-            'to call on it (a kind of task that will need it) and the code, docs/*.md, the rules or another entry '
-            'do not already say it. History does not count: what was removed or renamed, how it came about, a '
-            'one-off event, a number measured for one decision, long R-id lists (the evidence: line keeps the few '
-            'that matter). A sentence the code no longer bears out is fixed against the code as it is now '
-            '(`git -C <repo> log <as_of>..HEAD -- <path>` shows what changed). Entries marked stale do not count as '
-            'knowledge until stamped (a `knowledge` field naming one is refused); "renamed in brickyard": put in '
-            'the new name. Then, per entry, one of:\n'
-            f'1) keep: every sentence passes; a stale one is stamped (`ab plan knowledge stamp "{fam}" '
-            'knowledge/<file>`, new as_of, ends the mark).\n'
-            '2) rewrite: drop the sentences that do not pass, fix the wrong ones, merge it into the entry on the same '
-            'point if there is one; then stamp it the same way. A measured number the change made out of date: '
-            're-measure and replace it, or drop it, never keep it with a note like "measured before the change". '
-            f'Before the first rewrite read `ab plan knowledge rules "{fam}"`: what shortening may not change (the '
-            'scope and source of a number, the subject of a sentence).\n'
-            f'3) delete: nothing in it passes, or nobody will read it again: `git -C "{kh}" rm -q knowledge/<file>` '
-            '(git log brings it back); not kept "just in case".\n'
-            'A stable rule ("always/never do X") is best enforced in code or a test, or said in the worker rules / an '
-            'area\'s docs/*.md: this card adds no rule, so keep it and name it in the '
-            'result as a move candidate, with where it would go; anything in the user\'s home config: ask the user. A '
-            'rule you find wrong on the way (skills/, actionrules/: the text or its trigger) is corrected, not only '
-            'named.\n'
-            f'Run `ab plan lint "{fam}"`, then `ab plan knowledge commit "{fam}" -m "R<id>: review knowledge" '
-            'knowledge/<files>`. In the result write one line per listed entry, its file name first: '
-            '`<file>: keep | rewrite | delete — <reason>` (a delete says why; a keep of a stale one names the file or '
-            'function you compared it with). `ab done` refuses a result that leaves a listed entry out: nothing is '
-            'dropped or kept without a word.' + tail)
+    return TEXT('review', n=len(rows), one=len(rows) == 1, lines=lines, fam=fam, kh=kh) + tail
 
 
 _LISTED_RE = re.compile(r'^- (?:knowledge/([^\s:]+\.md)|memory: ([^\s:]+)): ', re.M)
@@ -1243,21 +1206,18 @@ def request_review(family, name, board_root, view, policy, now, stale, wl_for=No
     for k, part in enumerate(groups):
         mine = pairs if k == 0 else ()      # the cross-check goes with the first part only
         other = mems[k] if k < len(mems) else ()       # R13573
-        what = [f'{len(part)} entr{"y" if len(part) == 1 else "ies"} to keep / rewrite / delete'] if part else []
+        what = [TEXT('title.entries', n=len(part), one=len(part) == 1)] if part else []
         if other:
-            what.append(f'{len(other)} other memor{"y" if len(other) == 1 else "ies"} (goal, rules, program prompts, '
-                        'preferences, configs) to keep / rewrite / delete')
+            what.append(TEXT('title.memories', n=len(other), one=len(other) == 1))
         if mine:
-            what.append(f'{len(mine)} user/env/tool entr{"y" if len(mine) == 1 else "ies"} to cross-check for '
-                        'contradictions')
-        n = f' (part {k + 1}/{len(groups)})' if len(groups) > 1 else ''
+            what.append(TEXT('title.pairs', n=len(mine), one=len(mine) == 1))
+        n = TEXT('title.part', k=k + 1, parts=len(groups)) if len(groups) > 1 else ''
         body = review_body(family, part, mine, other)
         if n:
-            body = (f'Part {k + 1} of {len(groups)} of one review (R6536): the other parts, posted with it, list the '
-                    'other entries for other workers; go through only the entries below.\n\n' + body)
+            body = TEXT('part', k=k + 1, parts=len(groups)) + body
         # R16901 (R13323: whether a rule stays is the instance's to judge): it, and the cards it posts, may correct
         # prompts; every part, for a knowledge entry too shows a rule wrong (R14110)
-        board.post('request', wl, 'reconcile', 'knowledge: ' + '; '.join(what) + n, body, type=REVIEW_TYPE,
+        board.post('request', wl, 'reconcile', TEXT('title', what='; '.join(what), part=n), body, type=REVIEW_TYPE,
                    modify=PROMPTS)
     return 'posted'
 
