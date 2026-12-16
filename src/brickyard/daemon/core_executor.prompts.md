@@ -15,8 +15,8 @@ this machine's default effort {effort} was refused lately, so you run without --
 
 @@ picks.note
 class:
-  - wish: Say so in one sentence in explain when you hand in
+  - wish: Say so in one sentence in explain
   - interface: the rest
 watch: [#ExecutorSteps.own_picks]
 
-Note from this machine's executor: {notes}. Say so in one sentence in explain when you hand in.
+Note from this machine's executor: {notes}. Say so in one sentence in explain.

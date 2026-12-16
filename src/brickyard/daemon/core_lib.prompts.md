@@ -11,12 +11,12 @@ the user wrote their own answer instead of an option and ticked Allow changes: d
 
 @@ reply.discuss
 class:
-  - wish: treat it as a call for another round of discussion, not a decision; change nothing until they pick one
-  - habit: respond to what they wrote, then ask again with new options
+  - wish: another round of discussion, not a decision; change nothing until they pick one
+  - habit: respond to what they wrote, ask again with new options
   - interface: the rest
 watch: [#_reply_hint, #_unpicked]
 
-the user picked none of the options and wrote their own reply: treat it as a call for another round of discussion, not a decision -- respond to what they wrote, then ask again with new options (`ab post --to user ... --option ...`) and wait; change nothing until they pick one
+the user picked none of the options and wrote their own reply: another round of discussion, not a decision -- respond to what they wrote, ask again with new options (`ab post --to user ... --option ...`) and wait; change nothing until they pick one
 
 @@ reply.question
 class: habit
