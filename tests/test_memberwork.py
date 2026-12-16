@@ -173,6 +173,41 @@ class MemberRunnerApiTest(ServerBase):
         self.assertEqual((q['to'], q['assignee'], [o['key'] for o in q['options']]), ('user', None, ['A', 'B']))
         self.assertEqual(self.call('/api/member/post', {'instance': 'other', 'to': 'user', 'title': 'x'})[0], 409)
 
+    def test_post_parent_is_one_of_the_members_own_cards(self):
+        """R16636 (R16088-1): a member's card, whose result goes to its parent, hangs only under a card assigned to
+        that member or posted by their instances: never under the owner's or another member's."""
+        cid = self.claimed()
+        owners, bobs = self.owner_card('the owner\'s own'), self.owner_card('bob\'s')
+        self.assign(bobs, 'bob')
+        # in alice's scope (seen, noted), but the owner's: posted by the owner under her card
+        under = self.board.post('request', 'scripts', 'user', 'the owner\'s part', parent=cid)['id']
+        # alice's runner claimed it once; the owner took it back
+        back = self.claimed('r2', 'taken back')
+        self.assertEqual(self.call('/api/member/release', {'id': back, 'instance': 'r2'})[0], 200)
+        self.assign(back, None)
+        n = len(self.items())
+        for parent in (owners, bobs, under, back):
+            for who in ({'instance': 'r'}, {'from': 'scripts'}):      # an instance, and the executor itself
+                for to in ('scripts', 'user'):
+                    code, res = self.call('/api/member/post', dict(who, to=to, title='part', parent=parent))
+                    self.assertEqual(code, 403, (parent, who, to, res))
+                    self.assertIn(parent, res['error'])
+        code, res = self.call('/api/member/post', {'instance': 'r', 'to': 'scripts', 'title': 'x', 'parent': 'R999'})
+        self.assertEqual(code, 404, res)
+        self.assertEqual(len(self.items()), n)                        # nothing was posted
+        # her own: a part she posted (a part of that part), her question to the user
+        part = self.call('/api/member/post', {'instance': 'r', 'to': 'scripts', 'title': 'a', 'parent': cid})[1]['id']
+        q = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'b?', 'parent': cid})[1]['id']
+        for parent in (part, q):
+            code, res = self.call('/api/member/post', {'instance': 'r', 'to': 'scripts', 'title': f'under {parent}',
+                                                       'parent': parent})
+            self.assertEqual(code, 200, res)
+            self.assertEqual(self.items()[res['id']]['parent'], parent)
+        # the owner's own post is not limited
+        res = memberwork.post(self.fdir, members.OWNER, {'to': 'scripts', 'from': 'scripts', 'title': 'c',
+                                                         'parent': bobs})
+        self.assertEqual(self.items()[res['id']]['parent'], bobs)
+
     def test_heartbeat_timeout_returns_card_to_that_member(self):
         cid = self.owner_card()
         self.assign(cid)

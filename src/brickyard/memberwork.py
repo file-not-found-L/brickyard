@@ -476,13 +476,28 @@ def _post_from(items, member, frm):
     return 'daemon'
 
 
+def _post_parent(items, member, parent):
+    """R16636 (R16088-1): -> the id of the card a member's post hangs under (None: none given). A child's result goes
+    into its parent's thread, which whoever works the parent reads, so it must be the member's own: assigned to them
+    or posted by their instances. Narrower than in_scope on purpose: that also holds the owner's cards under a
+    member's card, and cards the member's runner once claimed that the owner has since taken back."""
+    if not parent:
+        return None
+    it = _item(items, parent)
+    if it.get('assignee') != member and not _mine(member, it.get('poster')):
+        raise MemberApiError(f'parent {it["id"]} is not your card: a member posts only under a card assigned to them '
+                             'or posted by their instances (name the card you hold, or leave the parent out)', 403)
+    return it['id']
+
+
 def post(fdir, member, body):
     """A card or a question from a member's runner, posted as the workload of the card its instance holds (so it
     inherits that card's modify / discuss like any worker's post). A claimable card to a workload is assigned to
     the member (it runs on their runner); a question to the user goes to the owner's board as usual.
     R14595: without `instance` it is the member's executor's own post (a notice to the user, the cancelled
     branch question with options, a hand-off note `type` handoff): poster m.<member>.executor, `from` as
-    _post_from; -> {id, to, assignee, seq, ts} (handoff.write_handoff reads seq and ts)."""
+    _post_from; -> {id, to, assignee, seq, ts} (handoff.write_handoff reads seq and ts).
+    `parent`: one of the member's own cards only (_post_parent)."""
     b = _board(fdir)
     items = b.fold()
     if is_owner(member):
@@ -518,7 +533,7 @@ def post(fdir, member, body):
         raise MemberApiError('options: a list of {key, label, desc}', 400)
     ev = b.post(kind, to, frm, str(body.get('title') or ''), str(body.get('body') or ''),
                 lists['after'], lists['refs'], instance, False, typ, False, opts, body.get('recommend'),
-                body.get('parent') or None, trigger={'member': member},
+                _post_parent(items, member, body.get('parent')), trigger={'member': member},
                 assignee=member if to not in HUMAN else None)
     return {'id': ev['id'], 'to': to, 'assignee': ev.get('assignee'), 'seq': ev['seq'], 'ts': ev.get('ts')}
 
