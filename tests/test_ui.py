@@ -810,6 +810,11 @@ class ServerTest(ServerBase):
             self.assertEqual((ctype, png[:8]), ('image/png', b'\x89PNG\r\n\x1a\n'))
             self.assertEqual('%dx%d' % struct.unpack('>II', png[16:24]), size)
         self.assertEqual(get('/sw.js')[1].split(';')[0], 'text/javascript')     # a worker is refused as another type
+        # the narrow layout comes later in app.css than the notch's rules: it must not set the header back under the clock
+        import re
+        pads = re.findall(r'^ *\.top \{[^}]*?padding(?:-top)?: ([^;}]*)', get('/app.css')[0].decode('utf-8'), re.M)
+        self.assertGreater(len(pads), 2)
+        self.assertEqual([p for p in pads[1:] if 'safe-area-inset-top' not in p], [])
 
     def test_app_js_has_no_dangling_identifier(self):
         # R950: R885 removed `urg`'s declaration but left `urg.addEventListener(...)` in addComposer, so

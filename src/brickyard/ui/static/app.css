@@ -427,7 +427,9 @@ html[data-me="owner"] :is(.fam-ops, .join-chip, #power .power-btn, [data-decide]
    matches neither. --kb = the height the on-screen keyboard covers (app.js keyboardFit). */
 #panes { display: none; }   /* the Tasks | Alerts & sessions switch (app.js panesBar): narrow pages only */
 @media (max-width: 640px) {
-  .top { flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+  .top { flex-wrap: wrap; gap: 6px; padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px; }
+  /* R16735: what scrolls up does not show behind the phone's clock */
+  body::before { content: ''; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); background: var(--panel); z-index: 9; }
   .brand { flex: 1 1 0; min-width: 0; }
   #family, .fam-btn { max-width: 100%; min-width: 0; }
   #family { flex-wrap: wrap; }
@@ -487,7 +489,7 @@ html[data-me="owner"] :is(.fam-ops, .join-chip, #power .power-btn, [data-decide]
   .chat, .setdoc, .skilldoc { overscroll-behavior: contain; }
   body { padding-bottom: var(--kb, 0px); }
   .drawer { bottom: var(--kb, 0px); }
-  #toast { bottom: calc(18px + var(--kb, 0px)); width: max-content; }
+  #toast { bottom: calc(18px + max(var(--kb, 0px), env(safe-area-inset-bottom, 0px))); width: max-content; }
   /* what a mouse reads by hovering: a tap on it shows it (app.js, the touch events); here the parts a choice needs */
   [title] { cursor: pointer; }   /* iOS sends no click to the document from a plain element without it */
   .effort-pick::before { content: "Effort"; }
