@@ -34,11 +34,13 @@ from ..board import BROADCAST, CLAIMABLE, atomic_write, deps_done as _deps_done
 from ..board_base import runner_of
 from ..boardclient import open_board
 from ..lock import FileLock
+from ..prompttext import texts
 from .common import (ControlError, UsageError, dur, fmt_age, iso, now as _now, one_line, paths, read_json,
                      read_jsonl, write_json)
 from .spec import load_spec
 from .status import classify_all, read_statuses
 
+TEXT = texts(__file__)
 DEFAULT_POLICY = {
     'stale_after': 1800.0,      # status older than this: instance presumed gone
     'idle_after': 7200.0,       # idle this long with no backlog: propose pause
@@ -213,7 +215,7 @@ def candidates(view):
         if w['executor'] != 'ai' or budget is None:
             return True
         if budget < n:
-            view['held'].append(f'{w["name"]}: +{n} held back, family at cap {cap}')
+            view['held'].append(TEXT('held-back', name=w["name"], n=n, cap=cap))
             return False
         budget -= n
         return True
@@ -242,40 +244,41 @@ def candidates(view):
             if len(ready) > free and target > n_live:
                 if n_live == 0:
                     if admit(w, target):
-                        add(_p('start', name, f'start {target} instance(s) of `{name}` ({w["executor"]})',
-                               f'{len(ready)} ready item(s), no live instance (scale 0..{w["max"]} by backlog)',
-                               f'start `{name}` with its brief; name it `{nxt}`', name,
+                        add(_p('start', name, TEXT('start.summary', n=target, name=name, executor=w["executor"]),
+                               TEXT('start.by-backlog', ready=len(ready), max=w["max"]),
+                               TEXT('start.action', name=name, next=nxt), name,
                                {'count': target, 'ready': len(ready)}))
                 elif admit(w, target - n_live):
-                    add(_p('scale', f'{name}:{target}', f'scale `{name}` {n_live} -> {target} (max {w["max"]})',
-                           f'{len(ready)} ready item(s) > {free} idle live instance(s) ({busy} busy with a claim)',
-                           f'start {target - n_live} more `{name}` instance(s); the first named `{nxt}`', name,
+                    add(_p('scale', f'{name}:{target}',
+                           TEXT('scale.summary', name=name, live=n_live, target=target, max=w["max"]),
+                           TEXT('scale.by-backlog', ready=len(ready), free=free, busy=busy),
+                           TEXT('scale.action-more', n=target - n_live, name=name, next=nxt), name,
                            {'from': n_live, 'to': target, 'ready': len(ready)}))
         elif n_live == 0 and (w['desired'] > 0 or ready):
             n = max(w['desired'], 1)
-            why = (f'spec wants {w["desired_raw"]}, no live instance' if w['desired'] > 0
-                   else f'{len(ready)} ready item(s) but spec says paused')
+            why = (TEXT('start.spec-wants', desired=w["desired_raw"]) if w['desired'] > 0
+                   else TEXT('start.spec-paused', ready=len(ready)))
             if ready and w['desired'] > 0:
-                why += f'; {len(ready)} ready item(s)'
+                why += TEXT('start.also-ready', ready=len(ready))
             if admit(w, n):
-                add(_p('start', name, f'start {n} instance(s) of `{name}` ({w["executor"]})', why,
-                       f'start `{name}` with its brief; name it `{nxt}`', name, {'count': n, 'ready': len(ready)}))
+                add(_p('start', name, TEXT('start.summary', n=n, name=name, executor=w["executor"]), why,
+                       TEXT('start.action', name=name, next=nxt), name, {'count': n, 'ready': len(ready)}))
         elif n_live > 0 and n_live < w['max'] and (n_live < w['desired'] or len(ready) > n_live):
-            why = (f'spec wants {w["desired"]}, {n_live} live' if n_live < w['desired']
-                   else f'{len(ready)} ready independent item(s) > {n_live} live instance(s)')
+            why = (TEXT('scale.spec-wants', desired=w["desired"], live=n_live) if n_live < w['desired']
+                   else TEXT('scale.ready', ready=len(ready), live=n_live))
             if admit(w, 1):
-                add(_p('scale', f'{name}:{n_live + 1}', f'scale `{name}` {n_live} -> {n_live + 1} (max {w["max"]})',
-                       why, f'start one more `{name}` instance; name it `{nxt}`', name,
+                add(_p('scale', f'{name}:{n_live + 1}',
+                       TEXT('scale.summary', name=name, live=n_live, target=n_live + 1, max=w["max"]),
+                       why, TEXT('scale.action', name=name, next=nxt), name,
                        {'from': n_live, 'to': n_live + 1, 'ready': len(ready)}))
         if n_live and w['desired'] == 0 and not w['claimed'] and not ready:
-            add(_p('pause', name, f'pause `{name}` (scale to 0)', f'spec says paused but {n_live} instance(s) live',
-                   f'end the live `{name}` instance(s) after they flush', name, {'live': n_live}))
+            add(_p('pause', name, TEXT('pause.summary', name=name), TEXT('pause.spec', live=n_live),
+                   TEXT('pause.spec-action', name=name), name, {'live': n_live}))
         elif (n_live and w['executor'] == 'ai' and not ready and not w['claimed']
               and all(s['state'] == 'idle' and now - s['state_since'] >= pol['idle_after'] for s in w['live'])):
             idle = min(now - s['state_since'] for s in w['live'])
-            add(_p('pause', name, f'pause `{name}` (scale to 0)', f'idle {fmt_age(idle)}, no backlog, no claims',
-                   f'end the idle `{name}` instance(s)' + (' and set Desired to paused in the spec (else start is proposed again)'
-                                                           if w['desired'] > 0 else ''), name, {'live': n_live}))
+            add(_p('pause', name, TEXT('pause.summary', name=name), TEXT('pause.idle', age=fmt_age(idle)),
+                   TEXT('pause.idle-action', name=name, desired=w['desired'] > 0), name, {'live': n_live}))
 
     if cap is not None and ai_live > cap:
         excess = ai_live - cap
@@ -285,9 +288,9 @@ def candidates(view):
             if (w['executor'] or 'ai') != 'ai' or not w['live']:
                 continue
             excess -= len(w['live'])
-            add(_p('pause', w['name'], f'pause `{w["name"]}` (scale to 0)',
-                   f'family has {ai_live} live AI instances, cap {cap}; lowest priority first',
-                   f'end the `{w["name"]}` instance(s) after they flush', w['name'], {'live': len(w['live'])}))
+            add(_p('pause', w['name'], TEXT('pause.summary', name=w["name"]),
+                   TEXT('pause.cap', live=ai_live, cap=cap),
+                   TEXT('pause.cap-action', name=w["name"]), w['name'], {'live': len(w['live'])}))
 
     live_by_wl = {w['name']: len(w['live']) for w in view['workloads']}
     st_by_inst = {s['instance']: s for s in view['statuses']}
@@ -305,19 +308,17 @@ def candidates(view):
             if now - ready_t >= pol['unblock_after']:
                 who = it['to']
                 # R13913: one card per instance: no live instance is pointed at it, a fresh one takes it
-                hint = (f'a fresh `{who}` instance takes it (backlog scale); still unclaimed: a cap, the budget or '
-                        f'the plan limit holds starts, or reassign it')
-                add(_p('unblock', it['id'], f'{it["id"]} -> `{who}` is ready (after {",".join(it["after"])} done) '
-                       f'but unclaimed: {one_line(it["title"], 50)}', f'ready for {fmt_age(now - ready_t)}', hint, who))
+                hint = TEXT('unblock.action', who=who)
+                add(_p('unblock', it['id'], TEXT('unblock.summary', id=it["id"], who=who, after=",".join(it["after"]),
+                                                 title=one_line(it["title"], 50)),
+                       TEXT('unblock.reason', age=fmt_age(now - ready_t)), hint, who))
         if it['kind'] in CLAIMABLE and it['state'] == 'open' and not it.get('expired_from')                 and it['to'] not in view['human'] and it['to'] != '*' and _deps_done(it, items):
             spec_names = {w['name'] for w in view['workloads'] if w.get('in_spec')}
             age = now - it['t']
             if it['to'] not in spec_names:      # nobody in this family can ever claim it
-                add(_p('unowned', it['id'], f'{it["id"]} -> `{it["to"]}`: no such workload here, nobody will claim it: '
-                       f'{one_line(it["title"], 50)}', f'addressed to `{it["to"]}`, which is not in the Workloads spec',
-                       'reassign it to a workload of this family, add the workload, or forward it yourself (meant '
-                       f'for another plan family: post it again with `--board <plans>/{it["to"]}/_board`, then '
-                       'cancel this one; R1218)', it['to']))
+                add(_p('unowned', it['id'],
+                       TEXT('unowned.summary', id=it["id"], to=it["to"], title=one_line(it["title"], 50)),
+                       TEXT('unowned.reason', to=it["to"]), TEXT('unowned.action', to=it["to"]), it['to']))
             elif not it.get('after'):   # an item with `after` deps is `unblock`'s
                 # R465: unclaimed is normally just queued (items ahead of it, a cap full, plan usage, the daemon
                 # down); the console shows that on the item itself. Only an idle daemon instance of the
@@ -327,26 +328,24 @@ def candidates(view):
                 for s in idle_free.get(who, []):
                     stuck = now - max(ready_t, s['state_since'])
                     if stuck >= pol['unclaimed_after']:
-                        add(_p('unowned', it['id'], f'{it["id"]} -> `{who}`: idle instance `{s["instance"]}` has not '
-                               f'claimed it: {one_line(it["title"], 50)}',
-                               f'`{s["instance"]}` idle and holding nothing while this item was ready',
-                               'look at that instance (it may be stuck) or stop it so a fresh one starts', who,
+                        add(_p('unowned', it['id'], TEXT('unclaimed.summary', id=it["id"], who=who,
+                                                         instance=s["instance"], title=one_line(it["title"], 50)),
+                               TEXT('unclaimed.reason', instance=s["instance"]), TEXT('unclaimed.action'), who,
                                {'instance': s['instance'], 'since': max(ready_t, s['state_since'])}))
                         break
         if it['kind'] in CLAIMABLE and it['state'] == 'open' and it.get('expired_from'):
-            add(_p('stale', it['id'], f'{it["id"]}: lease of `{it["expired_from"]}` expired; back in the queue: '
-                   f'{one_line(it["title"], 50)}', 'no activity from the holder within its lease',
-                   f'nothing to do: a fresh `{it["to"]}` instance takes it, or cancel it', it['to']))
+            add(_p('stale', it['id'], TEXT('expired.summary', id=it["id"], holder=it["expired_from"],
+                                           title=one_line(it["title"], 50)),
+                   TEXT('expired.reason'), TEXT('expired.action', to=it["to"]), it['to']))
         elif it['state'] == 'claimed':
             st = st_by_inst.get(it['instance'])
             if st and (st['stale'] or st['state'] == 'ending'):
-                why = (f'holder {it["instance"]}\'s process is gone' if st['stale'] and st.get('registry')
-                       else f'holder {it["instance"]} last reported {fmt_age(st["age"])} ago' if st['stale']
-                       else f'holder {it["instance"]} is ending')
-                add(_p('stale', it['id'], f'{it["id"]} held by `{it["by"]}` ({it["instance"]}), holder looks gone: '
-                       f'{one_line(it["title"], 50)}', why,
-                       f'holder releases it (`ab release {it["id"]}`), or approve: the daemon puts it back in the '
-                       f'queue for a fresh instance (a live daemon holder is stopped first)', it['by']))
+                why = (TEXT('stale.process-gone', instance=it["instance"]) if st['stale'] and st.get('registry')
+                       else TEXT('stale.silent', instance=it["instance"], age=fmt_age(st["age"])) if st['stale']
+                       else TEXT('stale.ending', instance=it["instance"]))
+                add(_p('stale', it['id'], TEXT('stale.summary', id=it["id"], by=it["by"], instance=it["instance"],
+                                               title=one_line(it["title"], 50)), why,
+                       TEXT('stale.action', id=it["id"]), it['by']))
 
     known = [w['name'] for w in view['workloads'] if w['name'] not in view['human']]
     for it in sorted(items.values(), key=lambda i: i['seq']):
@@ -355,8 +354,9 @@ def candidates(view):
         expected = [n for n in known if n != it.get('from')] if it['to'] == BROADCAST else [it['to']]
         missing = sorted(set(expected) - set(it['readers']) - view['human'])
         if missing:
-            add(_p('unread', it['id'], f'decision {it["id"]} unread by {", ".join(missing)}: {one_line(it["title"], 50)}',
-                   f'posted {fmt_age(now - it["t"])} ago', 'each listed workload runs `ab read ' + it['id'] + '`',
+            add(_p('unread', it['id'], TEXT('unread.summary', id=it["id"], missing=", ".join(missing),
+                                            title=one_line(it["title"], 50)),
+                   TEXT('unread.reason', age=fmt_age(now - it["t"])), TEXT('unread.action', id=it['id']),
                    None, {'missing': missing}))
 
     return sorted(out.values(), key=lambda p: (KIND_ORDER.index(p['kind']), p['key']))
