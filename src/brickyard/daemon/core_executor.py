@@ -53,12 +53,15 @@ from .. import knowledge as kn
 from ..board import CLAIMABLE, HUMAN, deps_done
 from ..board_base import runner_of
 from ..control.reconcile import read_decisions
+from ..prompttext import texts
 from . import clocks, worktrees
 from .boardport import HEARTBEAT_S, wire
 from .core_lib import plan_dir_for
 from .policy import read_policy_raw
 from .registry import runtime_dir
 from ..resident import TURN_POKE_FILE, read_turn_poke
+
+TEXT = texts(__file__)
 
 SETTLED = ('done', 'cancelled')
 REMOTE_DIR = 'remote'       # _runtime/remote/<inst>.json: the AB_REMOTE file of each live member instance
@@ -302,9 +305,8 @@ class ExecutorSteps:
         if mdl and self.model_blocked(acct, mdl):
             self.log('model_skipped', workload=wl, instance=inst, model=mdl, account=acct,
                      reason=f'account {acct or "default"} may not use this machine\'s default model {mdl}: '
-                            f'starts on the CLI\'s own default')
-            notes.append(f'this machine\'s default model {mdl} was refused for its account lately, so you run on '
-                         f'the CLI\'s own default model')
+                            f'starts on the CLI\'s own default')     # not-prompt: the log
+            notes.append(TEXT('picks.model-refused', model=mdl))
             mdl, cli = None, True
         eff = self.start_effort(None, None, acct, mdl, wl, inst)
         if eff is None:
@@ -314,11 +316,9 @@ class ExecutorSteps:
             if dflt:     # start_effort left the default out: it was refused there lately
                 self.log('effort_skipped', workload=wl, instance=inst, effort=dflt, model=mdl, account=acct,
                          reason=f'effort {dflt} was refused on model {mdl or "(default)"} lately: starts without '
-                                f'--effort (the CLI\'s own)')
-                notes.append(f'this machine\'s default effort {dflt} was refused lately, so you run without '
-                             f'--effort (the CLI\'s own)')
-        note = (f'Note from this machine\'s executor: {"; ".join(notes)}. Say so in one sentence in explain when '
-                f'you hand in.') if notes else ''
+                                f'--effort (the CLI\'s own)')     # not-prompt: the log
+                notes.append(TEXT('picks.effort-refused', effort=dflt))
+        note = TEXT('picks.note', notes="; ".join(notes)) if notes else ''
         return mdl, cli, eff, note
 
     # ---------- R14569: worktrees named after the card (module doc)
