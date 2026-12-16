@@ -25,9 +25,10 @@ import shutil
 import subprocess
 import sys
 
-from .prompttext import EXT
+from .prompttext import EXT, texts
 from .winproc import quiet_kw
 
+TEXT = texts(__file__)
 GUARDS = ('tests/test_board.py::BoardTests::test_core_has_no_vendor_names',
           'tests/test_ui.py::MiscTest::test_ui_has_no_vendor_names',
           'tests/test_console_ux.py::NoWindowTest::test_no_detached_process_anywhere')
@@ -134,7 +135,7 @@ def node_check(repo, js_files):
         return [], ''
     node = shutil.which('node')
     if not node:
-        return [], 'node not installed: skipped node --check for ' + ', '.join(js_files)
+        return [], TEXT('node.missing', files=', '.join(js_files))
     bad = []
     for f in js_files:
         p = subprocess.run([node, '--check', os.path.join(repo, f)], capture_output=True, text=True,
@@ -246,7 +247,7 @@ def regenerate_stale(repo):
             raw = None
         why = mq.regen_file(repo, f, cmd, f in keep)
         if why:
-            notes.append(f'regenerate: {why.splitlines()[0][:300]}; left as it was')
+            notes.append(TEXT('regenerate.failed', why=why.splitlines()[0][:300]))
             if raw is not None:
                 with open(p, 'wb') as fh:
                     fh.write(raw)
@@ -387,19 +388,18 @@ def check(repo, base, list_only=False, env=None):
     gate's, so the privacy scan finds the same plan folder gate was given (R13232), else os.environ."""
     pl = plan(repo, base)
     if pl is None:
-        return 2, [f'ab precheck: cannot find the merge-base of HEAD and {base} in {repo} (pass --base)']
+        return 2, [TEXT('check.no-base', base=base, repo=repo)]
     targets, whole = pytest_targets(pl)
-    out = [f'precheck {repo} against {base}: {len(pl["files"])} changed file(s)',
-           '  guards: ' + (', '.join(g.rsplit('::', 1)[-1] for g in pl['guards']) or '-'),
-           f'  commit privacy scan: the commits {base}\'s remote branch does not have (R13151-2)',
-           '  tests:  ' + (' '.join(pl['tests']) or '-'),
-           *([f'  whole suite: {len(pl["tests"])} of {len(pl["test_files"])} test files picked, every test file '
-              f'runs (R15465-2); a pass here is not run again by the merge train'] if whole else []),
-           '  failed in the merge queue last time: ' + (' '.join(pl['failed']) or '-'),
-           '  node --check: ' + (' '.join(pl['js']) or '-')]
+    out = [TEXT('check.head', repo=repo, base=base, n=len(pl["files"])),
+           TEXT('check.guards', names=', '.join(g.rsplit('::', 1)[-1] for g in pl['guards']) or '-'),
+           TEXT('check.privacy-plan', base=base),
+           TEXT('check.tests', tests=' '.join(pl['tests']) or '-'),
+           *([TEXT('check.whole', picked=len(pl["tests"]), all=len(pl["test_files"]))] if whole else []),
+           TEXT('check.failed-last', tests=' '.join(pl['failed']) or '-'),
+           TEXT('check.node', files=' '.join(pl['js']) or '-')]
     from .daemon.mergequeue import regen_config
     regen = sorted(regen_config(repo))
-    out.append('  regenerate: ' + (' '.join(regen) or '-'))
+    out.append(TEXT('check.regenerate', files=' '.join(regen) or '-'))
     if list_only:
         return 0, out
     if regen:
@@ -407,39 +407,36 @@ def check(repo, base, list_only=False, env=None):
         out += notes
         if stale:
             # R11634: found here, not after the merge queue's full suite (R10878, R10879); the instance commits
-            return 1, out + [f'FAILED regenerate: {f} was out of date with the code; it is written again in the '
-                             f'worktree now: commit it with your change' for f in stale] + ['precheck: FAILED']
+            return 1, out + [TEXT('check.stale', f=f) for f in stale] + [TEXT('check.result-failed')]
     failed = False
     bad, note = node_check(repo, pl['js'])
     if note:
         out.append(note)
     for f, o in bad:
         failed = True
-        out.append(f'node --check FAILED {f}\n{o}')
+        out.append(TEXT('check.node-failed', f=f, out=o))
     hits, note = privacy_scan(repo, base, env)
-    out.append('commit privacy scan: ' + (note or 'FAILED'))
+    out.append(TEXT('check.privacy', result=note or 'FAILED'))
     if hits:
         failed = True
-        out += [f'FAILED commit privacy: {h}' for h in hits] + [PRIVACY_FIX]
+        out += [TEXT('privacy.hit', h=h) for h in hits] + [PRIVACY_FIX]
     if targets and covered_already(repo, targets):
         # R9588: the instance just ran these tests on this exact HEAD + uncommitted state and they passed
         # (tests/conftest.py recorded it); running them again only made `ab done` take minutes.
-        out.append('tests: already passed on this exact state of the worktree (recorded by tests/conftest.py); '
-                   'not run again')
+        out.append(TEXT('check.covered'))
     elif targets:
         rc, o = run_pytest(repo, targets)
         lines = o.rstrip().splitlines()
         named = [x for x in lines if x.startswith(('FAILED', 'ERROR'))]
         out += lines if rc != 0 else named + lines[-1:]
         failed = failed or rc != 0
-    out.append('precheck: FAILED' if failed else 'precheck: ok')
+    out.append(TEXT('check.result-failed') if failed else TEXT('check.result-ok'))
     if not failed:
         _record_ok(repo)
     return (1 if failed else 0), out
 
 
-PRIVACY_FIX = ('rewrite those commits (message, author, content) without the word: '
-               'the merge queue suite and the push refuse them too (knowledge: commit-privacy-test-failure)')
+PRIVACY_FIX = TEXT('privacy.fix')
 
 
 def privacy_scan(repo, base, env=None):
@@ -451,16 +448,16 @@ def privacy_scan(repo, base, env=None):
     env = os.environ if env is None else env
     plan_dir = env.get('AB_FAMILY_DIR') or env.get('BRICKYARD_GUARD_DIR')
     if not plan_dir or not os.path.isdir(plan_dir):
-        return [], 'skipped (no plan folder with push_guard.json here)'
+        return [], TEXT('privacy.no-plan')
     from .daemon import mergequeue, worktrees
     try:
         hits, err, skip = mergequeue.unpushed_scan(worktrees.git, repo, plan_dir, base)
     except Exception as e:   # noqa: BLE001 - a scan that cannot run leaves it to the merge queue's suite
-        return [], f'could not run ({e}); the merge queue suite scans again'
+        return [], TEXT('privacy.broken', e=e)
     if skip:
-        return [], f'skipped ({skip})'
+        return [], TEXT('privacy.skipped', why=skip)
     if err:
-        return [], f'could not run ({err}); the merge queue suite scans again'
+        return [], TEXT('privacy.broken', e=err)
     return list(hits), '' if hits else 'ok'
 
 
@@ -483,26 +480,25 @@ def gate(env=None):
         hits, _ = privacy_scan(repo, base, env)
         if not hits:
             return None
-        return ('not done: precheck failed in ' + repo + ' (commit privacy scan):\n'
-                + '\n'.join(f'FAILED commit privacy: {h}' for h in hits[:40]) + '\n' + PRIVACY_FIX)
+        return TEXT('gate.privacy', repo=repo, hits='\n'.join(TEXT('privacy.hit', h=h) for h in hits[:40]),
+                    fix=PRIVACY_FIX)
     rc, lines = check(repo, base, env=env)
     if rc != 1:
         return None   # 2: the base cannot be read; the merge queue will say more than a refusal here could
     bad = [x for x in lines if 'FAILED' in x or x.startswith('ERROR')] or lines[-12:]
-    return ('not done: precheck failed in ' + repo + ' (R2222/R240: `ab done` runs it for you; fix these, commit, '
-            'and run `ab done` again):\n' + '\n'.join(bad[:40]))
+    return TEXT('gate.failed', repo=repo, lines='\n'.join(bad[:40]))
 
 
 def main(argv=None):
     import argparse
     p = argparse.ArgumentParser(prog='ab precheck', description=__doc__.split('\n\n')[0])
-    p.add_argument('--repo', help='the worktree to check (default: $AB_WORKTREE, else the repo around the cwd)')
-    p.add_argument('--base', help='the branch it merges into (default: $AB_WORKTREE_BASE, else master)')
-    p.add_argument('--list', action='store_true', help='only print what it would run')
+    p.add_argument('--repo', help=TEXT('help.repo'))
+    p.add_argument('--base', help=TEXT('help.base'))
+    p.add_argument('--list', action='store_true', help=TEXT('help.list'))
     a = p.parse_args(argv)
     repo = repo_root(a.repo or os.environ.get('AB_WORKTREE') or os.getcwd())
     if not repo:
-        print('ab precheck: not in a git repo (pass --repo <worktree>)', file=sys.stderr)
+        print(TEXT('no-repo'), file=sys.stderr)
         return 2
     base = a.base or os.environ.get('AB_WORKTREE_BASE') or 'master'
     rc, lines = check(repo, base, list_only=a.list)
