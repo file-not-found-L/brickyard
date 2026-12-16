@@ -13,8 +13,9 @@ The mark is a prefix on every line (mark), not a pair of start / end lines: what
 mark, a `=== …` heading) stays behind the prefix, so it cannot pose as text outside the block.
 
 `viewer`: the member whose own instance reads it (None = the owner's side): their own words are not marked, their
-card's body is their task. Text with no member in it comes back unchanged, character for character."""
-from .board_base import AUTO, HUMAN, _safe, member_of_instance
+card's body is their task. R16744: a card this machine works for a member (board_base.host_member) is worked on
+their word: its result counts as theirs for every other reader, and its instance reads as that member. Text with no member in it comes back unchanged, character for character."""
+from .board_base import AUTO, HUMAN, _safe, host_member, member_of_instance
 from .board_text import conclusions, item_rounds
 
 PREFIX = '┃ '
@@ -54,15 +55,15 @@ def _closed_by(it):
     m = member_of_instance(it.get('done_instance')) or (it.get('done_trigger') or {}).get('member')
     if not m and it.get('done_instance') == AUTO:       # settled by the board: the words are the wait's
         m = member_of_instance((it.get('waited') or {}).get('instance'))
-    return m or None
+    return m or host_member(it)
 
 
 def round_authors(it):
     """-> the member who wrote each round of `it`'s result (None: the owner's side), along board_text.item_rounds."""
-    out = [g.get('member') for g in it.get('given') or ()]
+    out = [g.get('member') or host_member(it) for g in it.get('given') or ()]
     w = it.get('waiting') if it.get('state') == 'claimed' else None
     if w:
-        out.append(member_of_instance(w.get('instance')))
+        out.append(member_of_instance(w.get('instance')) or host_member(it))
     elif it.get('state') == 'done':
         out.append(_closed_by(it))
     return out
@@ -125,4 +126,4 @@ def task_of_reader(it):
     """Is card `it` being worked by an instance on the owner's side right now? Then its body is that instance's task,
     whoever posted it: the board gave it out (Board.claim: never a card assigned to a member)."""
     return (it.get('state') == 'claimed' and not it.get('waiting') and it.get('to') not in HUMAN
-            and not member_of_instance(it.get('instance')))
+            and not member_of_instance(it.get('instance')) and not host_member(it))

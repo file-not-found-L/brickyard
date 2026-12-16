@@ -110,6 +110,166 @@ class Base(unittest.TestCase):
         return [a['action'] for a in acts]
 
 
+class HostRunTests(Base):
+    """R16744 (R16102-1, R16155-1): a member's cards worked by this computer, with that member's rights only."""
+    rows = ('| scripts | long | ai | running | 4 | | |',)
+    policy = {'max_total': 4, 'usd_per_day': 10.0, 'max_concurrent_turns': 4, 'scale_by_backlog': True}
+
+    def setUp(self):
+        super().setUp()
+        from brickyard import members
+        self.members = members
+        for n in ('alice', 'bob'):
+            members.add(self.fam, n)
+
+    def set(self, name, key, value=True):
+        self.members.set_setting(self.fam, name, key, value)
+
+    def card(self, member=None, title='do it', **kw):
+        """As the console posts it (actions.submit)."""
+        return self.board.post('request', 'scripts', 'user', title, 'the ask', instance='ui', assignee=member,
+                               trigger={'member': member} if member else None, **kw)['id']
+
+    def state(self, cid):
+        return self.board.fold()[cid]['state']
+
+    def env_of(self, cid):
+        inst = self.board.fold()[cid]['instance']
+        return next(c['env'] for c in self.rt.calls if c.get('instance') == inst and c.get('env'))
+
+    def ab(self, cid, *args):
+        """`ab <args>` as the instance that holds `cid` runs it -> (exit code, output)."""
+        import contextlib
+        import io
+        from brickyard import cli
+        env = self.env_of(cid)
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, dict(env, AB_NOW=str(self.now))), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            try:
+                rc = cli.main(['--board', self.board.root, '--as', 'scripts', '--instance', env['AB_INSTANCE'],
+                               *args])
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue() + err.getvalue()
+
+    def test_only_cards_posted_while_the_switch_is_on_run_here(self):
+        before = self.card('alice')
+        self.tick()
+        self.assertEqual(self.state(before), 'open')
+        self.set('alice', 'host_runs')
+        after, bobs = self.card('alice', modify=True), self.card('bob')
+        self.tick()
+        self.assertEqual([self.state(c) for c in (before, after, bobs)], ['open', 'claimed', 'open'])
+        self.assertEqual(self.board.fold()[after]['assignee'], 'alice')      # still hers
+        self.assertIs(self.board.fold()[after]['modify'], False)             # host_runs alone allows no code
+        self.set('alice', 'host_runs', False)
+        last = self.card('alice')
+        self.tick()
+        self.assertEqual([self.state(c) for c in (after, last)], ['claimed', 'open'])     # the started one goes on
+        self.assertFalse(self.board.fold()[last].get('host_run'))
+
+    def test_a_card_not_started_goes_back_when_the_switch_or_the_member_goes(self):
+        self.set('alice', 'host_runs')
+        self.set('bob', 'host_runs')
+        a, b = self.card('alice'), self.card('bob')
+        self.set('alice', 'host_runs', False)
+        self.members.revoke(self.fam, 'bob')
+        acts = self.tick()
+        self.assertEqual(sorted(x['item'] for x in acts if x['action'] == 'host_off'), sorted([a, b]))
+        self.assertNotIn('start', self.kinds(acts))
+        items = self.board.fold()
+        self.assertEqual([(items[c]['state'], items[c]['assignee'], bool(items[c].get('host_run'))) for c in (a, b)],
+                         [('open', 'alice', False), ('open', 'bob', False)])
+        from brickyard.ui import views
+        q = views.queue_lines(views.Snapshot(self.fam, self.now))
+        self.assertIn('no longer a member', q[b]['stuck'])
+
+    def test_its_instance_has_the_members_rights_not_the_owners(self):
+        self.set('alice', 'host_runs')
+        self.set('bob', 'host_runs')
+        own, mine, bobs = self.card(title='the owner\'s'), self.card('alice'), self.card('bob')
+        self.tick()
+        self.assertNotIn('AB_HOSTRUN', self.env_of(own))
+        self.assertIn('AB_HOSTRUN', self.env_of(mine))
+        self.assertNotEqual(self.env_of(mine)['AB_HOSTRUN'], self.env_of(bobs)['AB_HOSTRUN'])
+        self.assertIn('written by alice', next(c['brief'] for c in self.rt.calls
+                                               if c.get('instance') == self.board.fold()[mine]['instance']))
+        rc, out = self.ab(mine, 'show', mine)
+        self.assertEqual(rc, 0, out)
+        for other in (own, bobs):
+            for cmd in (('show', other), ('note', other, 'hi'), ('cancel', other),
+                        ('post', '--to', 'scripts', '--title', 't', '--ref', other, '--body', 'b'),
+                        ('post', '--to', 'scripts', '--title', 't', '--parent', other, '--body', 'b')):
+                rc, out = self.ab(mine, *cmd)
+                self.assertNotEqual(rc, 0, (cmd, out))
+        rc, out = self.ab(mine, 'list', '--state', 'all')
+        self.assertIn(mine, out)
+        self.assertNotIn(own, out)
+        with mock.patch.dict(os.environ, self.env_of(mine)):
+            from brickyard import boardclient, hostrun
+            with self.assertRaises(hostrun.HostRunError):        # another family's board
+                boardclient.open_board(os.path.join(self.root, '.planning', 'other', '_board')).fold()
+            for method, args in (('grant', (mine, 'x')), ('assign', (mine, None, 'x')), ('compact', ()), ('scan', ())):
+                with self.assertRaises(hostrun.HostRunError):
+                    boardclient.call(self.board.root, method, *args)
+            with self.assertRaises(self.members.MemberError):
+                self.members.owner_token(self.fam)
+
+    def test_what_it_posts_is_the_members_and_questions_find_who_decides(self):
+        self.set('alice', 'host_runs')
+        mine = self.card('alice')
+        self.tick()
+        rc, out = self.ab(mine, 'post', '--to', 'scripts', '--title', 'a part', '--body', 'b', '--parent', mine)
+        self.assertEqual(rc, 0, out)
+        sub = self.board.fold()[out.split()[0]]
+        self.assertEqual((sub['assignee'], sub['host_run'], sub['modify']), ('alice', True, False))
+        asks = {}
+        for flag in ((), ('--ask-owner',), ('--needs-changes',)):
+            rc, out = self.ab(mine, 'post', '--to', 'user', '--title', f'q{flag}', '--body', 'b', '--parent', mine,
+                              *flag)
+            self.assertEqual(rc, 0, out)
+            asks[flag] = self.board.fold()[out.split()[0]]
+        self.assertEqual([q['asks'] for q in asks.values()], ['alice', '@owner', '@owner'])
+        from brickyard.ui import actions, views
+        for flag, who in ((('--ask-owner',), 'alice'), ((), 'bob')):
+            with self.assertRaisesRegex(actions.UsageError, 'not for you to answer'):
+                actions.answer(self.fam, asks[flag]['id'], 'yes', self.now, trigger={'member': who})
+        snap = views.Snapshot(self.fam, self.now)
+
+        def waiting(reader):
+            return next(c for c in views.tasks(snap, reader=reader)['tasks'] if c['id'] == mine)['open_questions']
+        self.assertEqual((waiting('user'), waiting('member:alice')), (2, 1))
+
+    def test_code_needs_its_own_switch(self):
+        """The two switches are independent: run here x may contribute code."""
+        self.set('alice', 'host_runs')
+        self.set('alice', 'can_code')
+        self.set('bob', 'host_runs')
+        a, b = self.card('alice', modify=True), self.card('bob', modify=True)
+        self.assertEqual([self.board.fold()[c]['modify'] for c in (a, b)], [True, False])
+        self.tick()
+        self.assertNotIn('AB_MODIFY', self.env_of(a))
+        self.assertEqual(self.env_of(b)['AB_MODIFY'], 'no')
+
+    def test_its_credential_ends_with_the_instance(self):
+        from brickyard import hostrun
+        self.set('alice', 'host_runs')
+        mine = self.card('alice')
+        self.tick()
+        path = self.env_of(mine)['AB_HOSTRUN']
+        with open(path, encoding='utf-8') as fh:
+            tok = json.load(fh)['token']
+        self.assertEqual(hostrun.identify(self.fam, tok)['member'], 'alice')
+        self.assertIsNone(self.members.check(self.fam, tok))
+        inst = self.board.fold()[mine]['instance']
+        self.board.done(mine, inst, 'made')
+        self.rt.finish(inst)
+        self.tick()
+        self.tick()
+        self.assertIsNone(hostrun.identify(self.fam, tok))
+
+
 class StaleGiveBackTests(Base):
     def test_approved_stale_with_no_instance_gives_the_card_back(self):
         # R11199 (R11148 fix A): R630 sat held 'no daemon instance to point at it' after the user approved

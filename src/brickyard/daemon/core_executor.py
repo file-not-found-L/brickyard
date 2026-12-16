@@ -49,6 +49,7 @@ import os
 
 from .. import knowledge as kn
 from ..board import CLAIMABLE, HUMAN, deps_done
+from ..board_base import runner_of
 from ..control.reconcile import read_decisions
 from . import clocks, worktrees
 from .boardport import HEARTBEAT_S, wire
@@ -96,6 +97,7 @@ class ExecutorSteps:
         for r in self.reg.active():
             if r['state'] != 'stopping':
                 self.live.setdefault(r['workload'], set()).add(r['id'])
+        self.host_upkeep()       # R16744
         self.timed('observe', self.observe)
         self.timed('statuses', self.write_statuses)
         for name in clocks.EXECUTOR_STEPS:
@@ -114,6 +116,7 @@ class ExecutorSteps:
         self.reg.data['not_started'] = self.unstarted
         self.reg.data['executor_tick' if not self.member_exec else 'last_tick'] = self.now
         self.timed('remote_files', self.sweep_remote_files)
+        self.sweep_hostrun()
         self.timed('instance_status', self.note_statuses)
         self.timed('statuses', self.write_statuses)
         self.timed('save', self.save)
@@ -192,7 +195,7 @@ class ExecutorSteps:
             return
         # R14783: a card to the user is unassigned too (the owner's executor's assignee is None): never claimed
         wls = sorted({i['to'] for i in self.items.values() if i['kind'] in CLAIMABLE and i['state'] == 'open'
-                      and i['to'] in self.wls and (i.get('assignee') or None) == self.assignee
+                      and i['to'] in self.wls and runner_of(i) == self.assignee
                       and deps_done(i, self.items)})
         for wl in wls:
             for _ in range(len(self.ready(wl))):

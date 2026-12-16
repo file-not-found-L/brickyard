@@ -153,7 +153,8 @@ def _foldable(it, ev, system_posters):
     if it.get('type') or ev.get('type') or (it.get('from') in system_posters and not it.get('poster')):
         return False
     return (bool(it.get('modify')) == bool(ev.get('modify')) and bool(it.get('discuss')) == bool(ev.get('discuss'))
-            and (it.get('assignee') or None) == (ev.get('assignee') or None))
+            and (it.get('assignee') or None) == (ev.get('assignee') or None)
+            and bool(it.get('host_run')) == bool(ev.get('host_run')))     # R16744: worked by the same machine
 
 
 def eligible(ev, frm, instance, hands_over, human, system_posters=('daemon', 'reconcile')):

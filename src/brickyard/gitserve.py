@@ -289,6 +289,9 @@ def serve(h, fdir, family, which, tail, query, member, items_of, cooperate_on, s
     ns = namespace(member)
     allow = hooks = None
     if svc == 'git-receive-pack':
+        from . import members, memberwork
+        if which == 'code' and not members.settings(fdir, member)['can_code']:     # R16744; knowledge is always taken
+            raise GitServeError(memberwork.NO_CODE, 403)
         allow = held_refs(items_of(), member)
         if not allow:
             raise GitServeError('your runner holds no card on this board: nothing to push', 403)

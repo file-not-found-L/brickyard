@@ -4,10 +4,12 @@ its state; helpers and constants from core_lib, never from core."""
 import os
 
 from ..board import AUTO, is_discuss, may_modify
+from ..board_base import host_member
 from ..control.common import iso
 from ..control.reconcile import decide
 from ..handoff import PRED_ENV, handoffs, successor_pending
-from .. import board_repair, knowledge as kn
+from .. import board_repair, hostrun, knowledge as kn, members
+from ..membertext import posted_by
 from ..accounts import CLI_DEFAULT_MODEL
 from . import briefs, mergequeue, worktrees
 from .policy import CLASS_OF_KIND, read_policy_raw
@@ -57,6 +59,11 @@ class StartSteps:
             env[PRED_ENV] = pred
         if self.member_exec:   # R14555: a member instance's `ab` and hooks go to the host (core_executor.remote_file)
             env['AB_REMOTE'] = self.remote_file(inst, wt, kh, pred)
+        rec = self.reg.instances.get(inst)
+        host = rec.get('host_run') if rec else self.start_side if self.start_side is not Ellipsis else None
+        if host:        # R16744: it works a member's card: that member's rights on the board, no owner token
+            env[hostrun.ENV] = hostrun.path(self.family_dir, inst) if self.dry else \
+                hostrun.issue(self.family_dir, inst, host, wl)
         return env
 
     def pins_accounts(self):
@@ -617,6 +624,7 @@ class StartSteps:
         worktree taken for it and tells the user once per error (start_crashed). It used to escape the tick and
         leave a claimed item nobody works on until its lease ran out, and a worktree on disk (R11780)."""
         st = {}
+        self.start_side = Ellipsis
         try:
             return self._start_instance(wl, w, reason, proposal, predecessor, st)
         except Exception as e:
@@ -624,6 +632,8 @@ class StartSteps:
                 raise
             self.start_crashed(st, e)
             return None
+        finally:
+            self.start_side = Ellipsis
 
     def start_crashed(self, st, e):
         """R11986: undo a start that raised after its preclaim (see start_instance); `st` is what it had got to."""
@@ -669,7 +679,11 @@ class StartSteps:
         pred = self.reg.instances.get(predecessor) if predecessor else None
         setup = self.rt.setup_steps(wl, plan_dir, workdir)
         # every instance is a peer with the same brief (R345)
-        last = [h for h in handoffs(self.board, wl, self.items) if h.get('state') != 'cancelled']
+        last = [h for h in handoffs(self.board, wl, self.items) if h.get('state') != 'cancelled'
+                # R16744: one left on a member's card run here is only its own successor's: the card itself goes back
+                # to the queue for an instance with that member's rights
+                and (self.member_exec or h.get('instance') == predecessor
+                     or not posted_by(self.items.get(h['id']) or {}))]
         # R3596: an unread hand-off whose own successor this daemon starts (or is starting) is not this one's
         # R4571: a successor's own hand-off is its predecessor's, even when another one was written after it
         has_ho = bool(last) and (predecessor is not None and any(h.get('instance') == predecessor for h in last)
@@ -690,6 +704,10 @@ class StartSteps:
         # (it used to start anyway and look in the inbox itself, and found nothing there either). A rotation
         # successor (`pred`) is not gated: its predecessor still holds the work, and it starts from the plan.
         will_pre = not has_ho and not self.dry
+        # R16744: one start is for the owner's cards or for one member's, decided by the oldest ready card: from here
+        # ready() holds only that side's, and the instance gets that side's rights (env_for)
+        lead = min(self.ready(wl), key=lambda i: i['seq'], default=None) if not has_ho and pred is None else None
+        self.start_side = (pred or {}).get('host_run') if pred else host_member(lead)
         if will_pre and pred is None and not self.ready(wl):
             self.no_item(wl)
             return None
@@ -790,6 +808,9 @@ class StartSteps:
                      and self.pol.get('rules_in_system', True))
         if split:
             first = this
+        if self.start_side:
+            note = hostrun.brief(self.start_side, members.settings(self.family_dir, self.start_side)['can_code'])
+            first, brief = note + '\n\n' + first, note + '\n\n' + brief
         st['step'] = '定模型、账号和档位'
         lim = self.limits()
         acct = self.start_account(pre['id'] if pre else None, pred)   # R1336: earlier work keeps its account
@@ -844,6 +865,8 @@ class StartSteps:
             rec['worktree'] = wt
             if src and src.get('worktree_to') == inst:
                 rec['worktree_from'] = src['id']
+        if self.start_side:
+            rec['host_run'] = self.start_side
         if ro:      # R3556: no worktree, so no branch: the merge queue and the worktree clean-up pass it by
             rec['unauthorized'] = ro
         if self.dry:
@@ -953,7 +976,10 @@ class StartSteps:
                  and (only or plan is Ellipsis or (self.card_plan(i['id']) or '') == plan)]
         for it in ([i for i in cands if i['id'] == only] if only else cands[:3]):
             try:
-                self.board.claim(it['id'], wl, inst, extra=gittrack.at_claim(dict(os.environ, **env)))
+                extra = gittrack.at_claim(dict(os.environ, **env))
+                if host_member(it):
+                    extra = dict(extra or {}, host_run=host_member(it))
+                self.board.claim(it['id'], wl, inst, extra=extra)
             except BoardError:
                 continue
             except Exception as e:
@@ -973,7 +999,7 @@ class StartSteps:
                 if plan_dir:        # R9911: the file hook names pending rechecks on a file the instance touches
                     from .. import recheckfiles
                     recheckfiles.save(runtime_dir(self.family_dir), inst, _posix(plan_dir), self.items, it['id'])
-                pre ={'id': it['id'], 'lines': item_lines(cur, self.items, viewer=self.board.member), 'hints': strong, 'more': more,
+                pre ={'id': it['id'], 'lines': item_lines(cur, self.items, viewer=host_member(cur) or self.board.member), 'hints': strong, 'more': more,
                        'answers': cites_user_answer(cur, self.items)}   # R585: the brief fits the item
             except Exception as e:   # the claim stands; the brief then shows the bare item (and every rule)
                 pre = {'id': it['id'], 'lines': [f'title: {it.get("title")}', '---', it.get('body') or ''],

@@ -31,6 +31,7 @@ def set_cursor(board, instance, seq):
 
 def _ready(it, items):
     return deps_done(it, items) and not it.get('assignee')   # R9168: a member's card is their runner's
+    #   (R16744: one worked here for a member is claimed for its instance by the daemon, never picked from an inbox)
 
 
 def _line(s, n):
@@ -71,7 +72,7 @@ def compute(board, workload, instance, advance=True, max_lines=12, max_chars=150
     unread_dec = [i for i in items.values() if i['kind'] == 'decision' and addressed_to(i, workload)
                   and workload not in i['readers']]
     lines = []
-    viewer = member_of_instance(instance)      # R16637: a member's words are marked for everyone but their own
+    viewer = getattr(board, 'viewer', None) or member_of_instance(instance)      # R16637: a member's words are marked for everyone but their own
     for it in claimed_by_me + [i for i in items.values() if i.get('waiting') and i.get('by') == workload]:
         for n in late_user_notes(it):     # R532: level-triggered until answered, shown first (never cut)
             lines.append(f'  !! user note {n["seq"]} on {it["id"]} (added after it was claimed): '

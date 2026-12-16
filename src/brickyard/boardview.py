@@ -254,7 +254,8 @@ class FamilyViews:
         # R15247: the Model / Effort pickers' lists (memberview.PICKER_KEYS) from adapter.json, not views.sessions
         from .ui.views_sessions import picker_lists
         st['sessions'] = {'daemon': picker_lists(snap.dpol)}
-        return memberview.state(st, member, own)
+        # R16744: the page offers Allow changes only to a member whose code is taken
+        return dict(memberview.state(st, member, own), can_code=members.settings(self.fdir, member)['can_code'])
 
     def state(self, member, etag=None):
         """-> (etag, value without `now`, now): built, or the cached one (module doc, Cache)."""

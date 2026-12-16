@@ -109,6 +109,20 @@ def _inherit_discuss(items, instance, parent):
     return is_discuss(items.get(parent)) if parent else False
 
 
+# R16744 (R16102-1): who works card `it`. `assignee` = whose card it is; `host_run` = written when it was posted (or
+# assigned) while the owner had "run by this computer" on for that member: this machine's daemon works it for them.
+# Every "is this the owner's daemon's or a member's executor's" question goes through these two.
+def host_member(it):
+    """-> the member whose card this machine's daemon works for them, else None."""
+    return (it or {}).get('assignee') or None if (it or {}).get('host_run') else None
+
+
+def runner_of(it):
+    """-> the member whose own executor works card `it`; None = this machine's daemon (an owner's card, or a member's
+    card it runs for them)."""
+    return None if (it or {}).get('host_run') else (it or {}).get('assignee') or None
+
+
 class BoardError(Exception):
     code = 4
 

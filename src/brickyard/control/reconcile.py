@@ -31,6 +31,7 @@ import threading
 import time
 
 from ..board import BROADCAST, CLAIMABLE, atomic_write, deps_done as _deps_done
+from ..board_base import runner_of
 from ..boardclient import open_board
 from ..lock import FileLock
 from .common import (ControlError, UsageError, dur, fmt_age, iso, now as _now, one_line, paths, read_json,
@@ -150,9 +151,10 @@ def analyze(family_dir, now, policy, board=None):
         mine = [i for i in items.values() if i['kind'] in CLAIMABLE and i['to'] == n]
         # R9168: a member's card (assignee) is their runner's, not this machine's: it neither asks for an instance
         # here (ready / waiting) nor keeps one alive (claimed); listed apart as 'members'
-        members = sorted((i for i in mine if i.get('assignee') and (i['state'] == 'open' or i.get('member'))),
+        # R16744: one this machine works for a member counts as its own
+        members = sorted((i for i in mine if runner_of(i) and (i['state'] == 'open' or i.get('member'))),
                          key=lambda i: i['seq'])
-        mine = [i for i in mine if not (i.get('assignee') and (i['state'] == 'open' or i.get('member')))]
+        mine = [i for i in mine if not (runner_of(i) and (i['state'] == 'open' or i.get('member')))]
         ready = sorted((i for i in mine if i['state'] == 'open' and _deps_done(i, items) and i['id'] not in reserved),
                        key=lambda i: i['seq'])
         waiting = sorted((i for i in mine if i['state'] == 'open' and not _deps_done(i, items)), key=lambda i: i['seq'])

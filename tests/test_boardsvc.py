@@ -123,6 +123,28 @@ class BoardServiceTest(ServerBase):
         self.assertEqual(self.console('/api/member/call', {'method': 'fold'}, self.alice)[0], 403)
         self.assertEqual(self.console('/api/member/items', {}, dict(FWD, **self.owner))[0], 403)
 
+    def test_the_token_of_an_instance_run_for_a_member(self):
+        """R16744 (R16102-1): what the service itself answers the credential of an instance that works alice's card:
+        `ab` calls cut to her cards; the owner's calls, the other routes and the shared address are refused."""
+        from brickyard import hostrun
+        members.set_setting(self.fdir, 'alice', 'host_runs', True)
+        own = self.board.post('request', 'scripts', 'user', 'the owner\'s')['id']
+        mine = self.board.post('request', 'scripts', 'user', 'hers', assignee='alice',
+                               trigger={'member': 'alice'})['id']
+        with open(hostrun.issue(self.fdir, 'w1', 'alice', 'scripts'), encoding='utf-8') as fh:
+            auth = {'Authorization': 'Bearer ' + json.load(fh)['token']}
+
+        def ab(method, *args):
+            return post(self.svc, '/api/member/call', {'method': method, 'args': list(args)}, auth)
+        self.assertEqual(ab('view', mine)[0], 200)
+        self.assertEqual(sorted(ab('fold')[1]['value']), [mine])
+        for method, args in (('view', (own,)), ('note', (own, 'x')), ('grant', (mine, 'x')), ('scan', ())):
+            self.assertGreaterEqual(ab(method, *args)[0], 400, method)
+        self.assertEqual(post(self.svc, '/api/member/items', {}, auth)[0], 403)
+        self.assertEqual(self.console('/api/member/call', {'method': 'fold'}, dict(FWD, **auth))[0], 401)
+        hostrun.drop(self.fdir, 'w1')
+        self.assertEqual(ab('fold')[0], 401)
+
     def test_owner_token_straight_to_the_service(self):
         call = (lambda p, body: post(self.svc, p, body, self.owner))
         a, b, holder = self.flow(call, 'scripts-1', owner=True)
@@ -162,7 +184,8 @@ class BoardServiceTest(ServerBase):
         code, mine = self.console('/api/member/view', {'what': 'state'}, self.alice)   # through the host console
         self.assertEqual(code, 200, mine)
         self.assertEqual(mine['value']['member'], 'alice')
-        self.assertLessEqual(set(mine['value']), set(memberview.STATE_KEYS) | {'sessions', 'family_dir', 'member'})
+        self.assertLessEqual(set(mine['value']), set(memberview.STATE_KEYS) | {'sessions', 'family_dir', 'member',
+                                                                              'can_code'})      # R16744: their own
         self.assertIsNone(mine['value']['family_dir'])
         # R15247: the Model / Effort pickers' lists, read by the service from adapter.json (no sessions built)
         self.assertEqual(set(mine['value']['sessions']['daemon']), set(memberview.PICKER_KEYS))
@@ -386,6 +409,7 @@ class OwnerMemberAcceptanceTest(ServerBase):
         from brickyard.runtime import FakeRuntime
         self.tok = members.add(self.fdir, 'alice')
         members.enable(self.fdir)
+        members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744
         self.pol = {'max_total': 4, 'usd_per_day': 10.0, 'max_concurrent_turns': 4, 'scale_by_backlog': True}
         write_policy(self.fdir, self.pol)
         self.proc, rec = start_service(self.fdir, dict(os.environ, PYTHONPATH=SRC, **{launcher.ENV: '0'}))

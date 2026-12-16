@@ -10,13 +10,15 @@ Files (under `_runtime/`, never in git):
   "used"? (last use, R16742), "expires", "revoked"?}]}, one row per token (R16738). Only the token's SHA-256 is kept; the token itself is
   printed once by `add`. A revoked row stays listed (who sent what stays readable). A row from before R16738 has
   no id / device / role / expires: a member's, device unnamed, never expires, id derived from its hash.
+  Beside "members": {"people": {<person>: {"host_runs": bool, "can_code": bool}}} (R16744), the owner's two switches
+  per person (not per device), missing = off: settings / set_setting. Revoking a person's last token drops theirs.
 - `_runtime/coordinator.json`: this family's coordinator address on this terminal:
   {"public_url": …} on the owner's host = the address members use (what `register` will publish, step 4);
   {"url": …, "token": …} on a member's terminal = the owner's console and this person's token (the runner of
   step 2 reads it). Neither = local (the default: board and daemon on this machine).
 
 CLI: python -m brickyard.members --family-dir <dir> add <name> [--device <d>] [--role member|owner|executor]
-     | list | revoke <name> | revoke --id <id>
+     | list | set <name> host_runs|can_code on|off | revoke <name> | revoke --id <id>
      | coordinator [show | public <url> | join <url> <token> | local]
 """
 import argparse
@@ -110,6 +112,15 @@ def _rows(fdir):
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
+def _save_rows(fdir, rows, people=None):
+    """Write the token rows (under the file's lock); `people` (R16744) replaces the switches, else they stay."""
+    doc = _read(members_path(fdir), {})
+    doc['members'] = rows
+    if people is not None:
+        doc['people'] = people
+    _write(members_path(fdir), doc)
+
+
 def _role(r):
     return r.get('role') or 'member'
 
@@ -139,6 +150,42 @@ def people(fdir):
     """R16738: -> the current members' names, each once: whoever has a member token that is not revoked. One whose
     devices have all expired is still a member (their cards and name stay theirs) until the owner revokes them."""
     return {r['name'] for r in _rows(fdir) if r.get('name') and _role(r) == 'member' and not r.get('revoked')}
+
+
+# R16744 (R16102-1, R16155-1): the owner's two switches per member, independent of each other, both off by default.
+# host_runs: the cards they post from then on are worked by this machine's daemon (board: `host_run`, written when the
+#   card is posted). can_code: their cards may be given Allow changes, and their code may be handed in and merged.
+SETTINGS = ('host_runs', 'can_code')
+
+
+def _settings_doc(fdir):
+    doc = _read(members_path(fdir), {}).get('people')
+    return {n: v for n, v in doc.items() if isinstance(v, dict)} if isinstance(doc, dict) else {}
+
+
+def settings(fdir, name):
+    """-> {'host_runs': bool, 'can_code': bool} of member `name`; both False for anyone who is no current member."""
+    row = _settings_doc(fdir).get(name) or {}
+    live = bool(row) and name in people(fdir)
+    return {k: live and row.get(k) is True for k in SETTINGS}
+
+
+def set_setting(fdir, name, key, value):
+    """The owner turns one switch of a current member; -> settings(). Only from this computer (the callers: the
+    console's owner-only /api/cooperate and this module's CLI)."""
+    if key not in SETTINGS:
+        raise MemberError(f'setting must be one of {", ".join(SETTINGS)}')
+    if not isinstance(value, bool):
+        raise MemberError(f'{key} must be true or false')
+    path = members_path(fdir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with FileLock(path + '.lock'):
+        if name not in people(fdir):
+            raise MemberError(f'no active member {name}', 404)
+        doc = _settings_doc(fdir)
+        doc[name] = dict(doc.get(name) or {}, **{key: value})
+        _save_rows(fdir, _rows(fdir), doc)
+    return settings(fdir, name)
 
 
 def joined(fdir, name):
@@ -245,7 +292,7 @@ def add(fdir, name, now=None, device='', role='member', collected=False):
         rows.append({'id': secrets.token_hex(6), 'name': name, 'device': device, 'role': role, 'sha256': _hash(token),
                      'created': now, 'expires': None if role == 'executor' else now + IDLE_S,
                      **({'used': now} if collected else {})})
-        _write(path, {'members': rows})
+        _save_rows(fdir, rows)
     return token
 
 
@@ -266,7 +313,9 @@ def revoke(fdir, name=None, now=None, id=None):
                 r['revoked'] = now or time.time()
                 hit = True
         if hit:
-            _write(path, {'members': rows})
+            # R16744: whoever comes back under a name starts with both switches off
+            left = {r.get('name') for r in rows if _role(r) == 'member' and not r.get('revoked')}
+            _save_rows(fdir, rows, {n: v for n, v in _settings_doc(fdir).items() if n in left})
     return hit
 
 
@@ -282,7 +331,7 @@ def _renew(fdir, rid, now):
                     r['used'] = now
                     if r.get('expires') is not None:
                         r['expires'] = max(r['expires'], now + IDLE_S)
-                    _write(path, {'members': rows})
+                    _save_rows(fdir, rows)
                     return
     except (OSError, LockTimeout):
         pass
@@ -340,6 +389,8 @@ def _read_owner(path):
 
 def owner_token(fdir, create=True):
     """-> this family's owner token, made (once) when there is none and `create`; None when missing and not made."""
+    if create and os.environ.get('AB_HOSTRUN'):     # R16744: an instance working a member's card (hostrun)
+        raise MemberError('this instance works a member\'s card: it has no owner token', 403)
     path = owner_token_path(fdir)
     tok = _read_owner(path)
     if tok or not create:
@@ -998,7 +1049,7 @@ def _people_rows(fdir):
         live = [r for r in mine if not r['revoked']]
         row = {'name': name, 'created': min((r['created'] or 0) for r in live or mine),
                'revoked': None if live else max(r['revoked'] for r in mine), 'devices': rows}
-        out.append(dict(row, executor=ex.get(name)) if live else row)
+        out.append(dict(row, executor=ex.get(name), settings=settings(fdir, name)) if live else row)
     return out
 
 
@@ -1069,10 +1120,10 @@ def cooperate_brief(fdir):
             'switching': switch_pending(fdir)}          # R9104-1: the page redraws the section while it is set
 
 
-def cooperate_op(fdir, op, rid=None, name=None, now=None, role=None):
+def cooperate_op(fdir, op, rid=None, name=None, now=None, role=None, key=None, value=None):
     """POST /api/cooperate: enable | disable (R9104-1: a request the daemon carries out) | regen | approve (id, role:
-    owner | member) | reject (id) | revoke (name: all of that person's tokens; id: that one token). -> the new
-    status."""
+    owner | member) | reject (id) | revoke (name: all of that person's tokens; id: that one token) | set (R16744:
+    name, key = host_runs | can_code, value). -> the new status."""
     if op in ('enable', 'disable'):
         request_switch(fdir, op, now)
     elif op == 'regen':
@@ -1082,8 +1133,10 @@ def cooperate_op(fdir, op, rid=None, name=None, now=None, role=None):
     elif op == 'revoke':
         if not revoke(fdir, name, now, id=rid):
             raise MemberError(f'no active token {rid}' if rid else f'no active member {name}')
+    elif op == 'set':
+        set_setting(fdir, name or '', key, value)
     else:
-        raise MemberError('op must be enable, disable, regen, approve, reject or revoke')
+        raise MemberError('op must be enable, disable, regen, approve, reject, revoke or set')
     return cooperate_status(fdir, now)
 
 
@@ -1352,6 +1405,10 @@ def main(argv=None):
     r = sub.add_parser('revoke', help='a person (all their tokens), or one token by --id')
     r.add_argument('name', nargs='?')
     r.add_argument('--id', help='the one token to revoke (from `list`)')
+    st = sub.add_parser('set', help='turn one of a member\'s switches')
+    st.add_argument('name')
+    st.add_argument('key', choices=SETTINGS)
+    st.add_argument('value', choices=['on', 'off'])
     c = sub.add_parser('coordinator', help='show / set this family\'s coordinator address')
     c.add_argument('op', nargs='?', default='show', choices=['show', 'public', 'join', 'local'])
     c.add_argument('args', nargs='*')
@@ -1372,6 +1429,8 @@ def main(argv=None):
             if not revoke(f, ns.name, id=ns.id):
                 raise MemberError(f'no active token {ns.id}' if ns.id else f'no active member {ns.name}')
             print(f'revoked {ns.id or ns.name}')
+        elif ns.cmd == 'set':
+            print(json.dumps(set_setting(f, ns.name, ns.key, ns.value == 'on')))
         else:
             if ns.op == 'public':
                 if len(ns.args) != 1:

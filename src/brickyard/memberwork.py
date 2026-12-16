@@ -6,8 +6,8 @@ member's namespace there, R9045-2, R12044).
 
 Whose card: a card carries `assignee` (Board.post / Board.assign). A member's post from the console is assigned to
 them (ui.actions.submit / quote), a card their runner posts too (post below); the owner assigns others
-(POST /api/assign). The owner's daemon never dispatches an assigned card (daemon.core ready); only that
-member's runner claims it here.
+(POST /api/assign). Only that member's runner claims it here; the owner's daemon never dispatches it, except one
+posted while the owner had "run by this computer" on for them (`host_run`, R16744: board_base.runner_of, hostrun).
 
 Instances: the runner names its instance (`inst`, INST_RE); the board records it as `m.<member>.<inst>`, so a
 member can never act as the owner's workers or another member. The claim event carries `member`.
@@ -56,7 +56,7 @@ import threading
 from . import members
 from .board import (AUTO, CLAIMABLE,DEFAULT_LEASE_S, HUMAN, KINDS, Board, Conflict, _safe, basis_problem,
                     compose_fields, conclusion_problem, deps_done, FIELDS)
-from .board_base import may_modify
+from .board_base import host_member, may_modify, runner_of
 
 API_VERSION = 3     # 2 (R9045-4): /api/member/show, `fields` on done; 3 (R14518): items, wait, hand_over, note,
 #                     read, heartbeat with `instances`
@@ -158,7 +158,7 @@ def merge_state(fdir, items):
 def cards(fdir, member):
     """-> {'ready': open cards assigned to this member whose deps are done, 'held': the ones its runners hold}."""
     items = _board(fdir).fold()
-    mine = [it for it in items.values() if it.get('assignee') == member and it['kind'] in CLAIMABLE]
+    mine = [it for it in items.values() if runner_of(it) == member and it['kind'] in CLAIMABLE]
     ready = [_row(it) for it in sorted(mine, key=lambda i: i['seq'])
              if it['state'] == 'open' and deps_done(it, items)]
     held = [_row(it) for it in mine if it['state'] == 'claimed' and it.get('member') == member]
@@ -253,6 +253,8 @@ def claim(fdir, member, item_id, inst, lease_s=None):
     if it.get('assignee') != member:
         raise MemberApiError(f'{it["id"]} is not yours: a member claims only the cards they posted or the owner '
                              'assigned to them', 403)
+    if host_member(it):
+        raise Conflict(f'{it["id"]} is worked by the owner\'s computer for you, not by your runner')     # R16744
     if may_modify(it):      # R16255: the plan's branch is there before the member's machine fetches it
         card_base(fdir, items, it)
     b.claim(it['id'], it['to'], instance, lease, extra={'member': member})
@@ -407,6 +409,8 @@ def delivery_of(fdir, member, it, branch, commit, items):
     a pending `merge` record (merge_record). `done` takes one; R14600: so does a `wait` on a restart (wait)."""
     if not (branch or commit):
         return {}
+    if not members.settings(fdir, member)['can_code']:      # R16744 (R16155-1)
+        raise MemberApiError(f'{it["id"]}: {NO_CODE} Hand the card in without a branch.', 403)
     if not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
         raise MemberApiError('branch: the card branch you pushed, ab/R<id> (ab/R<id>-<suffix> allowed)', 400)
     if not branch.startswith(f'ab/{it["id"]}') or branch[len(it['id']) + 3:][:1] not in ('', '-', '/'):
@@ -415,6 +419,10 @@ def delivery_of(fdir, member, it, branch, commit, items):
         raise MemberApiError('commit: the full 40-character sha at the tip of that branch', 400)
     return {'delivery': {'member': member, 'branch': branch, 'commit': commit.lower()},
             'merge': merge_record(fdir, it, branch, commit.lower(), items)}
+
+
+NO_CODE = ('the owner of this board has not turned on "may contribute code" for you: questions, opinions and knowledge '
+           'are welcome, code is not taken.')
 
 
 def plan_finder(fdir, pol, items):
@@ -564,7 +572,7 @@ def owner_post(b, body):
 # stays the owner's until it is listed here). Not: poster (the owner's instance names), model / effort / runs (each
 # person's own setting, R12888-1), trigger, route, origin, git_base, commits, merge, fields, readers, given.
 ITEM_KEYS = ('id', 'kind', 'type', 'to', 'from', 'state', 'title', 'body', 'parent', 'refs', 'after', 'children',
-             'modify', 'discuss', 'needs_changes', 'assignee', 'instance', 'member', 'lease_until', 'seq', 'updated',
+             'modify', 'discuss', 'needs_changes', 'assignee', 'host_run', 'asks', 'instance', 'member', 'lease_until', 'seq', 'updated',
              't', 'closed_t', 'result', 'options', 'recommend', 'delivered_to', 'resumed_answers',
              # R14595: core_wakes.wakes reads both (a question asked with --wait; a workload that read the answer)
              'wait', 'readers')
@@ -584,7 +592,9 @@ def _mine(member, instance):
 
 def _own_card(it, member):
     w = it.get('waiting') or {}
+    from .membertext import posted_by
     return (it.get('assignee') == member or it.get('member') == member
+            or (it.get('asks') and posted_by(it) == member)     # R16744: a question asked by an instance run for them
             or any(_mine(member, x) for x in (it.get('poster'), it.get('instance'), w.get('instance'))))
 
 
@@ -1052,7 +1062,7 @@ OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadli
                # R14783: the owner's executor (boardport.RemoteBoard owner mode): alive/ marks, the model record
                'alive', 'ran',
                # R14994: the console's writes (ui/actions: an answer's Allow changes, the owner's Assign)
-               'assign',
+               'assign', 'host_off',      # host_off: R16744, the daemon's (core_hostrun)
                # R14985: the daemon's global steps (core.Tick over boardport.RemoteBoard owner mode): authorizations,
                # wakes and user waits, gate / deadline / restart waits (judged on the daemon's side, written here:
                # resolve_met, apply_rechecks), merge records, board upkeep (R14986: `ab compact` too)

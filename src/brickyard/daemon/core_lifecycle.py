@@ -1,6 +1,7 @@
 """Daemon tick steps (R11632): instance lifecycle -- 1. observe (turns ended, resident health, plan limits),
 2. status files, 6. stopping paused instances. A mixin of core.Tick sharing its state; helpers and constants
 from core_lib, never from core. Moved out of core.py unchanged (R11693)."""
+from .. import hostrun
 from ..board import CLAIMABLE, HUMAN
 from ..control.common import iso
 from ..control.status import write_status
@@ -297,6 +298,8 @@ class LifecycleSteps:
         self.drop_worktree(rec)
         self.clear_pointers(rec)
         self.drop_remote(rec['id'])     # R14555: a member instance's AB_REMOTE file (it holds the token)
+        if rec.get('host_run') and not self.dry:
+            hostrun.drop(self.family_dir, rec['id'])
         # R15193: the stop above cannot be undone (process stopped, logged, worktree gone), so its state is saved
         # here, not left to a caller's later save: the console's attach refuses a no-longer-active instance and a
         # tick step raising after observe both skip that save, and the next health check then read `active` with

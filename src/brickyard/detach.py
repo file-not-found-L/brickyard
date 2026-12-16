@@ -29,7 +29,7 @@ from .winproc import background_kw, quiet_kw
 LOG_ENV = 'AB_STDIO_LOG'
 # a session's own variable: a process that outlives the session must not claim to be it (vendor session variables
 # are dropped by each runtime adapter when it starts an agent: see its DROP_ENV)
-DROP_ENV = ('AB_INSTANCE',)
+DROP_ENV = ('AB_INSTANCE', 'AB_HOSTRUN')
 
 _PS = r"""
 $s = Get-Content -Raw -Encoding UTF8 -LiteralPath '%SPEC%' | ConvertFrom-Json

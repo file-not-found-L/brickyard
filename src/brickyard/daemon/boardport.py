@@ -374,6 +374,9 @@ class RemoteBoard:
     def grant(self, item_id, instance, via=None):
         return self._global('grant', item_id, instance, via=via)
 
+    def host_off(self, item_id):
+        return self._global('host_off', item_id)
+
     def reopen(self, item_id, answers=None):
         return self._global('reopen', item_id, answers=answers)
 

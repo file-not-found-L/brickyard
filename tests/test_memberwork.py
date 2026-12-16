@@ -27,9 +27,68 @@ class MemberRunnerApiTest(ServerBase):
         self.bob = dict(FWD, Authorization='Bearer ' + members.add(self.fdir, 'bob'))
         self.auth = dict(FWD, Authorization='Bearer ' + self.tok)
         members.enable(self.fdir)
+        members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744: bob's code is not taken (the default)
 
     def call(self, path, body=None, auth=None):
         return self.c.post(path, dict({'api': API}, **(body or {})), headers=auth or self.auth)[:2]
+
+    def test_allow_changes_is_the_hosts_to_give_not_the_pages(self):
+        """R16744 (R16155-1): `modify: true` sent straight to the API by a member whose code is not taken authorizes
+        nothing (new task, empty Quote, answer, a card their runner splits off); with the switch on it does."""
+        def submit(auth, **kw):
+            code, res = self.c.post('/api/submit', dict({'text': 'do it', 'to': 'scripts', 'modify': True}, **kw),
+                                    headers=auth)[:2]
+            self.assertEqual(code, 200, res)
+            return res['id']
+        mine, bobs = submit(self.auth), submit(self.bob)
+        self.assertIs(self.items()[mine]['modify'], True)
+        self.assertIs(self.items()[bobs]['modify'], False)
+        unstated = self.c.post('/api/submit', {'text': 'x', 'to': 'scripts'}, headers=self.bob)[1]['id']
+        self.assertIs(self.items()[unstated]['modify'], False)                # R8894's default does not apply
+        self.assertIs(self.call('/api/member/claim', {'id': bobs, 'instance': 'r'}, self.bob)[0] == 200, True)
+        code, sub = self.call('/api/member/post', {'instance': 'r', 'to': 'scripts', 'title': 'part',
+                                                   'parent': bobs}, self.bob)
+        self.assertEqual(code, 200, sub)
+        self.assertIs(self.items()[sub['id']]['modify'], False)
+        code, q = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'may I?', 'parent': bobs},
+                            self.bob)
+        for auth in (self.bob, None):            # neither bob's tick nor the owner's authorizes while it is off
+            code, res = self.c.post('/api/answer', {'id': q['id'], 'text': 'yes', 'modify': True},
+                                    **({'headers': auth} if auth else {}))[:2]
+            self.assertEqual(code, 200, res)
+            self.assertIs(self.items()[bobs]['modify'], False)
+            q = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'really, may I?',
+                                               'parent': bobs}, self.bob)[1]
+        code, res = self.call('/api/member/done', {'id': bobs, 'instance': 'r', 'conclusion': 'c', 'basis': 'none (t)',
+                                                   'result': 'x', 'branch': f'ab/{bobs}', 'commit': SHA}, self.bob)
+        self.assertEqual(code, 403, res)
+        self.assertIn('may contribute code', res['error'])
+
+    def test_a_member_authorizes_only_their_own_cards(self):
+        """R16744: alice may contribute code; her answer with Allow changes still gives the owner's card nothing."""
+        own = self.board.post('request', 'scripts', 'user', 'the owner\'s', modify=False)['id']
+        self.board.claim(own, 'scripts', 'w1')
+        q = self.board.post('request', 'user', 'scripts', 'may I?', parent=own, instance='w1')['id']
+        code, res = self.c.post('/api/answer', {'id': q, 'text': 'yes', 'modify': True}, headers=self.auth)[:2]
+        self.assertEqual(code, 200, res)
+        self.assertIs(self.items()[own]['modify'], False)
+        self.assertFalse(self.items()[q].get('allow'))
+
+    def test_switches_are_turned_at_this_computer_only(self):
+        """R16744 (R16611-10): the owner's page sets them; a member over the shared address cannot."""
+        body = {'op': 'set', 'name': 'bob', 'key': 'host_runs', 'value': True}
+        self.assertEqual(self.c.post('/api/cooperate', body, headers=self.bob)[0], 403)
+        self.assertFalse(members.settings(self.fdir, 'bob')['host_runs'])
+        code, res = self.c.post('/api/cooperate', body)[:2]
+        self.assertEqual(code, 200, res)
+        rows = {m['name']: m['settings'] for m in res['members']}
+        self.assertEqual(rows, {'alice': {'host_runs': False, 'can_code': True},
+                                'bob': {'host_runs': True, 'can_code': False}})
+        # a card bob posts now is this computer's to run: his runner neither sees it ready nor may claim it
+        cid = self.c.post('/api/submit', {'text': 'run it', 'to': 'scripts'}, headers=self.bob)[1]['id']
+        self.assertTrue(self.items()[cid]['host_run'])
+        self.assertEqual(self.call('/api/member/cards', {}, self.bob)[1]['ready'], [])
+        self.assertEqual(self.call('/api/member/claim', {'id': cid, 'instance': 'r'}, self.bob)[0], 409)
 
     def owner_card(self, title='a task for alice'):
         return self.board.post('request', 'scripts', 'user', title)['id']
@@ -370,7 +429,7 @@ class MemberRunnerApiTest(ServerBase):
         from brickyard.daemon.core import Tick
         from brickyard.daemon.policy import load_policy
         cands = Tick.delivery_candidates(mock.Mock(reg=mock.Mock(data={}), items=self.items(), family_dir=self.fdir,
-                                                   pol=load_policy(self.fdir)))
+                                                   pol=load_policy(self.fdir), member_barred=lambda m: False))
         self.assertEqual([i['item'] for _, i in cands], [cid])  # the train takes it while the card waits
         self.assertEqual(self.board.resolve_restarts('daemon', 1e12, loaded=lambda it: True), 0)   # not the host's
         self.assertEqual(self.call('/api/member/resolve_restart', {'id': cid, 'head': landed}, auth=self.bob)[0],

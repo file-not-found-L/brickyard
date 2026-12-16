@@ -14,7 +14,8 @@ Who calls it:
 
 Auth: `Authorization: Bearer <token>`: the family's owner token (members.is_owner_token) -> member = members.OWNER
 (whole board, nothing cut; refused when the console forwarded the request from outside: the owner token stays on
-this machine), else a member token (members.check). The service listens on loopback only and refuses any other peer.
+this machine), else a member token (members.check), or the token of an instance this machine runs for a member
+(hostrun: `ab` calls only, held to that member's rights). The service listens on loopback only and refuses any other peer.
 Every POST needs X-AB-UI: 1, as the console's (a browser page cannot send it cross-origin without a preflight).
 
 Writes: under a per-family lock in this process, and the board's own file lock (board.lock, Board.append) across
@@ -36,7 +37,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import members, memberwork
+from . import hostrun, members, memberwork
 from .board_base import BoardError
 
 from .boardview import TOOK_HEADER, VIEW_PATH, Views   # noqa: E402  R14993: the console's board views
@@ -165,6 +166,18 @@ class Service:
         with self._guard:
             return self._locks.setdefault(key, threading.Lock())
 
+    def hostrun_call(self, path, fdir, token, body, remote):
+        """R16744: a call of an instance that works a member's card on this machine: hostrun.call, nothing else."""
+        cred = None if remote else hostrun.identify(fdir, token)
+        if not cred:
+            raise members.MemberError('not a live instance of this board', 401)
+        if path != '/api/member/call':
+            raise members.MemberError('this token answers only `ab` calls', 403)
+        memberwork.check_api(body)
+        with self.lock(fdir):
+            return hostrun.call(memberwork._board(fdir), cred, body.get('method'), body.get('args') or [],
+                                body.get('kwargs') or {})
+
     def call(self, path, headers, raw, query=''):
         """-> (http code, reply dict) of one POST."""
         if path not in ROUTES:
@@ -181,7 +194,10 @@ class Service:
         try:
             fdir = self.family_dir(family)
             remote = (headers.get(FORWARDED) or '').lower() == 'remote'
-            member = who(fdir, members.bearer(headers.get('Authorization')), remote)
+            token = members.bearer(headers.get('Authorization'))
+            if hostrun.is_token(token):
+                return 200, {'value': jsonable(self.hostrun_call(path, fdir, token, body, remote)), 'ok': True}
+            member = who(fdir, token, remote)
             if path == VIEW_PATH:
                 res = self.views.answer(fdir, member, body)
                 if res.get('unchanged'):

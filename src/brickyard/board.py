@@ -41,7 +41,8 @@ from .board_base import (  # noqa: F401
     ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RENAMED, RECHECK_GATES, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
     _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
     _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, has_read, is_discuss,
-    is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX, member_of_instance, member_wait)
+    is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX, member_of_instance, member_wait,
+    host_member, runner_of)
 from . import board_cycle
 from . import board_overlap as overlap
 from . import board_repair as repair
@@ -335,6 +336,10 @@ class Board:
                     'modify': e.get('modify'),      # R3556: see board_base.may_modify
                     'assignee': e.get('assignee'),  # R9163: the member whose runner works it (Board.assign)
                 }
+                if e.get('host_run'):               # R16744: this machine works it for its assignee
+                    items[e['id']]['host_run'] = True
+                if e.get('asks'):                   # R16744: a question of such a card: who is asked (post)
+                    items[e['id']]['asks'] = e['asks']
                 if e.get('discuss'):                # R7652: Discuss only (board_base.is_discuss)
                     items[e['id']]['discuss'] = True
                 if e.get('repairs'):                # R16438: the repair card of a failed merge (board_repair)
@@ -371,6 +376,13 @@ class Board:
                 it['member'] = e.get('member')   # R9163: claimed by a member's runner over the API (memberwork)
             elif op == 'assign':             # R9163: the owner (or a member's own post) names whose card it is
                 it['assignee'] = e.get('member') or None
+                it.pop('host_run', None)
+                if e.get('host_run'):        # R16744: as on a post
+                    it['host_run'] = True
+                if e.get('modify') is False and it.get('modify') is not False:     # R16744: may not change code
+                    it['modify_before'], it['modify'] = it.get('modify'), False
+                elif not e.get('member') and 'modify_before' in it:     # taken back by the owner: as it was
+                    it['modify'] = it.pop('modify_before')
             elif op == 'release':
                 it.update(state='open', by=None, instance=None, claim_t=None, queued_t=e['t'])
                 if e.get('unfold'):           # R13205: its merged-into card was cancelled; done on its own now
@@ -570,13 +582,18 @@ class Board:
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None, wait=False,
              options=(), recommend=None, parent=None, route=None, model=None, trigger=None,
              hands_over=None, origin=None, modify=None, cross_family=False, effort=None, discuss=False,
-             assignee=None, touches=None, needs_changes=False, repairs=None, carries=None):
+             assignee=None, touches=None, needs_changes=False, repairs=None, carries=None, asks=None):
         """`repairs` (R16438, the daemon's own cards only): the cards whose failed merge this one repairs (board_repair).
         `carries` (R16536, the daemon's own cards only): the plan whose commits this card brings into base
         (core_plans): it hands in its whole branch, whatever cards the commits name (gittrack.at_done).
         `needs_changes` (R14079, `ab post --needs-changes`): a worker's question to the user whose every
         answer means changing code; the console marks its answer box "tick Allow changes" (an answer without it
         authorizes nothing). Kept only on a request to a person from a non-person, dropped on a Plan card's question.
+        `assignee` (R9163): whose card it is. R16744: that member's switches (members.settings) are read here, once:
+        host_runs on -> `host_run` (this machine works it; a card already waiting for their executor never moves by
+        itself); can_code off -> `modify` False, whatever the poster stated or the card inherits.
+        `asks` (R16744): who a question to the user is for: a member's name, or members.OWNER (only the owner may
+        answer). Written by hostrun for the cards this machine works for a member.
         `touches` (R13205): the repo paths this card will change (`ab post --touches`); [] = no code; None =
         not given, read from the code paths its title and body name. See board_overlap and place() below.
         `modify` (R3556, board_base.may_modify): True / False = the user's own choice for this item, kept only
@@ -631,6 +648,12 @@ class Board:
             ev['trigger'] = dict(trigger)
         if assignee and kind in CLAIMABLE and to not in HUMAN:   # R9163: a member's card, run on their runner
             ev['assignee'] = str(assignee)
+            rules = self._member_rules(ev['assignee'])
+            if rules['host_runs']:
+                ev['host_run'] = True
+        if asks and to in HUMAN:
+            ev['asks'] = str(asks)
+        barred = bool(ev.get('assignee')) and not rules['can_code']
         if parent:
             if parent not in self.fold():
                 raise BoardError(f'no parent item {parent}')
@@ -683,11 +706,15 @@ class Board:
                 ev['modify'] = bool(modify)
             elif kind in CLAIMABLE and to not in HUMAN:
                 ev['modify'] = True       # R8894: a person's card with no value stated (`ab post --as user`)
+            if barred:                # R16744: that member may not contribute code
+                ev['modify'] = False
             if not hands_over:
                 return self.append(ev, place)
 
         def check(items):
             _check(items)
+            if barred:
+                ev['modify'] = False
             if parent and kind in CLAIMABLE and to not in HUMAN:    # R16513: a plan's to-do brings its acceptance
                 from .causegate import frame_text
                 frame = frame_text({'title': title, 'body': body, 'parent': parent}, items)
@@ -730,6 +757,23 @@ class Board:
             ev['hands_over'] = hands_over
         return self.append(ev, check)
 
+    def _member_rules(self, member):
+        """R16744: -> members.settings of `member` on this board's family."""
+        from .members import settings
+        return settings(os.path.dirname(self.root), member)
+
+    def host_off(self, item_id):
+        """R16744: a card this machine was to work for a member, not started yet, goes back to that member's own
+        executor (the owner turned the switch off, or revoked them). A card already started stays and is finished.
+        -> the event."""
+        def check(items):
+            it = _get(items, item_id)
+            if not host_member(it) or it['state'] != 'open' or it.get('last_claim_t'):
+                raise Conflict(f'{item_id} is not a card waiting for its first start here')
+            ev['member'] = it['assignee']
+        ev = {'op': 'assign', 'id': item_id, 'member': None, 'instance': AUTO}
+        return self.append(ev, check)
+
     def grant(self, item_id, instance, via=None):
         """R3556: the user authorizes a live item to change what its family maintains (R7096 A: by answering
         its question with Allow changes ticked, actions.answer; `via`: that question). Not a CLI command: an instance cannot grant. The daemon
@@ -740,6 +784,8 @@ class Board:
                 raise Conflict(f'{item_id} is {it["state"]}; authorize a live item (a finished one: a new task)')
             if it.get('modify') is True or it.get('discuss'):   # R7652: Discuss only is never granted in place
                 raise _Already()
+            if it.get('assignee') and not self._member_rules(it['assignee'])['can_code']:
+                raise _Already()      # R16744: their cards stay unauthorized while the owner has not turned it on
         ev = {'op': 'grant', 'id': item_id, 'instance': instance}
         if via:
             ev['via'] = via
@@ -767,7 +813,14 @@ class Board:
                 raise Conflict(f'{item_id} is {own}\'s own card: it stays theirs (post your own card to do it here)')
             if it['state'] == 'claimed' and not it.get('waiting') and it.get('member') != (member or None):
                 raise Conflict(f'{item_id} is being worked by {it["instance"]}; assign it once that claim ends')
-        return self.append({'op': 'assign', 'id': item_id, 'member': member or None, 'instance': instance}, check)
+        ev = {'op': 'assign', 'id': item_id, 'member': member or None, 'instance': instance}
+        if member:                # R16744: this member's switches, as for a card they post
+            rules = self._member_rules(member)
+            if rules['host_runs']:
+                ev['host_run'] = True
+            if not rules['can_code']:
+                ev['modify'] = False
+        return self.append(ev, check)
 
     def claim(self, item_id, by, instance, lease_s=DEFAULT_LEASE_S, expect='open', extra=None):
         """`extra`: more fields for the claim event (gittrack.at_claim: git_base). R4440: no estimate any more
@@ -783,7 +836,12 @@ class Board:
                 raise Conflict(f'{item_id} is {it["state"]}{holder}, expected {expect}')
             if expect == 'claimed' and it['instance'] == instance:
                 raise Conflict(f'{item_id} already claimed by you')
-            if it.get('assignee') and (extra or {}).get('member') != it['assignee']:
+            if host_member(it):
+                # R16744: only the instance this machine starts for that member, with their rights (hostrun)
+                if (extra or {}).get('host_run') != host_member(it):
+                    raise Conflict(f'{item_id} is {it["assignee"]}\'s card, worked by the owner\'s computer for them: '
+                                   f'only the instance its daemon starts for {it["assignee"]} claims it')
+            elif it.get('assignee') and (extra or {}).get('member') != it['assignee']:
                 # R9168: each member runs their own cards on their own quota; nothing on this machine takes one
                 raise Conflict(f'{item_id} is {it["assignee"]}\'s card: only their runner claims it')
             _refuse_handed_off(items, instance, item_id)
@@ -1393,6 +1451,7 @@ class Board:
                     f'{result_marked(it.get("result"), it, self.fold()) or ""}')
             new = self.post('request', it.get('by') or it['to'], 'daemon',
                             f'合并后 {item_id}: {step}'[:200], body, refs=[item_id], parent=item_id,
+                            assignee=host_member(it),      # R16744: what a member's card left to do stays theirs
                             modify=it.get('modify') is not False)['id']    # R8894: a value always
         return new
 
@@ -1485,7 +1544,7 @@ class Board:
                 continue
             p = s['post']
             ev = self.post('request', p['to'], 'daemon', p['title'], p['body'], refs=[iid], parent=iid,
-                           modify=p['modify'])
+                           modify=p['modify'], assignee=host_member(self.fold().get(iid)))
             fired = {'op': 'recheck_fired', 'id': iid, 'instance': AUTO, 'why': why, 'card': ev['id']}
             if s.get('figures'):
                 fired['figures'] = s['figures']      # R12171: kept for later stats (R12144-5)

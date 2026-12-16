@@ -51,6 +51,33 @@ class MembersFileTest(unittest.TestCase):
         with open(members.members_path(self.f), encoding='utf-8') as fh:
             return json.load(fh)['members']
 
+    def test_the_owners_switches_per_person(self):
+        """R16744: both off by default, independent, the person's (every device), kept by the other writes to the
+        file, and off again for whoever comes back under the name after a revoke."""
+        off = {'host_runs': False, 'can_code': False}
+        members.add(self.f, 'alice', device='pc')
+        members.add(self.f, 'bob')
+        self.assertEqual(members.settings(self.f, 'alice'), off)
+        members.set_setting(self.f, 'alice', 'can_code', True)
+        self.assertEqual(members.settings(self.f, 'alice'), dict(off, can_code=True))
+        members.set_setting(self.f, 'alice', 'host_runs', True)
+        self.assertEqual(members.settings(self.f, 'bob'), off)
+        members.add(self.f, 'alice', device='phone')
+        members.revoke(self.f, 'alice', id=members.listing(self.f)[0]['id'])       # one device of two
+        self.assertEqual(members.settings(self.f, 'alice'), {'host_runs': True, 'can_code': True})
+        # R16825: noting a device's use (R16742) writes the same file: the switches stay
+        tok = members.add(self.f, 'alice', now=1000.0, device='tablet')
+        self.assertEqual(members.check(self.f, tok, now=1000.0 + 86400), 'alice')
+        self.assertEqual(next(m for m in members.listing(self.f) if m['device'] == 'tablet')['used'], 1000.0 + 86400)
+        self.assertEqual(members.settings(self.f, 'alice'), {'host_runs': True, 'can_code': True})
+        members.revoke(self.f, 'alice')
+        self.assertEqual(members.settings(self.f, 'alice'), off)
+        members.add(self.f, 'alice')
+        self.assertEqual(members.settings(self.f, 'alice'), off)
+        for name, key, value in (('nobody', 'can_code', True), ('bob', 'admin', True), ('bob', 'can_code', 'yes')):
+            with self.assertRaises(members.MemberError):
+                members.set_setting(self.f, name, key, value)
+
     def test_rows_from_before_devices(self):
         """R16738: an old members.json works as it is: a member's token, no device, no expiry, revocable by id."""
         members._write(members.members_path(self.f), {'members': [
@@ -591,6 +618,8 @@ class CooperateTest(ServerBase):
         st = self.c.get('/api/cooperate')[1]
         self.assertEqual([(m['name'], [d['device'] for d in m['devices']]) for m in st['members']],
                          [('alice', ['pc', 'phone'])])
+        on = self.coop('set', name='alice', key='can_code', value=True)['members'][0]       # R16744: per person
+        self.assertEqual((on['settings'], len(on['devices'])), ({'host_runs': False, 'can_code': True}, 2))
         # a device name in use is refused when approving, and told to the owner only
         c, res, _ = self.register('alice', 'PC', 'd' * 24)
         self.assertEqual(c, 200)
@@ -1241,7 +1270,7 @@ class JoinTwoConsolesTest(ServerBase):
             seen.clear()
 
         def allowed(st):
-            self.assertLessEqual(set(st), set(memberview.STATE_KEYS) | {'sessions', 'family_dir', 'member'})
+            self.assertLessEqual(set(st), set(memberview.STATE_KEYS) | {'sessions', 'family_dir', 'member', 'can_code'})
             self.assertEqual(set(st['sessions']), {'daemon'})
             self.assertEqual(set(st['sessions']['daemon']), set(memberview.PICKER_KEYS))
             self.assertEqual(st['member'], 'bob')

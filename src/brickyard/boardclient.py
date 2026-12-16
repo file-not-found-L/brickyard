@@ -100,9 +100,10 @@ def post(fdir, path, body, timeout=TIMEOUT_S):
     """POST one board-service call for family `fdir` with its owner token -> the reply dict. A refusal raises the
     board's error (Conflict on 409, BoardError with the matching exit code otherwise); no service: ServiceError."""
     import http.client
-    from . import members
+    from . import hostrun, members
     from .control.common import paths
     from .memberwork import API_VERSION
+    cred = hostrun.current(fdir)       # R16744: an instance working a member's card: its own token, never the owner's
     found = find_service(fdir)
     name = paths(fdir)['name']
     if not found:
@@ -112,7 +113,7 @@ def post(fdir, path, body, timeout=TIMEOUT_S):
     rec, home = found
     data = json.dumps(dict(body, api=API_VERSION, family=name), ensure_ascii=False).encode('utf-8')
     headers = {'Content-Type': 'application/json', 'X-AB-UI': '1',
-               'Authorization': 'Bearer ' + members.owner_token(fdir)}
+               'Authorization': 'Bearer ' + (cred['token'] if cred else members.owner_token(fdir))}
     conn = http.client.HTTPConnection('127.0.0.1', int(rec['port']), timeout=timeout)
     try:
         conn.request('POST', path, body=data, headers=headers)
@@ -158,7 +159,11 @@ def call_at(root, at, method, args=(), kwargs=None):
     kwargs = kwargs or {}
     if inproc():
         from . import memberwork
+        from . import hostrun
         from .board import Board
+        cred = hostrun.current(family_dir(root))
+        if cred:
+            return _wire(hostrun.call(Board(root), cred, method, _wire(list(args)), _wire(kwargs)))
         return _wire(memberwork.board_call(Board(root), method, _wire(list(args)), _wire(kwargs), at=at))
     body = {'method': method, 'args': _wire(list(args)), 'kwargs': _wire(kwargs)}
     if at is not None:

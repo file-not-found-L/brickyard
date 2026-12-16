@@ -64,6 +64,7 @@ from .core_cloud import CloudSteps
 from .core_console import ConsoleSteps
 from .core_executor import ExecutorSteps
 from .core_handover import HandoverSteps
+from .core_hostrun import HostRunSteps
 from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, DENIALS_V, ENDED_WITH_HOST, MAX_FAILS,  # noqa: F401
                        MAX_HEALTH_MISSES, MODEL_BLOCK_S, PLAN_LIMIT_FALLBACK, RELEASE_RETRIES, RELEASE_RETRY_SECS,
                        RESIDENT_KEYS, WAIT_MISSING_AFTER, Busy, _looks_like_question, _mentions, _posix, _reply_hint,
@@ -77,7 +78,7 @@ from .core_wakes import WakeSteps
 
 
 class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, ConsoleSteps, MergeSteps, PlanSteps,
-           CloudSteps, ExecutorSteps):
+           CloudSteps, ExecutorSteps, HostRunSteps):
     """R11632: the tick's state, helpers and dispatch (run). The steps of whole blocks live in mixins next to it
     (core_<block>.py), sharing this object's state; module-level helpers and constants in core_lib."""
     def __init__(self, family_dir, runtime, now=None, dry_run=False, policy=None, startup=False, gated=False,
@@ -118,6 +119,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.actions = []
         self.held_seen = set()
         self.unstarted = {}                      # R2658: {workload: why its ready work got no session this tick}
+        self.start_side = Ellipsis               # R16744: whose cards the start under way is for (_start_instance)
         self.itemless = set()                    # R7216: workloads whose start found no item to claim this tick
         self.cmds = runtime.tool_cmds()
         self.board_root = _posix(self.board.root)
@@ -507,6 +509,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         if self.wants({clocks.STARTUP, clocks.CONTROL}):
             # R10626: at this process's start (and after a share switch, cooperate_switch_done); R16743: "My devices"
             self.funnel_checks()
+        self.host_upkeep()       # R16744
         self.head_steps.clear()
         for name, _trig in clocks.STEPS:
             if self.split and name in clocks.EXECUTOR_STEPS:

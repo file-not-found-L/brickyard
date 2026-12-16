@@ -505,6 +505,14 @@ def _modify(v):
 DISCUSS = 'discuss'
 
 
+def _allowed(fdir, modify, trigger):
+    """R16744 (R16155-1): the page's `modify` as its sender may set it: Allow changes from a member whose code the
+    owner does not take is Default. Judged here, on the host: the page not offering it is no protection."""
+    from ..members import settings
+    modify, member = _modify(modify), (clean_trigger(trigger) or {}).get('member')
+    return False if modify is True and member and not settings(fdir, member)['can_code'] else modify
+
+
 def _split_discuss(modify):
     """R7652: the page's `modify` -> (modify for Board.post, discuss): Discuss only is modify False + discuss."""
     return (False, True) if modify == DISCUSS else (modify, False)
@@ -519,7 +527,7 @@ def submit(fdir, text, to=None, now=None, images=None, model=None, trigger=None,
         if not images:
             raise UsageError('empty task')
         text = IMAGE_TEXT   # R7440: images alone are a task
-    modify = _modify(modify)
+    modify = _allowed(fdir, modify, trigger)
     flag, discuss = _split_discuss(modify)
     snap = _snap(fdir, now)
     model = _task_model(snap, model)
@@ -583,6 +591,9 @@ def answer(fdir, item_id, text, now=None, option=None, trigger=None, modify=None
         raise ControlError(f'no item {item_id}')
     if it['to'] not in snap.human or it['kind'] not in ('request', 'incident'):
         raise UsageError(f'{item_id} is not addressed to you')
+    who = (clean_trigger(trigger) or {}).get('member')
+    if who and it.get('asks') and it['asks'] != who:      # R16744: asked of the owner, or of another member
+        raise UsageError(f'{item_id} is not for you to answer')
     if option:
         opts, _ = question_options(it)
         try:
@@ -598,7 +609,10 @@ def answer(fdir, item_id, text, now=None, option=None, trigger=None, modify=None
         b.claim(item_id, it['to'], UI_INSTANCE, lease_s=600)
     # R7096 A: the Allow changes switch is the authorization, for a pick and typed words alike; a pick alone is only
     # the answer. R7652: a question asked for a Discuss only card authorizes nothing (the page shows no switch on it)
-    allow = _modify(modify) is True and not it.get('discuss')
+    allow = _allowed(fdir, modify, trigger) is True and not it.get('discuss')
+    if allow and who:      # R16744: a member authorizes their own cards only, never the owner's or another's
+        asked_for = [snap.items[r] for r in question_owner(snap.items, it, snap.human, scan=False) if r in snap.items]
+        allow = bool(asked_for) and all(r.get('assignee') == who for r in asked_for)
     if allow:
         for r in _askers(snap, it):   # before the answer: the instance the answer wakes must already see it
             b.grant(r, UI_INSTANCE, via=item_id)
@@ -704,7 +718,7 @@ def quote(fdir, item_id, text, now=None, images=None, model=None, trigger=None, 
     an empty `text` is GRANT_TEXT (R3663: make the change the quoted result proposed; no Authorize button);
     with Plan it is PLAN_TEXT (R16196-1: go with the recommendation); with Default it is refused (R16208).
     `images`: optional base64 data-URL images, saved to _board/attachments/ and appended to the body (R2855)."""
-    modify = _modify(modify)
+    modify = _allowed(fdir, modify, trigger)
     if not (text or '').strip():
         if modify is True:
             text = GRANT_TEXT

@@ -169,6 +169,9 @@ def _parser():
     s.add_argument('--needs-changes', action='store_true',
                    help='R14079: a question to the user whose every answer means changing code: the console marks '
                         'its answer box "tick Allow changes" (an answer without the tick authorizes nothing)')
+    s.add_argument('--ask-owner', action='store_true',
+                   help='R16744: on a member\'s card worked by this computer: the question is the owner\'s to answer '
+                        '(a permission, money, this computer), not the member\'s')
     s.add_argument('--parent', metavar='ID', help='the item this one is handed on or split from: the parent stays '
                    'in Active until this is done and shows its result')
     s.add_argument('--origin', metavar='ID', help='posting on another family\'s board: the card on your own '
@@ -539,7 +542,8 @@ def main(argv=None):
             ev = b.post(a.kind, a.to, wl, a.title, body, after, refs, inst, False, a.type,
                         a.wait, options, a.recommend, a.parent, origin=origin,
                         cross_family=bool(wl and wl not in HUMAN and here and here != wl),   # R4168: modify:yes
-                        touches=parse_touches(a.touches), needs_changes=a.needs_changes)
+                        touches=parse_touches(a.touches), needs_changes=a.needs_changes,
+                        **({'asks': '@owner'} if a.ask_owner and a.to in HUMAN else {}))
             items = b.fold()
             fam = actionrules.family_dir_of(board_root=b.root)   # R2047/R3438: the family's folder decides
             for hint in (overlap_hint(ev), foreign and f'{ev["id"]}: {foreign}',

@@ -5,6 +5,7 @@ import time
 from .. import famcount, members, plans
 from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, dep_word, followups, has_read, links, merge_holds,
                      merges_after, own_merge_start, unmet_deps, wait_deadline_at as _deadline_at, wait_gate)
+from ..board_base import host_member, reader_of, runner_of
 from ..board_text import conclusions, event_fields, event_text, event_view, legacy_fields, result_view
 from ..itemview import timing_text
 
@@ -266,6 +267,16 @@ def folded_card(it, light):
                 trigger={'member': tr['member']} if isinstance(tr, dict) and tr.get('member') else None)
 
 
+def _asked(q, reader):
+    """R16744: does question box `q` wait for `reader`? One asked for a card this computer works for a member names who
+    answers (`asks`): that member (for the owner it is then no Needs you), or the owner alone. A member who is gone
+    answers no more: the owner's. One that names nobody waits for everyone, as before."""
+    who = q.get('asks')
+    if not who:
+        return True
+    return reader == USER if who == members.OWNER else reader == reader_of(who)
+
+
 def _light_card(snap, it, mine, rewinds, authorized, reader=USER, joined=None, own=True):
     """One light task card (tasks buckets it; _task_card adds the rest) and the question boxes among `mine` (the
     records it hosts). -> (questions, card). `own` False (R13079: a card the drawer opens that is not one of the
@@ -282,7 +293,7 @@ def _light_card(snap, it, mine, rewinds, authorized, reader=USER, joined=None, o
               else it['kind'] in ('notice', 'report') and it.get('to') in snap.human) and not has_read(it, reader, joined)
     c = {'id': it['id'], 'state': it['state'],
          'unrouted': own and snap.is_unrouted(it) and it['state'] in ('open', 'claimed'),
-         'open_questions': sum(1 for q in questions if q['state'] in ('open', 'claimed')),
+         'open_questions': sum(1 for q in questions if q['state'] in ('open', 'claimed') and _asked(q, reader)),
          # you answered, the asker has not acted on it yet: the task is still open from your side (board R202)
          'followups': [{'id': q['id'], 'from': q['from']} for q in questions if q['followup']],
          'waiting': _waiting(snap, it),
@@ -290,7 +301,8 @@ def _light_card(snap, it, mine, rewinds, authorized, reader=USER, joined=None, o
          'in_plan': plans.merged_into(it, plan_memo(snap)),   # R16254: merged into its plan's branch, not live
          'unread': unread,
          'rewind': rewinds.get(it['id']),
-         'assignee': it.get('assignee'),   # R9168: a member's card: waits for their runner, not this daemon
+         'assignee': runner_of(it),   # R9168: a member's card: waits for their runner, not this daemon
+         'host_for': host_member(it),      # R16744: a member's card this computer works for them
          'authorized_quotes': authorized.get(it['id'], []),   # R10271
          'people': task_people(items, it),                    # R10270: the Mine / All switch
          'progress': _progress(followups(items, it, cands=mine), plan_memo(snap))}
@@ -396,7 +408,7 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by,
                  'cancelled_by': _canceller(items[c]) if items[c]['state'] == 'cancelled' else None,
                  'waiting': (items[c].get('waiting') or {}).get('pending'), 'eta': eta_card(snap, items[c]),
                  'recheck': c == recheck_card(it),   # R4121: shown as "recheck conclusion", result open
-                 'assignee': items[c].get('assignee'),   # R9168
+                 'assignee': runner_of(items[c]),   # R9168
                  'result': _clip(items[c].get('result'), 3000), 'rounds': result_view(items[c]),   # R9109-4
                  'conclusion': _conclusion(items[c])} for c in it.get('children') or [] if c in items]
     thread = task_thread(snap, it, notes, questions, children=[c['id'] for c in children],
@@ -1025,6 +1037,8 @@ def _question(snap, x):
             'answered_t': x.get('closed_t') if x['state'] == 'done' else None,
             'refs': sorted(snap.mentions(x)), 'type': x.get('type'),
             'options': opts, 'recommend': rec,
+            # R16744: whose answer it wants (_asked); one asked of a member who was revoked since is the owner's
+            'asks': members.OWNER if x.get('asks') and x['asks'] not in members.people(snap.fdir) else x.get('asks'),
             'discuss': bool(x.get('discuss')),   # R7652: asked for a Discuss only card: no Allow changes switch
             'needs_changes': bool(x.get('needs_changes')) and not x.get('discuss')}   # R14079: mark Allow changes
 
@@ -1086,9 +1100,12 @@ def queue_lines(snap):
                 execs = members.executor_state(snap.fdir, snap.now)
             # R14501: red when that member's executor is not reaching the board (or never has): why nobody takes it
             gone = None if deps else members.executor_text(it['assignee'], execs.get(it['assignee']), snap.now)
+            if it['assignee'] not in execs:      # R16744: revoked: no executor of theirs will ever take it
+                gone = (f'{it["assignee"]} is no longer a member: nobody works this card. Cancel it, or post your own '
+                        'card if you want it done')
             out[it['id']] = {'since': it.get('queued_t') or it['t'], 'ahead': None, 'member': it['assignee'],
                              'why': [f'waiting for {it["assignee"]}\'s runner'] + ([_after_text(snap, it, deps)] if deps else []),
-                             'executor': (execs.get(it['assignee']) or {}).get('state'), 'stuck': gone}
+                             'executor': (execs.get(it['assignee']) or {'state': 'gone'}).get('state'), 'stuck': gone}
     return out
 
 

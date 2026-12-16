@@ -80,7 +80,8 @@ GET  /api/own_devices  owner only, R16743: the "My devices" switch, one for this
 POST /api/own_devices  {op: enable|disable} owner only, at this machine (remote: 403): records the wish, a daemon turns it
 GET  /api/cooperate   owner only: {enabled, code, public_url, pending, approved, owner, members, funnel} (no
                       hashes/tokens); R16742: owner.devices and each member's devices, one entry per token
-POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke, id?, name?, role?} owner only (remote: 403);
+POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke|set, id?, name?, role?, key?, value?} owner
+                      only (remote: 403); R16744: set turns a member's switch (name, key, value);
                       R9104-1: enable/disable only record the request (`switching`), the daemon turns it;
                       R16742: approve needs role owner | member
 POST /api/join/info   {} -> {via, code_needed}  no token: R16742, what the registration page must ask for
@@ -1381,7 +1382,7 @@ def make_handler(fams):
                 '/api/terminate': lambda: actions.terminate_family(f, app.now),
                 '/api/start': lambda: actions.start_family(f, app.now, g('resume') is not False),
                 '/api/cooperate': lambda: members.cooperate_op(f, g('op', ''), g('id'), g('name'), app.now,
-                                                                g('role')),
+                                                                g('role'), g('key'), g('value')),      # R16744: op set
                 '/api/assign': lambda: actions.assign(f, g('id', ''), g('member'), app.now),   # R9163
             }
             fn = routes.get(u.path)

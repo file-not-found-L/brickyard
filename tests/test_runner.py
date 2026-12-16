@@ -48,6 +48,7 @@ class MemberHostTest(ServerBase):
         super().setUp()
         self.tok = members.add(self.fdir, 'alice')
         members.enable(self.fdir)
+        members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744
         from brickyard.daemon.policy import read_policy_raw
         from polfile import write_policy
         # R9181: a hand-in with a branch needs the workload's code repo on the host (memberwork.merge_record)

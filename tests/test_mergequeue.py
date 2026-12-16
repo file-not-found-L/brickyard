@@ -1506,6 +1506,26 @@ class DaemonMergeQueueTest(Base):
         self.assertEqual(self.inst(a)['merge']['status'], 'merged')
         self.assertNotIn('merge_start', self.kinds(self.acts(2)))          # nothing left to land
 
+    def test_code_run_here_for_a_member_lands_only_while_the_switch_is_on(self):
+        """R16744: a card this computer works for alice: its branch merges by itself with "may contribute code" on,
+        and stays out of the train once the owner turned it off."""
+        from brickyard import members
+        members.add(self.fam, 'alice')
+        for key in members.SETTINGS:
+            members.set_setting(self.fam, 'alice', key, True)
+        for on, name in ((True, 'b.txt'), (False, 'c.txt')):
+            cid = self.board.post('request', 'scripts', 'user', 'hers', assignee='alice', modify=True,
+                                  trigger={'member': 'alice'})['id']
+            self.tick()
+            a = self.board.fold()[cid]['instance']
+            commit(self.inst(a)['worktree']['path'], name, 'x\n')
+            self.board.done(cid, a, 'made')
+            members.set_setting(self.fam, 'alice', 'can_code', on)
+            self.rt.finish(a)
+            acts = self.acts(3)
+            self.assertEqual('merged' in self.kinds(acts), on, acts)
+            self.assertEqual(name in git('-C', self.repo, 'ls-tree', '--name-only', 'master').split(), on)
+
     def test_cooperate_on_pushes_after_the_merge_and_a_join_conflict_asks_once(self):
         """R9012: Cooperate on = the train pulls/pushes (merge_sync logged); off = nothing goes to the remote.
         A join conflict posts ONE request to the user, not one per round."""
@@ -1692,9 +1712,26 @@ class DaemonMergeQueueTest(Base):
         self.assertEqual(os.path.normcase(s['repo']), os.path.normcase(self.repo))
         self.remote, self.clone = s['remote'], s['clone']
         members.add(self.fam, 'alice')
+        members.set_setting(self.fam, 'alice', 'can_code', True)      # R16744
         members.cooperate_op(self.fam, 'enable')
         self.acts(2)
         self.assertTrue(members.cooperate_brief(self.fam)['enabled'])
+
+    def test_member_branch_is_not_taken_once_the_owner_turned_code_off(self):
+        """R16744 (R16155-1): handed in while "may contribute code" was on, turned off before the train: the branch
+        does not land and the card says why instead of waiting for a merge."""
+        from brickyard import members
+        self.member_setup()
+        master = git('-C', self.repo, 'rev-parse', 'master')
+        cid = self.member_card('m.txt', 'from alice\n')
+        members.set_setting(self.fam, 'alice', 'can_code', False)
+        acts = self.acts(3)
+        self.assertNotIn('merge_start', self.kinds(acts))
+        self.assertIn('merge_barred', self.kinds(acts))
+        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), master)
+        it = self.board.fold()[cid]
+        self.assertEqual((it['state'], it['merge']['state']), ('done', 'dropped'))
+        self.assertIn('可贡献代码', it['merge']['reason'])
 
     def member_card(self, name, text, push=True, sha=None, onto='origin/master', **kw):
         """alice's runner: claim, commit on ab/<id> in her clone, push it, hand the card in. -> card id."""

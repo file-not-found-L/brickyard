@@ -45,6 +45,7 @@ class GitServeTest(ServerBase):
         self.tok = members.add(self.fdir, 'alice')
         self.bob = members.add(self.fdir, 'bob.b')
         members.enable(self.fdir)
+        members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744: bob's code is not taken (the default)
         root = self.tmp.name
         # the owner's code repository: master, an instance branch, an old history on refs/dev/master
         self.host = os.path.join(root, 'host-repo')
@@ -199,6 +200,17 @@ class GitServeTest(ServerBase):
         self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])
         items = self.board.fold()
         self.assertEqual(memberwork.card_base(self.fdir, items, items[fix])[1], 'master')
+
+    def test_code_is_refused_and_knowledge_taken_without_the_switch(self):
+        """R16744 (R16155-1): a member who may not contribute code: no code push, their knowledge push as before."""
+        cid = self.held_card('bob.b')
+        env = gitserve.auth_env(self.url, self.bob)
+        for which in ('code', 'knowledge'):
+            dst = os.path.join(self.tmp.name, 'bob-' + which)
+            git(self.tmp.name, 'clone', '-q', gitserve.remote_url(self.url, 'fam', which), dst, env=env)
+            commit_file(dst, 'b.md', 'b\n', f'{cid}: b')
+            p = git(dst, 'push', 'origin', f'HEAD:refs/heads/ab/{cid}', env=env, check=False)
+            self.assertEqual(p.returncode == 0, which == 'knowledge', f'{which}: {p.stderr[-500:]!r}')
 
     def test_no_held_card_no_push(self):
         dst = os.path.join(self.tmp.name, 'clone')

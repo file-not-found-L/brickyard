@@ -5,6 +5,7 @@ import os
 from ..board import (CLAIMABLE, HUMAN, Conflict, answer_taken, delivered_to, deps_done, event_text, is_discuss,
                      late_user_notes, question_owner, round_questions, round_unanswered)
 from ..board_text import AnswerIndex
+from ..board_base import host_member, runner_of
 from ..control.common import iso
 from ..control.planupkeep import PLAN_QUESTION_TYPES
 from ..handoff import reserved_items
@@ -27,7 +28,8 @@ class WakeSteps:
     def ready(self, wl):
         resv = self.reserved()
         return [i for i in self.items.values() if i['kind'] in CLAIMABLE and i['to'] == wl and i['state'] == 'open'
-                and i['id'] not in resv and (i.get('assignee') or None) == self.assignee
+                and i['id'] not in resv and runner_of(i) == self.assignee
+                and (self.start_side is Ellipsis or host_member(i) == self.start_side)     # R16744
                 # R9163: a member's card is their executor's (R14519: assignee = that member), never the owner's
                 and deps_done(i, self.items)]
 
@@ -134,7 +136,8 @@ class WakeSteps:
                     hint = _reply_hint(it, ans, e['op'] == 'done', self.items)[1]
                     hint = ' -- ' + hint if hint else ''
                     qline[len(lines)] = it['id']
-                    ans = mark(ans, result_by(it), self.board.member)      # R16637: answered by a member
+                    ans = mark(ans, result_by(it), self.board.member or next(   # R16637: answered by a member
+                        (r.get('host_run') for r in recs if r['id'] in takers), None))
                     lines.append(f'reply: {it["id"]} ({it["title"]}) {verb}: {ans}'.rstrip(': ') + hint)
                     holders |= takers
                     replied.add(it['id'])
@@ -275,8 +278,13 @@ class WakeSteps:
             ans = (q.get('result') or q.get('reason') or '').strip()
             kind, hint = _reply_hint(q, ans, q['state'] == 'done', self.items)
             plain, by = ans, result_by(q)
-            ans = mark(ans, by, self.board.member)        # R16637: a member's answer or question says it is theirs
-            qtitle = inline(q['title'], posted_by(q), self.board.member)
+            # R16744: back to a member's card run here: their own words are no one else's to its instance; the note
+            # carries their name instead (`said`), so every other reader gets it marked
+            host = next((host_member(r) for r in related if host_member(r)), None)
+            viewer = self.board.member or host
+            said = {'member': host} if host else {}
+            ans = mark(ans, by, viewer)        # R16637: a member's answer or question says it is theirs
+            qtitle = inline(q['title'], posted_by(q), viewer)
             note = (f'The user {verb} {q["id"]} ({qtitle}), the question this item waited on, with:\n\n'
                     f'{ans or "(none)"}\n\nContinue this item from that answer (do not ask it again); '
                     f'`ab read {q["id"]}` and name {q["id"]} in your explain.'
@@ -317,12 +325,12 @@ class WakeSteps:
                                 self.board.release_user_wait(r['id'])
                             except Conflict:
                                 continue
-                        self.board.note(r['id'], note, by='daemon', instance='daemon')
+                        self.board.note(r['id'], note, by='daemon', instance='daemon', **said)
                     for x in also:   # R4799: the round's other answers ride on the same release
-                        xa = mark((x.get('result') or x.get('reason') or '').strip(), result_by(x), self.board.member)
+                        xa = mark((x.get('result') or x.get('reason') or '').strip(), result_by(x), viewer)
                         self.board.note(ready[0]['id'], f'The user {"answered" if x["state"] == "done" else "cancelled"} '
-                                        f'{x["id"]} ({inline(x["title"], posted_by(x), self.board.member)}) with:\n\n{xa or "(none)"}\n\n'
-                                        f'Act on it with the rest; `ab read {x["id"]}`.', by='daemon', instance='daemon')
+                                        f'{x["id"]} ({inline(x["title"], posted_by(x), viewer)}) with:\n\n{xa or "(none)"}\n\n'
+                                        f'Act on it with the rest; `ab read {x["id"]}`.', by='daemon', instance='daemon', **said)
                         handled[x['id']] = 'resumed ' + ready[0]['id']
                     handled[q['id']] = 'resumed ' + ' '.join(r['id'] for r in ready)
                     self.log('orphan_reply', workload=wl, id=q['id'],
@@ -337,7 +345,7 @@ class WakeSteps:
                         handled[q['id']] = 'delivered'
                         self.log('orphan_reply', workload=wl, id=q['id'], reason='already handed on')
                         continue
-                    self.board.note(live[0]['id'], note, by='daemon', instance='daemon')
+                    self.board.note(live[0]['id'], note, by='daemon', instance='daemon', **said)
                     handled[q['id']] = 'noted ' + live[0]['id']
                     self.log('orphan_reply', workload=wl, id=q['id'], reason=f'answer noted on {live[0]["id"]}')
                     continue
@@ -371,7 +379,7 @@ class WakeSteps:
                         continue
                     self.board.note(card['id'], note.replace('the question this item waited on',
                                                              'a question asked after this item was closed'),
-                                    by='daemon', instance='daemon')
+                                    by='daemon', instance='daemon', **said)
                     # R7096 A: an answer sent with Allow changes authorizes the card it was asked for; actions.answer
                     # cannot grant a card that was done at the time, so the daemon applies it once the card is live
                     # (R7652: Board.grant passes a Discuss only card by)
@@ -393,8 +401,9 @@ class WakeSteps:
             discuss = is_discuss(q) or self.discuss_of(related)
             try:
                 ev = self.board.post(
-                    'request', wl, HUMAN[0], f'你对 {q["id"]} 的回复：{inline(plain, by, self.board.member) or "(空)"}'[:200], body,
+                    'request', wl, HUMAN[0], f'你对 {q["id"]} 的回复：{inline(plain, by, viewer) or "(空)"}'[:200], body,
                     refs=[q['id']], instance='daemon', hands_over=q['id'], discuss=discuss,
+                    assignee=posted_by(q) if q.get('asks') else None,     # R16744: asked for a member's card
                     # R3556/R7096 A: an answer with Allow changes authorizes; else as the cards it names
                     # (R8894: none named or none says: False, as R7096 A has it: no tick, no authorization)
                     modify=True if (q['state'] == 'done' and q.get('allow'))
@@ -546,6 +555,7 @@ class WakeSteps:
                 f'`ab proc add --keep`) is no longer running. It ran {ran} (since {iso(started) if started else "?"}); '
                 f'noticed {iso(self.now)}. The daemon is not its parent, so the exit code is unknown.'
                 + (f'\n\nCommand: `{e["cmd"]}`' if e.get('cmd') else '') + note + log + f'\n\n{todo}',
+                assignee=(self.reg.instances.get(inst) or {}).get('host_run'),      # R16744
                 modify=True)    # R8894: find why it stopped and fix it, as before (no value = allowed)
             remove_proc(self.family_dir, wl, inst, e['pid'])
             self.log('kept_proc_gone', workload=wl, instance=inst, pid=e['pid'], id=ev['id'],

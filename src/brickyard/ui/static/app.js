@@ -1054,7 +1054,8 @@ function planLine(p) {
 function subBadge(status, member) { return (status === 'queued' && member) ? memberBadge(member) : badge(SUB_LBL[status] || status, SUB_CLS[status]); }
 // R9168; R14501: red when the board service says that member's executor is offline / never came (queue.executor)
 function memberBadge(m, ex) {
-  return ex === 'offline' ? badge(`${m}'s executor offline`, 'error') : ex === 'never' ? badge(`${m}'s executor never ran`, 'error')
+  return ex === 'gone' ? badge(`${m} is no longer a member`, 'error')   // R16744
+    : ex === 'offline' ? badge(`${m}'s executor offline`, 'error') : ex === 'never' ? badge(`${m}'s executor never ran`, 'error')
     : badge(`waiting for ${m}'s runner`, 'open');
 }
 // R14213: the model and effort each instance that worked the card ran on (board `runs`, oldest first)
@@ -1086,7 +1087,7 @@ function taskCard(t, drawer) {
   const opened = drawer || S.openCards.has(t.id);
   const tog = drawer ? '' : `<button class="small ghost" data-expand="${esc(t.id)}">${opened ? 'Collapse' : 'Expand'}</button>`;
   const kind = own ? '' : esc(t.kind || '') + ' ';
-  const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${kind}${esc(qid(t.id))}${byMember(t)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
+  const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${t.host_for ? `<span title="This computer works this card for ${esc(t.host_for)}, with ${esc(t.host_for)}'s rights on the board">${badge('run by the host', 'open')}</span>` : ''}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${kind}${esc(qid(t.id))}${byMember(t)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
   const cid = `${drawer ? 'd' : ''}task-${esc(t.id)}`;
   if (!opened) return `<div class="card task folded" id="${cid}">${head}</div>`;
   if (t.lite) {   // R15720: /api/state sends a Done card folded only; its full card is fetched on expand (fullCard)
@@ -1356,12 +1357,24 @@ function optionButtons(q, k) {
     `<span class="okey">${esc(o.key)}</span><span class="olabel">${esc(o.label)}${o.key === q.recommend ? ' <em>recommended</em>' : ''}</span>` +
     (o.desc ? `<span class="odesc">${esc(o.desc)}</span>` : '') + `</button>`).join('')}</div>`;
 }
+// R16744: no Allow changes for a member whose code the owner does not take (the host refuses it anyway, actions._allowed)
+function noCode() { return !!(S.state && S.state.member && !S.state.can_code); }
+// R16744: a question asked for a member's card this computer works names who answers it: that member, or the owner
+function askedOf(q) {
+  if (!q.asks) return '';
+  const me = (S.state && S.state.member) || '@owner';
+  if (q.asks === me) return '';
+  return me === '@owner' ? `Asked of ${q.asks}, who answers it in their own console. You may answer it too.` : 'Asked of the owner of this board: only they can answer it.';
+}
 function questionBox(q, scope) {
-  const open = q.state === 'open' || q.state === 'claimed';
+  const note = askedOf(q), shut = !!note && !!(S.state && S.state.member);
+  const open = !shut && (q.state === 'open' || q.state === 'claimed');
+  if (shut && (q.state === 'open' || q.state === 'claimed')) return `<div class="q"><div class="qt">${badge('question', 'question')} ${esc(q.title)} <span class="id">${esc(q.id)} · from ${esc(q.from)} · ${age(q.t)} ago</span></div>` +
+    (q.body ? `<div class="qb">${md(q.body)}</div>` : '') + `<div class="qline">${esc(note)}</div></div>`;
   const k = `${scope}-${q.id}`;
   const lbl = open ? 'question' : q.followup ? 'answered · pending' : q.state;
   return `<div class="q${open ? '' : ' answered'}"><div class="qt">${badge(lbl, open ? 'question' : q.followup ? 'claimed' : 'done')} ${esc(q.title)} <span class="id">${esc(q.id)} · from ${esc(q.from)} · ${age(q.t)} ago</span></div>` +
-    (q.body ? `<div class="qb">${md(q.body)}</div>` : '') +
+    (q.body ? `<div class="qb">${md(q.body)}</div>` : '') + (open && note ? `<div class="qline">${esc(note)}</div>` : '') +
     (open ? (q.options && q.options.length ? optionButtons(q, k) : '') +
       // R2904: an option OR your own words, not both
       `<textarea rows="2" data-k="ans-${esc(k)}" data-enter="1" placeholder="${q.options && q.options.length ? 'Or none of these: write your own answer, doubt or question' : 'Your answer'}… (Enter sends, Shift+Enter new line)"></textarea>` +
@@ -1369,7 +1382,7 @@ function questionBox(q, scope) {
       // R7652: none on a question asked for a Plan card (R8385: was "Discuss only"; the user set it so that it changes nothing)
       // R14079: the asker said every answer means changing code (`ab post --needs-changes`): say so where you answer
       (q.needs_changes && !q.discuss ? `<div class="qline needs-mod" title="The worker that asked will change code whichever answer you give. Without Allow changes ticked, your answer authorizes nothing and it can only propose.">Needs Allow changes: every answer here changes code. Tick it below, or the answer authorizes nothing.</div>` : '') +
-      `<div class="row">` + (q.discuss ? `<span class="small muted" title="The task that asked is a Plan: an answer authorizes nothing. To have the plan made, Quote the finished task with Allow changes.">Plan</span>` : `<label class="small modify" title="Ticked: this answer (an option or your words) also allows the task that asked to change what the family maintains (code, scripts, runbooks). Off: it only answers."><input type="checkbox" class="modify" data-amod="${esc(q.id)}"${answerModify[q.id] ? ' checked' : ''}> Allow changes</label>`) +
+      `<div class="row">` + (q.discuss ? `<span class="small muted" title="The task that asked is a Plan: an answer authorizes nothing. To have the plan made, Quote the finished task with Allow changes.">Plan</span>` : noCode() ? '' : `<label class="small modify" title="Ticked: this answer (an option or your words) also allows the task that asked to change what the family maintains (code, scripts, runbooks). Off: it only answers."><input type="checkbox" class="modify" data-amod="${esc(q.id)}"${answerModify[q.id] ? ' checked' : ''}> Allow changes</label>`) +
       `<span class="grow"></span><button class="primary small" data-answer="${esc(q.id)}" data-src="ans-${esc(k)}" data-enter-btn="1">Answer</button></div>`
       : qAnswer(q) + qReplies(q, k)) + `</div>`;
 }
@@ -1411,7 +1424,7 @@ function modifyBadge(t) {
 const MODIFY_TITLE = 'Default: no changes; the task may ask you for permission. Plan: it talks it over with you and writes a numbered plan, changes nothing, asks for no permission; Quote it with Allow changes to have the plan made, item by item. Allow changes: it may change the code repos.';
 function modifySelect(attr, cur) {
   const o = (v, l) => `<option value="${v}"${(cur || '') === v ? ' selected' : ''}>${l}</option>`;
-  return `<select class="modify small" ${attr} aria-label="Changes" title="${MODIFY_TITLE}">${o('', 'Default')}${o('discuss', 'Plan')}${o('allow', 'Allow changes')}</select>`;
+  return `<select class="modify small" ${attr} aria-label="Changes" title="${MODIFY_TITLE}">${o('', 'Default')}${o('discuss', 'Plan')}${noCode() ? '' : o('allow', 'Allow changes')}</select>`;
 }
 // R8385 (the user, R8347): a Quote of a Plan card starts on Plan (followUp), so each round of planning needs no
 // pick; going on to make it stays the user's own pick (Allow changes is never the default, R3576).
@@ -2356,7 +2369,7 @@ function coopHtml(c) {
     <div class="setrow-what small"><b>You</b></div>
     ${((c.owner || {}).devices || []).filter(d => !d.revoked).map(d => coopDevice(d, 'your')).join('')}
     <div class="setrow-what small"><b>Members</b> (${mem.length})</div>
-    ${mem.length ? mem.map(m => `<div class="adapter-row coop-row"><span class="mono">${esc(m.name)}</span><span class="grow"></span>${coopExecutor(m.executor)}<button class="small ghost coop-op" data-op="revoke" data-name="${esc(m.name)}" title="Every device of this member stops working at once">Revoke all</button></div>` + (m.devices || []).filter(d => !d.revoked).map(d => coopDevice(d, m.name + "'s")).join('')).join('') : '<div class="muted small">none</div>'}
+    ${mem.length ? mem.map(m => `<div class="adapter-row coop-row"><span class="mono">${esc(m.name)}</span><span class="grow"></span>${coopExecutor(m.executor)}<button class="small ghost coop-op" data-op="revoke" data-name="${esc(m.name)}" title="Every device of this member stops working at once">Revoke all</button></div>` + coopSettings(m) + (m.devices || []).filter(d => !d.revoked).map(d => coopDevice(d, m.name + "'s")).join('')).join('') : '<div class="muted small">none</div>'}
     ${gone ? `<div class="muted small">${gone} revoked</div>` : ''}
     <div class="adapter-row"><span class="muted small">Tailscale Funnel</span>${fState}<span class="muted small">${esc(f.detail || '')}</span></div>
     ${c.funnel_auto && c.funnel_auto.want === 'lan' && c.funnel_auto.was !== 'public' ? '' : coopFunnelAuto(c.funnel_auto)}
@@ -2401,6 +2414,24 @@ function coopSwitchWhy(ls) {
   if (!ls.ok && held.length) return `<div class="setrow-what small warn">Members still hold ${held.map(esc).join(', ')}: wait until they deliver them, or revoke the member.</div>`;
   if (ls.ok && ls.op === 'enable' && n) return `<div class="setrow-what small warn">Overwrote ${n} commit${n > 1 ? 's' : ''} on the remote that this copy did not have (kept under refs/brickyard/overwritten/).</div>`;
   return '';
+}
+// R16744 (R16102-1, R16155-1): the owner's two switches per member, independent, off by default (members.settings)
+function coopSettings(m) {
+  const s = m.settings || {};
+  const box = (key, label, title) => `<label title="${esc(title)}"><input type="checkbox" class="coop-set" data-name="${esc(m.name)}" data-key="${key}"${s[key] ? ' checked' : ''}> ${label}</label>`;
+  return `<div class="adapter-row coop-row small">${box('host_runs', 'Run by this computer', `Cards ${m.name} posts from now on are worked here, on your account and quota. Cards already waiting for their own executor stay there. Off: what is started is finished, new cards go to their executor.`)}
+    ${box('can_code', 'May contribute code', `On: ${m.name} may send cards with Allow changes, and code they hand in merges by itself once the tests pass. Off: questions, opinions and knowledge only.`)}</div>` +
+    (s.host_runs ? `<div class="setrow-what small warn">What ${esc(m.name)} writes is worked on this computer. The board limits it to their rights, but the worker has a command line here and could read local files: only for people you trust.</div>` : '');
+}
+async function coopSet(el) {
+  const { name, key } = el.dataset, value = el.checked;
+  el.checked = !value;      // the server's answer redraws it
+  if (value && key === 'host_runs' && !(await ask(`Run ${name}'s new cards on this computer? What they write becomes the task of a worker here, on your account and quota. The board limits it to their rights, but the worker has a command line and could read files on this computer. Only for people you trust.`))) return;
+  try {
+    const c = await api('/api/cooperate', { op: 'set', name, key, value });
+    toast(`${name}: ${key === 'host_runs' ? 'Run by this computer' : 'May contribute code'} ${value ? 'on' : 'off'}`);
+    loadCoop(c); refresh(true);
+  } catch (e) { toast(e.message, true); loadCoop(); }
 }
 async function coopOp(op, el) {
   const body = { op };
@@ -2998,6 +3029,7 @@ $('#settings-body').addEventListener('change', e => {
   if (e.target.id === 'adapter-select') adapterInfo(e.target.value);
   if (e.target.id === 'coop-switch') { const on = e.target.checked; e.target.checked = !on; coopOp(on ? 'enable' : 'disable'); }   // R8635-2: the server's answer redraws it
   if (e.target.id === 'dev-switch') devicesOp(e.target.checked ? 'enable' : 'disable');   // R16743
+  if (e.target.matches('input.coop-set')) coopSet(e.target);   // R16744
   if (e.target.id === 'policy-scope') policyScopeChange(e.target);
 });
 // toggle does not bubble: capture it, so the Policy section stays open across its own redraws

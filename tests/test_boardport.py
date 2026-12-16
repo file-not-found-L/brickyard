@@ -46,6 +46,7 @@ class HostRoutes:
             memberwork, '_board', lambda d: Board(os.path.join(d, '_board'), clock=clock))
         self.patch.start()
         members.add(fdir, member)
+        members.set_setting(fdir, member, 'can_code', True)      # R16744
         members.enable(fdir)
 
     def __call__(self, path, body):
@@ -631,6 +632,7 @@ class EndToEndBase(_server_base()):
         from brickyard import members
         self.tok = members.add(self.fdir, 'alice')
         members.enable(self.fdir)
+        members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744
         root = os.path.join(self.tmp.name, 'member')
         self.fam = os.path.join(root, '.planning', 'fam')
         os.makedirs(self.fam)

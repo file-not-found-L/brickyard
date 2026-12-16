@@ -36,6 +36,7 @@ class RemoteAbTest(ServerBase):
         super().setUp()
         self.tok = members.add(self.fdir, 'alice')
         members.enable(self.fdir)
+        members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744
         self.member = os.path.join(self.tmp.name, 'member')       # the member's machine: no board folder
         self.clone = os.path.join(self.member, 'clone')
         # R11202: knowledge comes from the clone of the knowledge repository, never the code clone's .brickyard

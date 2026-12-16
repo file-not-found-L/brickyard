@@ -81,6 +81,7 @@ class MergeSteps:
             return
         if sw != 'disable' and not self.merge_round_open():
             return                    # R837: not this round yet, or a restart goes first
+        self.drop_barred_merges()
         order = sorted(self.reg.instances.values(),
                        key=lambda r: (r.get('stopped_t') or r.get('started_t') or 0, r['id']))
         train = []
@@ -466,6 +467,8 @@ class MergeSteps:
         if any(i['state'] == 'claimed' and i['instance'] == rec['id'] and not i.get('waiting')
                for i in self.items.values()):
             return None    # still working on an item: its branch is not finished
+        if self.code_barred(rec):
+            return None    # R16744: work for a member who may not contribute code (any more)
         raw = read_policy_raw(self.family_dir)
         cfg = worktrees.config(self.pol, raw if isinstance(raw, dict) else {}, rec['workload']) or {}
         info = dict(wt, test=cfg.get('test'), test_timeout=cfg.get('test_timeout'))
@@ -611,7 +614,7 @@ class MergeSteps:
             d, m = it.get('delivery'), it.get('merge') or {}
             # R14600: a card still waiting on a restart handed its branch in too (memberwork.wait): merge_tracked
             if (not d or m.get('state') != 'pending' or not merge_tracked(it) or m.get('branch') != d.get('branch')
-                    or not m.get('repo')):
+                    or not m.get('repo') or self.member_barred(d.get('member'))):
                 continue
             e = known.get(it['id']) or {}
             if e.get('commit') == d['commit']:

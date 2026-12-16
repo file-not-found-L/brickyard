@@ -468,6 +468,23 @@ it like any other card, and the host deletes the branch; the push thread mirrors
 Refused, conflicting or failing tests: the card goes back to the same member with the reason. "Members never push
 master" is enforced by the host's git service (it accepts only `ab/<id>` of a card that member's runner holds).
 
+Two switches per member (⚙ Cooperate, under the member's name; on this computer only, or
+`python -m brickyard.members --family-dir <dir> set <name> host_runs|can_code on|off`). Both are off for a new
+member and for one who comes back after a Revoke, belong to the person (not the device), and are independent.
+- **Run by this computer** (`host_runs`): cards the member posts from then on (New task, Quote, one you assign to
+  them) are worked by your daemon, on your account and quota, shown as "run by the host". Cards already waiting for
+  their executor stay there. Turned off or the member revoked: a card already started is finished, one not started
+  goes back to their executor; after a Revoke nobody works those, and the card says so (cancel it, or post your own).
+  The worker gets the member's rights on the board, not yours: `ab` shows, quotes and posts only within their cards, on
+  this board only, and it holds no owner token. Its questions go to the member; a permission only you can give is
+  asked of you (`ab post --ask-owner`), and the member cannot answer that one.
+  What this does not stop: the worker has a command line under your account, so it could read files on this computer
+  if the card talked it into it, and the member reads the result. Turn it on only for people you trust.
+- **May contribute code** (`can_code`): on, the member may send cards with Allow changes, and code they hand in lands
+  by itself once the tests pass. Off, their cards are never authorized (whatever the page or the API sent, their
+  sub-cards included), the git service refuses their code pushes, a hand-in with a branch is refused, and a branch
+  handed in before you turned it off is not merged (the card says why). Knowledge is taken either way.
+
 Setting up a member's machine (the member does this):
 1. Get the join code from the owner, click the join icon next to the family buttons in your own console, apply with
    the code and a name, and wait for the owner to approve (your console process keeps a call open on the host
