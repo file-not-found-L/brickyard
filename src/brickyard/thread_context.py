@@ -17,12 +17,14 @@ import re
 from .board_base import HUMAN
 from .board_text import CHECKLIST_ID, acceptance_text, checklist_text, in_frame, item_rounds, parse_checklist
 from .membertext import authored_rounds, mark, posted_by, rec_by, result_by, result_marked
+from .prompttext import texts
 
+TEXT = texts(__file__)
 BUDGET_TOKENS = 40000    # R4282: the user's pick
 MAX_CARDS = 60           # walk bound; beyond it older rounds are not even named
 QUOTE_MARK = '\n\nQuoting R'   # where a Quote's block starts under the user's own words (ui/actions.py quote)
-HEADER = '=== Thread so far'
-LINK_NOTE = 'are under "Thread so far" in the brief'   # in a Quote's body since R4233 (ui/actions.py quote)
+HEADER = TEXT('header')
+LINK_NOTE = TEXT('link-note')   # in a Quote's body since R4233 (ui/actions.py quote)
 
 _CJK = re.compile(r'[⺀-鿿가-힯豈-﫿＀-￯]')
 
@@ -46,7 +48,7 @@ def own_text(it):
 
 
 PLAYBOOK_PREFIX = 'manual:'    # = plan.MANUAL_TYPE: a Playbook's card (Clarify, Reflect)
-TYPED_MARK = '(typed by the user when starting it): '     # plan.post_manual: the user's words on such a card
+TYPED_MARK = TEXT('typed-mark')     # plan.post_manual: the user's words on such a card
 
 
 def asked_text(o):
@@ -58,8 +60,7 @@ def asked_text(o):
     if not typ.startswith(PLAYBOOK_PREFIX):
         return t
     last = t.rsplit('\n\n', 1)[-1]
-    return (f'(the {typ[len(PLAYBOOK_PREFIX):]} Playbook card: its rules are not repeated here, `ab show {o["id"]}`)'
-            + (f'\n{last}' if TYPED_MARK in last else ''))
+    return TEXT('asked.playbook', topic=typ[len(PLAYBOOK_PREFIX):], i=o["id"], typed=TYPED_MARK in last, last=last)
 
 
 def old_quote(it, rid):
@@ -196,7 +197,7 @@ def short_with_basis(o, items=None, viewer=None):
     rs = _marked(o, round_short, items, viewer)
     if not rs:
         return None
-    return '\n'.join(rs) + f'\n(要点和记录：`ab show {o["id"]}`)'
+    return '\n'.join(rs) + TEXT('short.rest', i=o["id"])
 
 
 def cut_tokens(s, limit, rid):
@@ -210,7 +211,7 @@ def cut_tokens(s, limit, rid):
             lo = mid
         else:
             hi = mid - 1
-    return s[:lo].rstrip() + f'…\n(cut: `ab show {rid}` for all of it)'
+    return s[:lo].rstrip() + TEXT('cut', rid=rid)
 
 
 ASK_CAPS = (4000, 2000, 1000, 500, 200)    # R7936: over budget, long texts are cut to these, in turn, till it fits
@@ -272,28 +273,28 @@ def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
         quoted = i == 0 and how == 'ref'
         res, cuttable = None, False
         if how == 'parent' and o.get('state') != 'done':
-            res = '(not finished: it waits for this card and its other children)'
+            res = TEXT('thread.parent-running')
         elif not quoted:
             res = short_with_basis(o, items, viewer)
         if res is None:
             res, cuttable = _result_for(o, items, viewer), True
             kids = [mark((r.get('text') or '').strip(), rec_by(r, items), viewer) for r in o.get('child_results') or ()]
             if quoted and any(kids):    # R9109-3: a settled card's text held them; its fields do not
-                res = '\n\n'.join(x for x in (res, 'child results:\n' + '\n'.join(k for k in kids if k)) if x)
+                res = '\n\n'.join(x for x in (res, TEXT('thread.child-results', rows='\n'.join(k for k in kids if k))) if x)
         if res and old_quote(it, o['id']):   # a card quoted before R4233 has the result in its body: not twice
-            res, cuttable = '(quoted in full in this card\'s body above)', False
-        head = (f'--- {how} {o["id"]} ({o["state"]}, {o.get("from") or "?"} -> {o.get("to") or "?"}'
-                + (', Plan' if o.get('discuss') else '') + ')')     # R8385: a Plan (discuss) round is marked
+            res, cuttable = TEXT('thread.quoted-above'), False
+        head = TEXT('thread.head', how=how, i=o["id"], state=o["state"], sender=o.get("from") or "?",
+                    to=o.get("to") or "?", plan=o.get('discuss'))     # R8385: a Plan (discuss) round is marked
         parts.append([head, mark(asked_text(o), posted_by(o), viewer), res or '', cuttable, quoted, o['id']])
 
     def block(p):
-        return f'{p[0]}\nasked:\n{_quote(p[1])}\nresult:\n' + (_quote(p[2]) if p[2] else '(no result yet)')
+        return TEXT('thread.round', head=p[0], asked=_quote(p[1]),
+                    result=_quote(p[2]) if p[2] else TEXT('thread.no-result'))
 
     src, checklist = latest_checklist(rs)        # R8587: carried whole, never cut
     clist = []
     if checklist:
-        clist = [f'=== The latest checklist on the Quote chain (R8587): {src["id"]}\'s, handed in with its '
-                 'result. Items carried on from earlier lists keep their ids; `dropped:` says what was left out. ===',
+        clist = [TEXT('thread.checklist', src=src["id"]),
                  mark('\n'.join(x for x in (checklist, files_text(list_round(src))) if x), next(m for f, m in reversed(authored_rounds(src)) if f['checklist']), viewer)]
     budget -= sum(tokens(x) for x in clist)
 
@@ -315,10 +316,7 @@ def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
     blocks = [block(p) for p in parts]
     blocks.reverse()             # read oldest first, like a conversation
     has_parent = rs[-1][1] == 'parent'
-    note = (f'{HEADER} ({len(rs)} earlier round(s) this card builds on along its Quote chain'
-            + (', and its parent' if has_parent else '') + ', oldest first: each one\'s ask; the quoted round\'s '
-            'full result, the others\' conclusion + basis (read in order, the bases are how it got here). '
-            'Other refs: their one line above) ===')
+    note = TEXT('thread.note', header=HEADER, n=len(rs), parent=has_parent)
     tail = []
     if makes_plan(it, rs):
         rid, part = rs[0][0]['id'], split_part(it, rs)
@@ -338,55 +336,21 @@ def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
 # R8385 (the user, R8347): plan over a few Quoted rounds (Plan or Default), then Quote the last one with Allow
 # changes to have it made. That round's worker gets this, so the numbered items run as parallel cards instead of
 # one worker doing them in a row (start-split's bar, "over ~1h or another code area", let it do all alone).
-SPLIT_NOTE = ('=== Making the plan (R8385): this card is authorized and Quotes {rid}, which was not. If {rid}\'s '
-              'result ends in numbered items to do and this card has no children for them yet, first apply what this card\'s own words add, drop or change, '
-              'then post each item left as a card of its own (`ab post --to <workload> --parent <id> --title … '
-              '--body … --touches <files it changes>`, the body the item as written; one that needs another '
-              'first: `--after <that card>`); do '
-              'at most one yourself, then `ab wait <id> --on children` and sum them up. No numbered items: do it '
-              'as the brief says.')
+SPLIT_NOTE = TEXT('split')
 # R8587 (R8573-3): the same, reading the checklist above (R8584's field) instead of the end of the result
-SPLIT_NOTE_LIST = ('=== Making the plan (R8385): this card is authorized and Quotes {rid}, which was not. If this '
-                   'card has no children for them yet, first apply what this card\'s own words add, drop or change '
-                   'to the checklist above ({src}\'s); a question still open there (还没定) that they do not answer: ask the '
-                   'user first. Then post each to-do left (待办; in an old flat list every item) as a card of its '
-                   'own, never an acceptance or limit (`ab post --to '
-                   '<workload> --parent <id> --title … --body …`, the body the item '
-                   'as written with its id; the board adds its acceptance, the limits and its `files`; '
-                   '`--touches <files it changes>` only when the list names none for it; one '
-                   'with `after <id>`: `--after <that item\'s card>` only if it cannot start without that card\'s '
-                   'output, else post it now (R8929)); not the `dropped:` ones; do at most one '
-                   'yourself, then `ab wait <id> --on children` and sum them up.')
+SPLIT_NOTE_LIST = TEXT('split.list')
 # R16673 (plan item R16623-2, the user's R16623: "why authorize them separately?"): cards under one authorized card
 # are one plan and go live together (plans.plan_of), so a list whose limits want several releases is split into
 # several plan cards by the authorized round: no parent, quoting the same round. The user authorizes once.
-SEVERAL_NOTE = (' EXCEPT when the limits (or the user\'s words) want parts of it to go live separately or one after '
-                'another (R16623): all cards under one card go live together, so post one plan card per part instead, '
-                'all of them now, and no to-do under this card. This one authorization covers them all: never ask the '
-                'user for another. Each: `ab post --to <workload> --ref {rid} --title … --body …`, {rid} the first '
-                '`--ref`, no `--parent`, no `--touches`; `--after <the plan card before it>` when an order is set or it '
-                'needs that part\'s changes (the board starts it once that plan is live). Its body: the ids only of '
-                'the to-dos it does, and whatever this card\'s own words add, drop or change (its worker does not see '
-                'this card); its brief tells it the rest. To-dos the user left for later get no card: name them in '
-                'your result. Then `ab wait <id> --on after:<plan card>,after:<plan card>` with all of them: you are '
-                'back when every part is live, and sum them up.')
+SEVERAL_NOTE = TEXT('split.several')
 # ... back from that wait it has no children, so the note alone would have it post them again
-SPLIT_ALREADY = ('=== Plan cards this plan is already split into (R16623): {cards}. They hold the to-dos their bodies '
-                 'name: do not post those again, under this card or as another plan card. ===')
+SPLIT_ALREADY = TEXT('split.already')
 # ... and what the worker of such a plan card gets before the same note
-PART_NOTE = ('=== One of several plans (R16623): the round the user authorized to make {rid}\'s plan split it into '
-             'plans that go live separately, and this card is one of them; it has no parent on purpose. "Each to-do '
-             'left" below means only the to-dos this card\'s body names; the others have plan cards of their own: '
-             'post none of them. ===')
+PART_NOTE = TEXT('split.part')
 # R16517 (plan item R16500-1, the user's R16491 / R16500): the last round of the same card, when every to-do is done
-ACCEPT_NOTE = ('=== When all its to-dos are done (R16517): before this card closes, check the plan against the user\'s '
-               'acceptance and limits; the user judges after you. If this card\'s own words changed an acceptance or a '
-               'limit, hand the changed list in as `checklist` + `dropped` with your first `ab wait`: that list is '
-               'then checked. What shows only once the plan is live: `ab wait <id> --on restart:<proc> --resume --commit <sha>`, and check it then. ')
-PART_ACCEPT = ('This card is one of several plans: check what its own to-dos serve and every limit its changes touch; '
-               'one that needs the to-dos of another part is `unverified`, its evidence naming them; the authorized '
-               'card checks the whole once every part is live. ')
-ACCEPT_FIELD = 'The result gets one more key, `"acceptance"`, after `explain` (do not retell it there): '
+ACCEPT_NOTE = TEXT('accept')
+PART_ACCEPT = TEXT('accept.part')
+ACCEPT_FIELD = TEXT('accept.field')
 
 
 def nearest_checklist(it, items):
@@ -427,9 +391,7 @@ def checklist_missing(it, items, text):
     lost = [x for x in old if x not in named]
     if not lost:
         return ''
-    return (f'leaves out {", ".join(lost)} of {src}\'s list (the nearest one this card builds on): list each '
-            'item still to do with its own id, or name it in `dropped` with why (done by which card, '
-            'overturned by what)')
+    return TEXT('checklist.left-out', lost=", ".join(lost), src=src)
 
 
 def early_todos(it, items, f):
@@ -444,9 +406,7 @@ def early_todos(it, items, f):
     new = [c['id'] for c in f['checklist'] if c.get('kind') == 'todo' and c['id'] not in old]
     if not new:
         return ''
-    return (f'has new to-dos ({", ".join(new)}) while {", ".join(asks)} still has an open question: the frame '
-            '(acceptance and limits) is settled with the user first. Leave the new to-dos out of this round, or, when '
-            'the user has already answered, replace `open` with their words in `decided`')
+    return TEXT('checklist.early-todos', new=", ".join(new), asks=", ".join(asks))
 
 
 def files_missing(it, items, f):
@@ -456,14 +416,14 @@ def files_missing(it, items, f):
     _, prev = _nearest_list(it, items)
     old = {x.get('id') for x in (prev or {}).get('checklist') or () if 'files' not in x}
     lost = [c['id'] for c in f['checklist'] if c.get('kind') == 'todo' and 'files' not in c and c['id'] not in old]
-    return f'does not say in `files` which files {", ".join(lost)} will change (`[]`: none)' if lost else ''
+    return TEXT('checklist.no-files', lost=", ".join(lost)) if lost else ''
 
 
 def files_text(f):
     """R17100-6: the files the to-dos of fields `f` change, for an instance that carries the list on or posts its
     cards ('' when none are recorded). Never part of checklist_text: the user reads that one."""
     rows = [f'{c["id"]}: {", ".join(c["files"]) or "none"}' for c in f.get('checklist') or () if 'files' in c]
-    return '`files` of the to-dos (for you; the user is not shown them): ' + '; '.join(rows) if rows else ''
+    return TEXT('checklist.files', rows='; '.join(rows)) if rows else ''
 
 
 def plan_frame(it, items, f=None):
@@ -504,27 +464,26 @@ def acceptance_problem(it, items, f, closes):
     ids = [c['id'] for c in checks]
     known = {c['id'] for c in frame}
     if checks and not frame:
-        return 'goes only on the card that carries out a plan whose checklist has acceptance or limits; leave it out'
+        return TEXT('acceptance.no-plan')
     odd = [i for i in ids if i not in known]
     if odd:
-        return f'names {", ".join(odd)}: no acceptance or limit of the plan ({", ".join(c["id"] for c in frame)})'
+        return TEXT('acceptance.unknown', odd=", ".join(odd), known=", ".join(c["id"] for c in frame))
     twice = sorted({i for i in ids if ids.count(i) > 1})
     if twice:
-        return f'checks {", ".join(twice)} twice'
+        return TEXT('acceptance.twice', ids=", ".join(twice))
     if not closes or not frame:
         return ''
     from .plans import members, parked
     live = [i for i in members(items, it['id']) if i != it['id'] and items[i]['state'] in ('open', 'claimed')
             and items[i].get('to') != 'user' and not parked(items, items[i])]
     if live:
-        return (f'is checked when all the plan\'s to-dos are done, and {", ".join(live)} still runs: '
-                f'`ab wait {it["id"]} --on children`')
+        return TEXT('acceptance.still-running', live=", ".join(live), i=it["id"])
     miss = [f'{c["id"]} ({c["what"]})' for c in frame if c['id'] not in ids]
     if miss:
-        return 'has no check of ' + ', '.join(miss) + ': this card carries out the plan, so each is checked before it closes'
+        return TEXT('acceptance.not-checked', miss=', '.join(miss))
     bad = [c['id'] for c in checks if c['state'] == 'unmet']
     if bad:
-        return f'has {", ".join(bad)} unmet, so the plan is not finished and this card may not close'
+        return TEXT('acceptance.unmet', bad=", ".join(bad))
     return ''
 
 
