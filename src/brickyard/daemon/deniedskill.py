@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 
+from .. import promptclass
 from ..control.common import atomic_write
 from ..frontmatter import front_matter
 from ..prompttext import texts
@@ -29,6 +30,7 @@ CHAIN_RE = re.compile(CHAIN_PATTERN)
 CHAIN_TEXT = TEXT('chain')
 
 HEAD = TEXT('head')
+CLASS_RE = re.compile(r'^class:.*\n(?:[ \t]+- .*\n)*', re.M)     # the `class:` line and its list
 
 
 def rule_path(family_dir):
@@ -117,8 +119,22 @@ def read(family_dir):
     return pats, [b.strip() for b in re.split(r'\n[ \t]*\n', body) if b.strip()]
 
 
-def compose(pats, paras):
-    return (HEAD + ''.join(f'  - PreToolUse {SHELLS} command {p}\n' for p in pats) + '---\n'
+def own_class(family_dir):
+    """R17493: the `class:` lines a family put in its file itself, kept when a kind is added; '' when there are none,
+    they do not parse, or they say `interface` alone (what this file wrote before, which kept it out of the review)."""
+    try:
+        with open(rule_path(family_dir), encoding='utf-8') as fh:
+            raw = fh.read()
+    except OSError:
+        return ''
+    cls = promptclass.read((front_matter(raw) or {}).get('class'))
+    m = CLASS_RE.search(raw) if cls and promptclass.needs_review(cls) else None
+    return m.group() if m else ''
+
+
+def compose(pats, paras, cls=''):
+    head = CLASS_RE.sub(lambda m: cls, HEAD, count=1) if cls else HEAD
+    return (head + ''.join(f'  - PreToolUse {SHELLS} command {p}\n' for p in pats) + '---\n'
             + '\n\n'.join(paras) + '\n')
 
 
@@ -135,7 +151,7 @@ def add(family_dir, entries):
             new.append(p)
     if new:
         os.makedirs(os.path.dirname(rule_path(family_dir)), exist_ok=True)
-        atomic_write(rule_path(family_dir), compose(pats, paras))
+        atomic_write(rule_path(family_dir), compose(pats, paras, own_class(family_dir)))
     return new
 
 

@@ -395,6 +395,37 @@ class DaemonDenialTests(Base):
         self.assertNotIn('没人能批准', t)
         self.assertIn('没人能批准', deniedskill.text_of('Bash: curl -sL', {'n': 2, 'examples': []}))
 
+    def test_the_written_skill_names_its_habit_and_wish_parts_and_keeps_a_family_class(self):
+        """R17493: marked `interface` as a whole, its habit and wish sentences were never reviewed for a new model;
+        and adding a kind wrote a family's own `class:` lines over."""
+        from brickyard import actionrules, promptclass
+        from brickyard.daemon import deniedskill
+
+        def add(key):
+            self.assertTrue(deniedskill.add(self.fam, [(deniedskill.pattern_of(key), deniedskill.text_of(key, {}))]))
+            r = actionrules.load(os.path.join(self.fam, 'skills'), family=self.fam)['denied']
+            self.assertEqual(len(r['triggers']), len(r['blocks']))
+            return r
+
+        def set_class(old, new):
+            with open(path, encoding='utf-8') as fh:
+                raw = fh.read()
+            self.assertIn(old, raw)
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.write(raw.replace(old, new))
+        path = deniedskill.rule_path(self.fam)
+        r = add('Bash: git merge')
+        self.assertEqual([c for c, _ in r['class']], ['wish', 'habit', 'interface'])
+        self.assertTrue(promptclass.needs_review(r['class']))
+        default, own = deniedskill.own_class(self.fam), 'class:\n  - habit: our part\n  - interface: the rest\n'
+        set_class(default, own)
+        r = add('Bash: git checkout')
+        self.assertEqual(r['class'], [('habit', 'our part'), ('interface', 'the rest')])
+        set_class(own, 'class: interface\n')                        # what the daemon wrote before: not a family's choice
+        r = add('Bash: npm install')
+        self.assertEqual([c for c, _ in r['class']], ['wish', 'habit', 'interface'])
+        self.assertEqual(len(r['blocks']), 3)
+
     def test_kinds_answered_rewrite_before_are_written_with_their_known_way(self):
         """The brickyard family's R5562 (git merge) and R5987 (git checkout) were answered rewrite on the old
         card: the first tick writes them with the way instead the user's answers gave, and the hook loads it."""
