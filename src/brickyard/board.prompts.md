@@ -392,10 +392,10 @@ watch: [#plan_rechecks]
 {nl}这是第 {n} 次复查（前面的复查卡：{earlier}）。若仍没达到，问题卡里还要写明：前几次各改了什么，这次是新找到的原因，还是同一个做法又漏了新的例子（补写法、补名单那类）；是后者时推荐项不能是接着补。
 
 @@ recheck.how.no-figures
-class: habit
+class: interface
 watch: [#plan_rechecks, brickyard:src/brickyard/famcount.py]
 
-{measured}量不出来就照实写。{nl}
+{measured}{nl}
 
 @@ recheck.how.figures
 class:

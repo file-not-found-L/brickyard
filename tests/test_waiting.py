@@ -613,6 +613,16 @@ class WaitingTests(unittest.TestCase):
         self.assertIn('所有族', body)
         self.assertNotIn('figures', [e for e in self.b.events() if e.get('op') == 'recheck_fired'][-1])
 
+    def test_recheck_card_whose_branch_never_landed_says_why_there_are_no_figures(self):
+        # R17530: what to do when nothing can be measured is said once, by the body itself
+        rid = self.user_item()
+        self.b.wait(rid, 'i1', ['merges:1'], 'x\n' + V, deadline_s=3600)
+        fired = self.b.fire_rechecks(self.clock.t, lambda t, i=None: 1,
+                                     measure=lambda r, c: {'text': '还没合进主分支', 'figures': None})
+        body = self.b.fold()[fired[0][1]]['body']
+        self.assertIn('还没合进主分支\n在本卡结果里写明三者之一', body)
+        self.assertEqual(body.count('量不出来'), 1)
+
     def test_count_gate_waits_for_the_cards_own_branch_before_counting(self):
         """R10675 (R10671): R10652's count:actions:1 was met by records the old code wrote while its branch sat in
         the merge queue. Like merges: (R2577), a count: gate counts nothing until the card's own branch merged,
