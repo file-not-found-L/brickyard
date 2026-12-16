@@ -504,15 +504,13 @@ NO_CODE = ('the owner of this board has not turned on "may contribute code" for 
            'are welcome, code is not taken.')
 
 
-def plan_finder(fdir, pol, items):
+def plan_finder(pol, items):
     """R16255: -> a function: card id -> the plan card id whose branch that card starts from and lands in
     (plans.card_plan, the host's own rule), None for a card on base or with the policy `plan_branches` off."""
     from . import plans
-    from .daemon.registry import Registry
     if not pol.get('plan_branches'):
         return lambda iid: None
-    landings = Registry(fdir, dry_run=True).data.get('plans')
-    return lambda iid: plans.card_plan(items, iid, landings)
+    return lambda iid: plans.card_plan(items, iid)
 
 
 def card_base(fdir, items, it):
@@ -525,7 +523,7 @@ def card_base(fdir, items, it):
     cfg = worktrees.config(pol, raw if isinstance(raw, dict) else {}, it['to'])
     if not cfg:
         return None, None
-    plan = plan_finder(fdir, pol, items)(it['id'])
+    plan = plan_finder(pol, items)(it['id'])
     if not plan:
         return cfg, cfg['base']
     try:
@@ -758,7 +756,7 @@ def items_view(fdir, member, body):
         return {'seq': b.last_seq(evs), 'items': rows, 'events': new if body.get('events', True) else []}
     # R16255: a plan's card says which plan (its claim sends the row again, so the executor reads it fresh)
     from .daemon.policy import load_policy
-    plan_of = plan_finder(fdir, load_policy(fdir) if rows else {}, items)
+    plan_of = plan_finder(load_policy(fdir) if rows else {}, items)
     out = []
     for it in rows:
         row, plan = item_view(it), plan_of(it['id'])

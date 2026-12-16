@@ -39,7 +39,7 @@ class PlanSteps:
 
     def card_plan(self, iid):
         """-> the plan card id whose branch card `iid` starts from and lands in, else None (base): plans.card_plan."""
-        return plans.card_plan(self.items, iid, self.reg.data.get('plans'))
+        return plans.card_plan(self.items, iid)
 
     def plan_parent(self, info):
         """-> the plan card the [merge] card of a branch that lands in a plan's branch goes under, else None."""

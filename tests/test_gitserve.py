@@ -184,18 +184,15 @@ class GitServeTest(ServerBase):
         self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])    # no card of the plan left
 
     def test_a_members_repair_of_a_plans_landing_works_on_base(self):
-        """R16510: the card that repairs a plan's landing (registry `plans`, core_plans) starts from base and lands
+        """R16510: the card that repairs a plan's landing (`carries`, core_plans) starts from base and lands
         there when a member has it too, as a host worker's does."""
         from brickyard.daemon.policy import read_policy_raw
-        from brickyard.daemon.registry import Registry
         from polfile import write_policy
         write_policy(self.fdir, dict(read_policy_raw(self.fdir), plan_branches=True))
         r1 = self.board.post('request', 'elsewhere', 'user', 'plan it', modify=False)['id']
         pid = self.board.post('request', 'elsewhere', 'user', 'Authorized: make it', refs=[r1], modify=True)['id']
-        fix = self.board.post('request', 'scripts', 'daemon', '[merge] the plan', parent=pid, modify=True)['id']
-        reg = Registry(self.fdir)
-        reg.data['plans'] = {f'{pid}|repo': {'fix': fix}}
-        reg.save()
+        fix = self.board.post('request', 'scripts', 'daemon', '[merge] the plan', parent=pid, modify=True,
+                              carries=pid)['id']
         self.board.assign(fix, 'alice', 'ui')
         memberwork.claim(self.fdir, Worker('alice', self.mid), fix, 'pc')
         row = {r['id']: r for r in memberwork.items_view(self.fdir, 'alice', {})['items']}[fix]

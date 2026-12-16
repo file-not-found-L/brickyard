@@ -48,17 +48,16 @@ def plan_of(items, iid):
     return found
 
 
-def card_plan(items, iid, landings):
+def card_plan(items, iid):
     """-> the plan card id whose branch card `iid` starts from and lands in, else None (base): plan_of, but a card
-    that repairs a plan's landing, or one under it, works on base. `landings`: the registry's `plans`
-    (daemon/core_plans), whose entries name their repair card (`fix`)."""
-    fixes = {e.get('fix') for e in (landings or {}).values()} - {None}
+    that repairs a plan's landing (`carries`, set as daemon/core_plans posts it), or one under it, works on base."""
     cur, seen = iid, set()
     while cur and cur not in seen:
-        if cur in fixes:
+        it = items.get(cur) or {}
+        if it.get('carries'):
             return None
         seen.add(cur)
-        cur = (items.get(cur) or {}).get('parent')
+        cur = it.get('parent')
     return plan_of(items, iid)
 
 

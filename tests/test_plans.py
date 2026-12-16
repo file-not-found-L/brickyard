@@ -46,6 +46,13 @@ class PlansTest(unittest.TestCase):
         self.items['R8'] = card('R8', 8, refs=['R2'])
         self.assertIsNone(plans.plan_of(self.items, 'R8'))
 
+    def test_the_repair_of_a_plans_landing_works_on_base(self):
+        """R17067: told by the card itself (`carries`, there from its post on). The registry names it only once the
+        daemon's tick is saved: the owner's executor started R17058 before that, on the plan's branch."""
+        self.items['R8'] = card('R8', 8, parent='R2', carries='R2')
+        self.items['R9'] = card('R9', 9, parent='R8')
+        self.assertEqual([plans.card_plan(self.items, i) for i in ('R3', 'R8', 'R9')], ['R2', None, None])
+
     def test_branch_names(self):
         self.assertEqual(plans.branch('R2'), 'plan/R2')
         self.assertEqual(plans.plan_id('plan/R2'), 'R2')

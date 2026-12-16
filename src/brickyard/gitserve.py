@@ -159,7 +159,7 @@ def plan_ids(fdir, items_of, member):
     if not pol.get('plan_branches'):
         return []
     items = items_of()
-    plan = plan_finder(fdir, pol, items)
+    plan = plan_finder(pol, items)
     got = {plan(i) for i, it in items.items() if it.get('state') in ('open', 'claimed')
            and member in (it.get('assignee'), it.get('member'))}
     return sorted(got - {None})
