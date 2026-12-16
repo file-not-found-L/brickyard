@@ -10,6 +10,9 @@ import os
 from .board import CLAIMABLE, HUMAN, _safe, addressed_to, atomic_write, delivered_to, deps_done, late_user_notes, event_text
 from .board_base import member_of_instance
 from .membertext import carried_by, inline, posted_by
+from .prompttext import texts
+
+TEXT = texts(__file__)
 
 
 def _cursor_path(board, instance):
@@ -75,27 +78,26 @@ def compute(board, workload, instance, advance=True, max_lines=12, max_chars=150
     viewer = getattr(board, 'viewer', None) or member_of_instance(instance)      # R16637: a member's words are marked for everyone but their own
     for it in claimed_by_me + [i for i in items.values() if i.get('waiting') and i.get('by') == workload]:
         for n in late_user_notes(it):     # R532: level-triggered until answered, shown first (never cut)
-            lines.append(f'  !! user note {n["seq"]} on {it["id"]} (added after it was claimed): '
-                         f'{_line(n["text"], 120)} -> handle it; ab done/wait need "note {n["seq"]}: …" in explain')
+            lines.append(TEXT('user-note', seq=n["seq"], id=it["id"], text=_line(n["text"], 120)))
     for it in new_for_me:
-        wait = '' if _ready(it, items) else f' (waits on {",".join(it["after"])})'
-        lines.append(f'  new {it["kind"]} {it["id"]} from {it["from"]}: '
-                     f'{inline(_line(it["title"], 90), posted_by(it), viewer)}{wait}')
+        wait = '' if _ready(it, items) else TEXT('new.waits', after=",".join(it["after"]))
+        lines.append(TEXT('new', kind=it["kind"], id=it["id"], sender=it["from"],
+                          title=inline(_line(it["title"], 90), posted_by(it), viewer), waits=wait))
     for e, it in replies:
         verb = 'done' if e['op'] == 'done' else 'cancelled'
         said = _line((event_text(e) if e["op"] == "done" else None) or e.get("reason"), 90)
         lines.append(f'  {it["id"]} {verb}: {inline(said, carried_by(it, items), viewer)}')
     summary = []
     if open_mine:
-        summary.append(f'{len(open_mine)} open for {workload}: ' + ', '.join(i['id'] for i in open_mine[:8]))
+        summary.append(TEXT('summary.open', n=len(open_mine), workload=workload,
+                            ids=', '.join(i['id'] for i in open_mine[:8])))
     if claimed_by_me:
-        summary.append('you hold ' + ', '.join(i['id'] for i in claimed_by_me[:8]))
+        summary.append(TEXT('summary.held', ids=', '.join(i['id'] for i in claimed_by_me[:8])))
     if unread_dec:
-        summary.append(f'{len(unread_dec)} decision(s) not marked read: ' + ', '.join(i['id'] for i in unread_dec[:8]))
+        summary.append(TEXT('summary.unread', n=len(unread_dec), ids=', '.join(i['id'] for i in unread_dec[:8])))
     out = []
     if lines or summary:
-        out.append(f'[board] {workload}: ' + ('; '.join(summary) if summary else 'nothing open')
-                   + ' (details: ab show <id>)')
+        out.append(TEXT('head', workload=workload, summary='; '.join(summary) if summary else TEXT('head.nothing')))
         budget = max_chars - len(out[0])
         for ln in lines[:max_lines - 1]:
             if budget - len(ln) < 0:
@@ -104,7 +106,7 @@ def compute(board, workload, instance, advance=True, max_lines=12, max_chars=150
             budget -= len(ln) + 1
         hidden = len(lines) - (len(out) - 1)
         if hidden > 0:
-            out.append(f'  … {hidden} more: ab inbox --all')
+            out.append(TEXT('more', hidden=hidden))
     if advance and instance and events:
         set_cursor(board, instance, events[-1]['seq'])
     stats = {'new': len(new_for_me), 'replies': len(replies), 'open': len(open_mine),
