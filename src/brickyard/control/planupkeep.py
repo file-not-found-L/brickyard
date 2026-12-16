@@ -59,8 +59,10 @@ from datetime import datetime
 from .. import knowledge as kn
 from ..board import CLAIMABLE, VERIFY_RE, atomic_write, event_text
 from ..boardclient import open_board     # R14986: its cards go through the board service
+from ..prompttext import texts
 from .common import read_json, write_json
 
+TEXT = texts(__file__)
 STATE_FILE = 'plan_upkeep.json'
 LOG_TITLE = 'Session {date} (board log)'
 TRIM_TYPE = 'plan-trim'
@@ -222,8 +224,7 @@ _BLOG_HEAD = re.compile(r'^## Session (\d{4}-\d{2}-\d{2}) \(board log\)[ \t]*$')
 _DATE = re.compile(r'\b(\d{4}-\d{2})-\d{2}\b')
 _MONTH_LINE = re.compile(r'^- (\d{4}-\d{2}): (\d{4}-\d{2}-\d{2}) … (\d{4}-\d{2}-\d{2})\s*$')
 INDEX_HEAD = '## Archived Sessions'
-INDEX_NOTE = ('Moved to `progress_archive.md` (not read on resume; grep it when you need this history). '
-              'One line per month: first … last date archived.')
+INDEX_NOTE = TEXT('index-note')
 TRIM_TARGET = 0.75      # R1499: trim the board log to 75% of the budget, so it isn't redone every tick
 
 
@@ -409,17 +410,11 @@ def request_budget(family, name, board_root, view, policy, now, state):
     facts = []
     for n in over:
         secs = _section_sizes(os.path.join(family, n))
-        facts.append(f'{n} is {_size(os.path.join(family, n)) // 1024}KB; largest sections: '
-                     + ', '.join(f'"{h[:60]}" {b // 1024}KB' for h, b in secs[:6]))
-    body = (f'{"; ".join(facts)}. Budget {int(limit // 1024)}KB. Reconcile already moved the old board-log lines '
-            f'out and ran the archive command (rc {a.get("rc")}; log `{fam}/_runtime/plan_upkeep.log`), and the file '
-            'is still over: what is left is hand-written or the archive script cannot move it (R1499). Shorten it: '
-            f'move stale hand-written sections to `{fam}/progress_archive.md` (append, never delete) or for '
-            f'task_plan.md run `ab plan archive "{fam}"` / shorten completed phases; if the archive '
-            'command failed, fix the cause. Do not edit the `(board log)` blocks or the Goal/Direction/Workloads. '
-            'Done when every file is within budget, or say what has to stay and why.')
+        facts.append(TEXT('budget.fact', file=n, kb=_size(os.path.join(family, n)) // 1024,
+                          sections=', '.join(f'"{h[:60]}" {b // 1024}KB' for h, b in secs[:6])))
+    body = TEXT('budget', facts="; ".join(facts), limit=int(limit // 1024), rc=a.get("rc"), fam=fam)
     open_board(board_root, clock=lambda: now).post('request', wl, 'reconcile',
-                                              f'{", ".join(over)} still over {int(limit // 1024)}KB after archiving',
+                                              TEXT('budget.title', files=", ".join(over), limit=int(limit // 1024)),
                                               body, type=BUDGET_TYPE, modify=False)   # R8894: plan files only
     return 'posted'
 
@@ -458,16 +453,10 @@ def request_trim(family, name, board_root, view, policy, now):
     if not wl:
         return 'no-workload'
     fp_posix = fp.replace('\\', '/')
-    body = (f'findings.md is {size // 1024}KB, over the {int(limit // 1024)}KB budget (reconcile checks it every '
-            f'tick; R727). Read `{fp_posix}`; for each `###` entry whose `Keep while:` no longer holds, or that '
-            'another entry supersedes, move it out with the plan archiver: '
-            f'`ab plan archive "{family}" --invalidate "<exact ### heading line>||<reason>"` (one --invalidate per '
-            'entry; the script appends it to findings_archive.md with the reason, never deletes). Merge entries '
-            'on the same point instead of keeping both. Do not touch task_plan.md. Done when findings.md is under '
-            'the budget, or when nothing more can go: say which entries you kept and why.')
+    body = TEXT('trim', kb=size // 1024, limit=int(limit // 1024), path=fp_posix, family=family)
     open_board(board_root, clock=lambda: now).post('request', wl, 'reconcile',
-                                              f'findings.md over budget ({size // 1024}KB > {int(limit // 1024)}KB): '
-                                              'archive stale entries', body, type=TRIM_TYPE,
+                                              TEXT('trim.title', kb=size // 1024, limit=int(limit // 1024)),
+                                              body, type=TRIM_TYPE,
                                               modify=False)          # R8894: findings.md only
     return 'posted'
 
