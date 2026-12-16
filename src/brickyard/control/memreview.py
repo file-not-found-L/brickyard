@@ -29,8 +29,9 @@ what a prompt makes up for may be gone. The models are those the boards' `ran` e
 this family's own for its own rules, every family's for the shared rules and the program's prompts. Every rule and
 program prompt then goes into the next review but those whose `class:` (promptclass.py) is `interface` alone; what
 the review asks is by class (section). The models already gone through are kept (state 'models'); with none kept yet
-every model in use is new, so the first pass goes through the stock. The goal, the preferences and the configs are
-never called up by a model.
+every model in use is new, so the first pass goes through the stock. After it, a model only the saved turn results
+name is taken as gone through (R17735, _take_old): it is asked about, but calls nothing up. The goal, the preferences
+and the configs are never called up by a model.
 
 Who decides (the review's text, section): rules by misfiring, duplication and whether there is a clear moment that
 calls on them; a misfiring or duplicate rule (or sentence of one) is deleted by the reviewer without asking
@@ -302,8 +303,10 @@ def look_models(family, repo_map, items, now, st):
     for n, d in dirs if engine_repo(repo_map) else dirs[:1]:
         if n not in turns:
             turns[n] = turn_models(d)
-    own = {*models_run(items, since), *(x for x, t in turns[dirs[0][0]].items() if t >= since)}
+    runs, old = models_run(items, since), {x for x, t in turns[dirs[0][0]].items() if t >= since}
+    own = {*runs, *old}
     m['use'] = {'own': sorted(own)}
+    _take_old(m, 'own', old - set(runs))
     if engine_repo(repo_map):
         if now - float(m.get('t') or 0) >= MODELS_EVERY:
             got, m['unread'] = peer_models(family, since)
@@ -312,7 +315,19 @@ def look_models(family, repo_map, items, now, st):
         if now - m.setdefault('asked', now) >= PEERS_WAIT or all(n in m['peers'] for n in m['unread']):
             m['use']['all'] = sorted({*own, *(x for p in (*m['peers'].values(), *turns.values())
                                               for x, t in p.items() if t >= since)})
+            # a family that never answered may have run it on a card: its models stay new
+            old = {x for n, p in turns.items() if n in m['peers'] or n not in m['unread'] for x, t in p.items()}
+            _take_old(m, 'all', old - {*runs, *(x for p in m['peers'].values() for x in p)})
     return ''.join(f'|{k}:{x}' for k, new in sorted(_new_models(st).items()) for x in new)
+
+
+def _take_old(m, k, old):
+    """R17735 (the user's choice): the models in use that only the saved turn results name ran before the last pass,
+    so they are no new model: taken as gone through, and only listed as in use. Not before the first pass (no `seen`
+    yet): that one goes through the stock for every model in use."""
+    seen = m.get('seen') or {}
+    if seen.get(k):
+        seen[k] = sorted({*seen[k], *(old & set(m['use'][k]))})
 
 
 def _new_models(st):

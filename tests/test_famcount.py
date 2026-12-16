@@ -141,6 +141,36 @@ class FamCountTests(unittest.TestCase):
                 memreview.look_models(self.a, {}, items, BASE + 22 * day, st)      # x-4 is out of the 30 days
             self.assertEqual(st['models']['use'], {'own': ['claude-x-5'], 'all': ['claude-x-5', 'claude-y-6']})
 
+    def test_a_model_only_the_old_turns_name_is_in_use_but_calls_up_no_review(self):
+        """R17735: after the first pass a model known only from the saved turn results is taken as gone through; one
+        a card's run names is new as ever, also when a saved turn names it too."""
+        from unittest import mock
+        from brickyard.control import memreview
+        day = 86400
+        self.turn(self.a, 'i1', 1, model='claude-x-4', ended_t=BASE - 10 * day)
+        self.turn(self.a, 'i2', 1, model='claude-x-6', ended_t=BASE)
+        self.turn(self.b, 'i3', 1, model='claude-y-4', ended_t=BASE - 5 * day)
+        items = {'R1': {'runs': [{'model': 'claude-x-5', 't': BASE}]}}
+        newer = {**items, 'R2': {'runs': [{'model': 'claude-x-6', 't': BASE}]}}
+
+        def look(items, peers=({'b': {}}, []), **models):
+            st = {'models': models}
+            with mock.patch.object(memreview, 'engine_repo', lambda m: True), \
+                    mock.patch.object(famcount, 'peer_models', lambda d, since: peers):
+                return memreview.look_models(self.a, {}, items, BASE, st), st
+        seen = {'own': ['claude-x-5'], 'all': ['claude-x-5']}
+        new, st = look(newer, seen=dict(seen))
+        self.assertEqual(new, '|all:claude-x-6|own:claude-x-6')
+        self.assertEqual(st['models']['use']['all'], ['claude-x-4', 'claude-x-5', 'claude-x-6', 'claude-y-4'])
+        self.assertEqual(st['models']['seen'], {'own': ['claude-x-4', 'claude-x-5'],
+                                                'all': ['claude-x-4', 'claude-x-5', 'claude-y-4']})
+        new, _ = look(items, ({'b': {'claude-y-4': BASE}}, []), seen=dict(seen))      # it runs again, on a card
+        self.assertEqual(new, '|all:claude-y-4')
+        new, _ = look(items, ({}, ['b']), seen=dict(seen), asked=BASE - day)           # b never said what it ran
+        self.assertEqual(new, '|all:claude-y-4')
+        new, _ = look(items)                                                           # the first pass: the stock
+        self.assertEqual(new.count('|'), 7)
+
     def test_kept_records_and_counts_are_used_again_until_keep_s_passes(self):
         """R15722: the daemon's run loop runs gate_waits on every board event; with keep_s a later Families of the
         process reads no family again (nor counts a gate again) until keep_s has passed, then reads afresh."""
