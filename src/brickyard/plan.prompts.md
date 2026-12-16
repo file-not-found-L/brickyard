@@ -717,18 +717,6 @@ watch: [#prompts_main]
 
 {n} prompts
 
-@@ prompts.unlisted
-class: interface
-watch: [#prompts_main, brickyard:src/brickyard/promptscan.py#unlisted]
-
-in the program, not in {index}
-
-@@ prompts.gone
-class: interface
-watch: [#prompts_main, brickyard:src/brickyard/promptscan.py#gone]
-
-in {index}, gone from the program
-
 @@ usage
 class: interface
 watch: [#main]

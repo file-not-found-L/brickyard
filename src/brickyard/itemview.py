@@ -12,7 +12,7 @@ from .board import HUMAN, ITEM_ID_RE, conclusions, late_user_notes
 from .board_base import member_of_instance
 from .membertext import authored_rounds, carried_by, inline, mark, posted_by, rec_by, result_marked, task_of_reader
 from .prompttext import texts
-from .promptscope import PROGRAM, PROMPT_FILES, PROMPTS, TEST_FILES
+from .promptscope import PROMPT_FILES, PROMPTS, TEST_FILES
 from .thread_context import old_quote, thread_lines
 
 TEXT = texts(__file__)
@@ -76,8 +76,7 @@ def item_lines(it, items=None, viewer=None):
     if it.get('discuss'):                   # R7652 (board_base.is_discuss): before the plain `no`
         out.append(TEXT('modify.discuss'))      # the how: the skill start-sort-discuss
     elif it.get('modify') == PROMPTS:       # R16901 (promptscope)
-        out.append(TEXT('modify.prompts', files=', '.join(f'`{p}`' for p in PROMPT_FILES + TEST_FILES),
-                        program=PROGRAM))
+        out.append(TEXT('modify.prompts', files=', '.join(f'`{p}`' for p in PROMPT_FILES + TEST_FILES)))
     elif it.get('modify') is not None:      # R3556 (board.may_modify); no line = not stated (allowed, as before)
         out.append(TEXT('modify.yes') if it['modify'] else TEXT('modify.no'))
     if it.get('runs'):                      # R14213 (board.ran): what each instance that worked it ran on

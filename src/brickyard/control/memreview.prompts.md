@@ -140,7 +140,7 @@ class:
   - wish: what stays and what goes (a sentence stays only when a clear moment calls on it and nothing else says it; what the user just wrote is kept; a misfiring or repeated rule is deleted without a question; a `habit` goes only when no model in use needs it; a `wish` keeps its meaning); an important requirement only words hold up: ask the user whether to make it a check; the goal, the direction, the preferences and the two configs: only the user decides
   - habit: "sentence by sentence"; look at what changed and check each sentence against the code as it is now; "not sure ... -> keep it"; "without emphasis or urging"; "not what the user was asked already"; "Keep the words meanwhile"
   - interface: the rest (what called it up, the `watch:` and `class:` lines, the commands, the cards to brickyard, the result's lines)
-watch: [#section, brickyard:src/brickyard/promptclass.py, brickyard:src/brickyard/promptscope.py, brickyard:src/brickyard/promptscan.py#prompt_edit]
+watch: [#section, brickyard:src/brickyard/promptclass.py, brickyard:src/brickyard/promptscope.py]
 
 Other memory to go through, keep / rewrite / delete (R13573: the same pass, for the goal, direction, rules, the prompts the program puts together, preferences and configs; called up because their text or the code they depend on changed, or a model runs that did not run before):
 

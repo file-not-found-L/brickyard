@@ -740,18 +740,18 @@ class KnowledgeStaleTests(Base):
         """R16904 (R16888-8, R16888-9; R13913 took a wake out of the code and the rule about it kept naming it): a rule
         and a prompt in the program go into the review when a commit on the code they name touches a name they mention,
         with the rule's stale_if, though their text did not change. The program's prompts are recorded without a card
-        the first time; a commit that changes only a prompt's words is no change of code."""
+        the first time."""
         lib = 'def deliver(rec):\n    return rec\n\n\ndef other():\n    return 1\n'
-        msg = 'def refuse(i, n):\n    if n > 3:\n        return f"{i}: `claim_it` first, then close this card again"\n'
+        msg = ('@@ no\nclass: interface\nwatch: [#refuse, brickyard:src/lib/a.py#other]\n\n'
+               '{i}: `claim_it` first, then close this card again\n')
         wake = 'from a import deliver\n\n\ndef point(r):\n    deliver(r)\n'
         self.put('src/brickyard/actionrules/jit/wake/RULE.md',
                  '---\nstale_if: no reconcile point wakes a worker any more\n'
                  'watch: [brickyard:src/lib, brickyard:src/lib/a.py#deliver]\n---\nGo on with that card.\n', 'rule')
         self.put('src/lib/a.py', lib, 'lib')
         self.put('src/lib/b.py', wake, 'the wake')
-        self.put('src/brickyard/msg.py', msg, 'a prompt in the program')
-        self.put('src/brickyard/prompt_index.json',
-                 '{"prompts": {"src/brickyard/msg.py#refuse": ["brickyard:src/lib/a.py#other"]}}', 'index')
+        self.put('src/brickyard/msg.py', 'def refuse(i):\n    return TEXT("no", i=i)\n', 'the program')
+        self.put('src/brickyard/msg.prompts.md', msg, 'its words')
         self.assertEqual(self.run_(T0), 'ok')                                    # recorded, no card
         self.put('src/lib/b.py', wake.replace('    deliver', '    x = 1\n    deliver'), 'R7: no name it mentions')
         self.assertNotIn('review', self.run_(T0 + 20))
@@ -771,14 +771,14 @@ class KnowledgeStaleTests(Base):
         for part in ('its text did not change, the code it depends on did: 1 commit(s)', 'names changed: deliver',
                      'stale_if: no reconcile point wakes a worker any more'):
             self.assertIn(part, row)
-        self.assertNotIn('msg.py#refuse: ', body)
+        self.assertNotIn('msg.prompts.md#no: ', body)
         t = close(T0 + 60)
         self.assertNotIn('review', self.run_(t))                                # listed once
         # the words of the prompt: its text changed, the code did not
-        self.put('src/brickyard/msg.py', msg.replace('first, then', 'before you'), 'R8: words')
+        self.put('src/brickyard/msg.prompts.md', msg.replace('first, then', 'before you'), 'R8: words')
         self.assertIn('review posted', self.run_(t + 20))
-        self.assertIn('- memory: src/brickyard/msg.py#refuse: a prompt the program puts together, written or changed '
-                      'since the last pass (', open_review()['body'])
+        self.assertIn('- memory: src/brickyard/msg.prompts.md#no: a prompt the program puts together, written or '
+                      'changed since the last pass; class: interface (', open_review()['body'])
         t = close(t + 40)
         self.assertNotIn('review', self.run_(t))
         self.put('src/lib/a.py', lib.replace('def other():', 'def other(claim_it):'), 'R9: its code')

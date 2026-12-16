@@ -870,7 +870,7 @@ class:
   - interface: the rest
 watch: [#_prompts_only, brickyard:src/brickyard/promptscope.py#outside]
 
-{id} may change only prompts and the tests about them (`modify: prompts`), and its commits change {files} (in a program file only the words of a prompt may change, `ab plan prompts`). Put those back (`git -C <worktree> checkout {base} -- <file>`, commit) and hand in again. If the prompt cannot be right without them: ask the user with a question card that says what and why (`ab post --to user --kind request --needs-changes …`); an answer with Allow changes lifts this limit.
+{id} may change only prompts and the tests about them (`modify: prompts`), and its commits change {files}. Put those back (`git -C <worktree> checkout {base} -- <file>`, commit) and hand in again. If the prompt cannot be right without them: ask the user with a question card that says what and why (`ab post --to user --kind request --needs-changes …`); an answer with Allow changes lifts this limit.
 
 @@ repeat-question
 class:

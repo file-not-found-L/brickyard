@@ -822,8 +822,7 @@ def _prompts_only(it, merge):
     file-write hook refuses the rest as it is written; this sees what a shell command wrote."""
     if it.get('modify') != promptscope.PROMPTS or not merge:
         return
-    bad = promptscope.outside(merge['path'], gittrack.merge_files(merge),
-                              lambda f: gittrack.merge_change(merge, f))
+    bad = promptscope.outside(merge['path'], gittrack.merge_files(merge))
     if bad:
         raise BoardError(TEXT('prompts-only', id=it["id"], files=", ".join(bad), base=merge["base"]))
 

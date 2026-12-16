@@ -264,19 +264,8 @@ def _changed(repos, base, heads):
     """-> changed(watch, logs): {repo: the files that moved the prompt between the two HEADs}: a watched file or one in
     a watched folder; with `#symbol` only when that symbol's text differs (one found on neither side: by its file, as
     for a knowledge entry, knowstale._symbol_moved). The two ends are compared, not each commit: a pass after a long
-    review covers dozens. A file of the engine in which only words of prompts changed is no change of the code (it is
-    one of the text, _sig), so correcting one prompt does not call up the others of its file."""
+    review covers dozens."""
     from . import knowstale as ks
-    memo = {}
-
-    def words_only(k, f):
-        if repos[k] != repos.get(ENGINE) or not f.startswith(tuple(s + '/' for s in promptscan.SOURCES)) \
-                or not f.endswith(('.py', '.json')):
-            return False
-        if f not in memo:
-            (a, before), (b, after) = (ks._git(['show', f'{h[k]}:{f}'], repos[k]) for h in (base, heads))
-            memo[f] = a == 0 and b == 0 and promptscan.only_text(f, before, after)
-        return memo[f]
 
     def differs(k, f, sym):
         before, after = (ks._symbol_at(repos[k], h[k], f, sym) for h in (base, heads))
@@ -286,7 +275,7 @@ def _changed(repos, base, heads):
         out = {}
         for k, path, sym, _ in ks._roles({'watch': watch}, repos):
             for f in {f for _, fs in logs.get(k) or () for f in fs if ks._under(f, path)}:
-                if (not sym or differs(k, f, sym)) and not words_only(k, f):
+                if not sym or differs(k, f, sym):
                     out.setdefault(k, set()).add(f)
         return out
     return changed

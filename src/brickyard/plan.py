@@ -1230,8 +1230,7 @@ def knowledge_main(argv):
 
 def prompts_main(argv):
     """`ab plan prompts <plan_dir> [--text] [--repo <checkout>]` (R16904): every prompt the review of the prompts
-    goes through for this plan (control/memreview.units): name, the code it depends on, its class, what is missing."""
-    from . import promptscan
+    goes through for this plan (control/memreview.units): name, the code it depends on, its class."""
     from .control import memreview
     ap = argparse.ArgumentParser(prog='ab plan prompts')
     ap.add_argument('plan_dir')
@@ -1245,11 +1244,6 @@ def prompts_main(argv):
         if a.text:
             print(''.join(f'    {ln}\n' for ln in text.splitlines()))
     print(TEXT('prompts.count', n=len(rows)))
-    root = memreview.engine_repo(repo_map)
-    for what, names in ((TEXT('prompts.unlisted', index=promptscan.INDEX), promptscan.unlisted(root) if root else []),
-                        (TEXT('prompts.gone', index=promptscan.INDEX), promptscan.gone(root) if root else [])):
-        if names:
-            print(f'{len(names)} {what}:\n' + '\n'.join(f'  {n}' for n in names))
     return 0
 
 

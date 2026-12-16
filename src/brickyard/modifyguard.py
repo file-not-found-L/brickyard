@@ -212,9 +212,9 @@ def _homes(dirs):
     return list(dict.fromkeys(dirs + [h for d in dirs for h in (kn.home(d), kn.knowledge_repo(d)) if h]))
 
 
-def prompt_refusal(full, family_dir, plan_dir=None, board_dir=None, change=None):
+def prompt_refusal(full, family_dir, plan_dir=None, board_dir=None):
     """R16901: -> where `full` (`_norm`ed) is when an instance held to the prompts (`modify: prompts`) may not write
-    there, or ''. change (R16904): () -> the file's text before and after this write (edit_change)."""
+    there, or ''."""
     from . import userprefs
     from .daemon.policy import APPROVAL_FILE
     from .guardrails import SPEC_FILE
@@ -232,7 +232,7 @@ def prompt_refusal(full, family_dir, plan_dir=None, board_dir=None, change=None)
         or worktree_checkout(full, family_dir)
     if root is None or any(inside(full, _norm(r)) for r in open_roots(board_dir, family_dir, plan_dir)):
         return ''
-    if not promptscope.outside(root, [os.path.relpath(full, _norm(root))], change and (lambda _f: change())):
+    if not promptscope.outside(root, [os.path.relpath(full, _norm(root))]):
         return ''
     return TEXT('prompts.other-code', root=root.replace(chr(92), "/"))
 
@@ -283,28 +283,9 @@ def open_roots(board_dir=None, family_dir=None, plan_dir=None):
     return out
 
 
-def edit_change(path, tool_input):
-    """R16904: -> (the text of the file `path` now, its text after the write tool's `tool_input`): `content`, or
-    `old_string` / `new_string`, or a list of these in `edits`. (None, None) when that cannot be told."""
-    try:
-        with open(path, encoding='utf-8') as fh:
-            before = fh.read()
-    except (OSError, UnicodeError):
-        return None, None
-    if isinstance(tool_input.get('content'), str):
-        return before, tool_input['content'].replace('\r\n', '\n')
-    after = before
-    for e in tool_input.get('edits') or [tool_input]:
-        old, new = e.get('old_string'), e.get('new_string')
-        if not old or not isinstance(new, str):
-            return None, None
-        after = after.replace(old.replace('\r\n', '\n'), new.replace('\r\n', '\n'), -1 if e.get('replace_all') else 1)
-    return before, after
-
-
-def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None, remote=None, tool_input=None):
+def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None, remote=None):
     """-> why a file write to `path` by `instance` is refused, or '' when it may go ahead (`remote`: see
-    unauthorized_items; `tool_input`: the write, for edit_change)."""
+    unauthorized_items)."""
     if not path:
         return ''
     ref = reference_refusal(path, family_dir, cwd)
@@ -318,11 +299,10 @@ def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None,
         path = os.path.join(cwd or os.getcwd(), path)
     full = _norm(path)
     if not ids:
-        where = prompt_refusal(full, family_dir, plan_dir, board_dir,
-                               (lambda: edit_change(full, tool_input)) if tool_input else None)
+        where = prompt_refusal(full, family_dir, plan_dir, board_dir)
         return where and TEXT('refusal.prompts', ids=", ".join(prompts),
                               files=", ".join(promptscope.PROMPT_FILES + promptscope.TEST_FILES),
-                              program=promptscope.PROGRAM, path=path, where=where)
+                              path=path, where=where)
     kept = next((m for m in maintained_paths(family_dir, plan_dir) if inside(full, _norm(m))), None)
     if kept:
         where = TEXT('refusal.where-kept', kept=kept.replace(chr(92), "/"))

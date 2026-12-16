@@ -36,7 +36,7 @@ class:
   - interface: the rest
 watch: [#item_lines, brickyard:src/brickyard/board_base.py#may_modify, brickyard:src/brickyard/promptscope.py]
 
-modify: prompts (you may change the prompts instances read, their triggers and the tests about them, with no tick of the user's: this plan's skills/, and in the brickyard code {files} and {program}; no other code, not the goal, direction, preferences, guardrails.json or approval.json)
+modify: prompts (you may change the prompts instances read, their triggers and the tests about them, with no tick of the user's: this plan's skills/, and in the brickyard code {files}; no other code, not the goal, direction, preferences, guardrails.json or approval.json)
 
 @@ modify.yes
 class: interface

@@ -226,17 +226,6 @@ def merge_files(merge):
     return sorted(touched & names('diff', '--no-renames', '--name-only', f'{merge["base"]}...HEAD'))
 
 
-def merge_change(merge, rel):
-    """R16904 -> (text of `rel` where the `merge` record's branch left base, its text at HEAD); None for a side
-    without it."""
-    def show(rev):
-        try:
-            return _git(merge['path'], 'show', f'{rev}:{rel}')
-        except Exception:
-            return None
-    return show(_git(merge['path'], 'merge-base', merge['base'], 'HEAD').strip()), show('HEAD')
-
-
 def describe(commits):
     """Lines for humans / the rewind brief."""
     lines = []

@@ -167,7 +167,6 @@ class GitTrackTests(unittest.TestCase):
         src = os.path.join('src', 'brickyard', 'x.py')
         prompt = 'def f(i):\n    return i > 3 and "do not close this card before its children"\n'
         self.write(src, prompt)
-        self.write(os.path.join('src', 'brickyard', 'prompt_index.json'), '{"prompts": {"src/brickyard/x.py#f": []}}')
         self.git('add', 'src')
         self.git('commit', '-qm', 'base: a prompt')
         base = self.git('rev-parse', '--abbrev-ref', 'HEAD')
@@ -181,14 +180,15 @@ class GitTrackTests(unittest.TestCase):
         self.write('a.txt', 'two\n')
         code, out = self.ab('done', rid, *fields(self.board))
         self.assertNotEqual(code, 0)
-        self.assertIn('its commits change a.txt (', out)
+        self.assertIn('its commits change a.txt. Put', out)
         self.assertEqual(self.item(rid)['state'], 'claimed')
         self.git('checkout', base, '--', 'a.txt')
-        # R16904: a program file passes when only the words of a listed prompt changed
-        self.write(src, prompt.replace('i > 3', 'i > 4'))
-        code, out = self.ab('done', rid, *fields(self.board))
-        self.assertIn('its commits change src/brickyard/x.py (', out)
+        # R17242: a program file never passes, whatever changed in it; its text file does
         self.write(src, prompt.replace('do not close', 'never close'))
+        code, out = self.ab('done', rid, *fields(self.board))
+        self.assertIn('its commits change src/brickyard/x.py. Put', out)
+        self.git('checkout', base, '--', src)
+        self.write(src.replace('.py', '.prompts.md'), 'text\n')
         code, out = self.ab('done', rid, *fields(self.board))
         self.assertEqual(code, 0, out)
         self.assertEqual(self.item(rid)['merge']['branch'], 'w/1')

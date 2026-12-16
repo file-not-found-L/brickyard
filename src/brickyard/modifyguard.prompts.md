@@ -36,7 +36,7 @@ class:
   - interface: the rest
 watch: [#refusal, "brickyard:src/brickyard/promptscope.py", "brickyard:src/brickyard/board.py#Board.grant"]
 
-[brickyard modify guard] {ids} may change only prompts (`modify: prompts`: this plan's skills/; in the brickyard code {files} and {program}), so this write to {path} is refused: {where}. Do not get around it with a shell command or a script. If the prompt cannot be right without it, ask the user (`ab post --to user --kind request --needs-changes …`: the file, what, why); an answer with Allow changes lifts this limit.
+[brickyard modify guard] {ids} may change only prompts (`modify: prompts`: this plan's skills/; in the brickyard code {files}), so this write to {path} is refused: {where}. Do not get around it with a shell command or a script. If the prompt cannot be right without it, ask the user (`ab post --to user --kind request --needs-changes …`: the file, what, why); an answer with Allow changes lifts this limit.
 
 @@ refusal.where-kept
 class: interface
