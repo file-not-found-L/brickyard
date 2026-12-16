@@ -3,8 +3,11 @@ core.Tick sharing its state; helpers and constants from core_lib, never from cor
 (R11695). The Quote-to-a-warm-session step (6b, R4353) is gone (R12617): a Quote always gets a fresh instance."""
 from ..board import picked_option
 from ..handoff import handoffs, held_claims, write_handoff
+from ..prompttext import texts
 from . import briefs, worktrees
 from .core_lib import _posix, plan_dir_for
+
+TEXT = texts(__file__)
 
 
 class HandoverSteps:
@@ -20,7 +23,7 @@ class HandoverSteps:
         (R299). The % of the window threshold is gone (R4530): on a 1M window it never came before the tokens."""
         tok = self.pol.get('rotate_at_tokens')
         if tok and (rec.get('context_tokens') or 0) >= tok:
-            return f'context {rec["context_tokens"] / 1000:.0f}k tokens >= {tok / 1000:.0f}k'
+            return TEXT('rotate.over-threshold', used=f'{rec["context_tokens"] / 1000:.0f}', limit=f'{tok / 1000:.0f}')
         return ''
 
     def deliver(self, rec, lines):
@@ -32,12 +35,10 @@ class HandoverSteps:
         it = self.regranted(rec)
         if it:      # R3556: it has no worktree and its item may modify now: a successor with one goes on
             return self.hand_on(rec, [self.GRANTED_LINE.format(id=it['id'])] + list(lines),
-                                f'{it["id"]} was authorized to modify and this instance has no worktree',
-                                'its item was authorized after it started without a worktree, so it was not woken')
+                                TEXT('granted.why', id=it["id"]), TEXT('granted.not-woken'))
         return self.send(rec, 'wake', briefs.wake_text(self.cmds, self.board_root, wl, lines, self.held(rec)))
 
-    GRANTED_LINE = ('the user authorized {id} (`modify: yes`): you have a worktree, your predecessor had none and '
-                    'changed nothing; make the change {id} asks for or proposed')
+    GRANTED_LINE = TEXT('granted.line')
 
     def authorizations(self):
         """R3556: the user authorized (Board.grant: an answer to its question sent with Allow changes, R7096) an item whose instance was
@@ -55,8 +56,7 @@ class HandoverSteps:
             if not rec['turn'].get('running') and self.slots() <= 0:
                 continue        # next tick
             self.hand_on(rec, [self.GRANTED_LINE.format(id=it['id'])],
-                         f'{it["id"]} was authorized to modify and this instance has no worktree',
-                         'its item was authorized after it started without a worktree')
+                         TEXT('granted.why', id=it["id"]), TEXT('granted.note'))
 
     def hand_on(self, rec, lines, why, note):
         """The daemon writes the hand-off for an idle instance (its claims released, `lines` as the open
@@ -69,10 +69,8 @@ class HandoverSteps:
             rec['turn'] = dict(rec['turn'], running=True)   # in-memory only, as send(): one action per dry tick
             return True
         held = [i['id'] for i in held_claims(self.board, rec['id'], self.items)]
-        doing = (f'(written by the daemon: {note}) it held {", ".join(held)}' if held else
-                 f'(written by the daemon: {note})')
-        nxt = ('continue the released item(s): `ab show <id>` (its notes and thread carry the state), then handle '
-               'the open threads' if held else 'handle the open threads: the wake your predecessor would have got')
+        doing = TEXT('hand-on.doing', note=note, held=held, ids=", ".join(held))
+        nxt = TEXT('hand-on.next', held=held)
         # R14733: a member's executor keeps the claims; successor() moves them to the new instance (never open)
         ho = write_handoff(self.board, wl, rec['id'], doing, nxt, threads=lines, notes=why,
                            plan_dir=_posix(plan_dir_for(self.family_dir, wl)), release=not self.member_exec, moves=self.member_exec)
@@ -120,7 +118,7 @@ class HandoverSteps:
                 rec['rotate_attempts'] += 1
                 self.send(rec, 'rotate', briefs.rotate_text(self.cmds, self.board_root, wl,
                                                             _posix(plan_dir_for(self.family_dir, wl)),
-                                                            self.over_threshold(rec) or 'its context is large'))
+                                                            self.over_threshold(rec) or TEXT('rotate.large')))
                 continue
             self.successor(rec, ho)
 
