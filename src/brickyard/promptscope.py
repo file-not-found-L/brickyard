@@ -16,12 +16,13 @@ import os
 
 from . import promptscan, prompttext
 
+TEXT = prompttext.texts(__file__)
 PROMPTS = 'prompts'                              # the card's `modify` value
 RULES_DIR = 'src/brickyard/actionrules'          # the rules every family shares
 PROMPT_FILES = (RULES_DIR + '/*/*/RULE.md',      # text and trigger are one file
                 '*' + prompttext.EXT,            # R17242: the program's words (prompttext.py)
                 promptscan.INDEX)                # which texts of the program are prompts, the code each depends on
-PROGRAM = 'the words of the prompts in the program\'s code (`ab plan prompts <plan>` lists them)'
+PROGRAM = TEXT('program')
 TEST_FILES = ('tests/*',)
 
 
