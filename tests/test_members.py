@@ -685,13 +685,13 @@ class CooperateTest(ServerBase):
 
     def test_owner_endpoints_refuse_remote(self):
         tok = members.add(self.fdir, 'alice')
-        for h in (FWD, dict(FWD, Authorization='Bearer ' + tok)):
-            self.assertEqual(self.c.get('/api/cooperate', headers=h)[0], 403)
-            self.assertEqual(self.c.post('/api/cooperate', {'op': 'enable'}, headers=h)[0], 403)
-            self.assertEqual(self.c.get('/api/own_devices', headers=h)[0], 403)        # R16743
-            self.assertEqual(self.c.post('/api/own_devices', {'op': 'enable'}, headers=h)[0], 403)
-        self.assertFalse(members.own_devices(self.fdir)['enabled'])
+        for h, want in ((FWD, 401), (dict(FWD, Authorization='Bearer ' + tok), 403)):
+            self.assertEqual(self.c.get('/api/cooperate', headers=h)[0], want)
+            self.assertEqual(self.c.post('/api/cooperate', {'op': 'enable'}, headers=h)[0], want)
+            self.assertEqual(self.c.get("/api/own_devices", headers=h)[0], want)        # R16743
+            self.assertEqual(self.c.post("/api/own_devices", {"op": "enable"}, headers=h)[0], want)
         self.assertFalse(members._coop(self.fdir)['enabled'])
+        self.assertFalse(members.own_devices(self.fdir)["enabled"])
         self.assertEqual(self.claim('q' * 24)[1]['state'], 'unknown')
 
     def test_own_devices_switch_records_the_wish(self):
@@ -1365,7 +1365,7 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertEqual(self.joining(op='apply', code='ABCD2345', name='bob', url='http://host.example')[0], 400)
         # remote callers may not use the applicant's endpoint, even with a member token
         tok = members.add(self.jdir, 'alice')
-        for h in (FWD, dict(FWD, Authorization='Bearer ' + tok)):
+        for h, want in ((FWD, 401), (dict(FWD, Authorization='Bearer ' + tok), 403)):
             self.assertIn(self.j.post('/api/joining', {'op': 'check'}, headers=h)[0], (401, 403))
         # a host that goes offline while pending: the request stays pending, with the error to show
         members._save_joining(self.jdir, {'url': 'http://127.0.0.1:9', 'name': 'bob', 'credential': 'x' * 24,

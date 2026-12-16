@@ -6,16 +6,17 @@ the console of the same home serves (ui.server.board_families).
 
 Who calls it:
 - the console: every /api/member/* request it gets (a member's runner over the Funnel address, or the owner's token
-  at loopback) is forwarded here as is (forward), with X-AB-Forwarded naming whether it came from outside; the
+  at loopback) is forwarded here as is (forward), with X-AB-Forwarded naming the way it came (reqroute.ROUTES); the
   members' configuration does not change. When the service is down the console answers the call itself with the
   same code (answer), so a member's runner never sees the service restart.
 - the owner's executor and `ab` (the next steps of R14508) on this machine, straight to the recorded port with the
   family's owner token (members.owner_token).
 
-Auth: `Authorization: Bearer <token>`: the family's owner token (members.is_owner_token) -> member = members.OWNER
-(whole board, nothing cut; refused when the console forwarded the request from outside: the owner token stays on
-this machine), else a member token (members.check), or the token of an instance this machine runs for a member
-(hostrun: `ab` calls only, held to that member's rights). The service listens on loopback only and refuses any other peer.
+Auth (`who`): `Authorization: Bearer <token>`: the family's owner token -> member = members.OWNER (whole board,
+nothing cut); another device of the owner (R16741) -> the same, but only the calls that read (DEVICE_CALLS); an
+owner's token that came another way than reqroute.TRUSTED is refused; else a member token, or the token of an instance
+this machine runs for a member (hostrun: `ab` calls only, held to that member's rights). The service listens on
+loopback only and refuses any other peer.
 Every POST needs X-AB-UI: 1, as the console's (a browser page cannot send it cross-origin without a preflight).
 
 Writes: under a per-family lock in this process, and the board's own file lock (board.lock, Board.append) across
@@ -37,13 +38,17 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import hostrun, members, memberwork
+from . import callers, hostrun, members, memberwork, reqroute
 from .board_base import BoardError
 
 from .boardview import TOOK_HEADER, VIEW_PATH, Views   # noqa: E402  R14993: the console's board views
 
 ROUTES = frozenset(memberwork.ROUTES) | {memberwork.VERSION_PATH, VIEW_PATH}
-FORWARDED = 'X-AB-Forwarded'        # the console's mark: 'remote' (from outside) or 'local'
+FORWARDED = 'X-AB-Forwarded'        # the console's mark: the way the request came in (reqroute.ROUTES)
+# R16741: what another device of the owner may call here: reads. It posts and answers through the console's own routes;
+# the rest (claim, done, `call`: any Board method) is the work of this computer's daemon and `ab`.
+DEVICE_CALLS = frozenset({VIEW_PATH, memberwork.VERSION_PATH, '/api/member/watch', '/api/member/list',
+                          '/api/member/items', '/api/member/show'})
 MAX_BODY = 4 << 20
 CODE_LOOK_S = 30.0
 FORWARD_TIMEOUT_S = memberwork.HOLD_MAX_S + 20      # a held cards/items call answers within HOLD_MAX_S
@@ -100,19 +105,20 @@ def write_record(fdir, host, port, launcher_pid=None):
 
 # ---------------------------------------------------------------- the calls (the service's and the console's fallback)
 
-def who(fdir, token, forwarded_remote):
-    """-> members.OWNER or the member name of `token` on family `fdir`; MemberError 401/403 otherwise."""
+def who(fdir, token, route, path=VIEW_PATH):
+    """-> members.OWNER or the member name of `token` on family `fdir` for a call of `path` that came in by `route`
+    (reqroute.ROUTES); MemberError 401/403 otherwise."""
     if not token:
         raise members.MemberError('the board service needs Authorization: Bearer <owner or member token>', 401)
-    if members.is_owner_token(fdir, token):
-        if forwarded_remote:
-            raise members.MemberError('the owner token works on the owner\'s machine only, not over the shared '
-                                      'address', 403)
+    it = callers.identify((fdir,), token, route)
+    if it['role'] == 'owner':
+        if not it['local'] and path not in DEVICE_CALLS:
+            raise members.MemberError('this call is for the owner\'s computer only (another device uses the console\'s '
+                                      'own routes)', 403)
         return members.OWNER
-    name = members.check(fdir, token)
-    if not name:
+    if it['role'] != 'member':
         raise members.MemberError('not a member of that board (unknown, expired or revoked token)', 401)
-    return name
+    return it['person']
 
 
 def answer(path, fdir, member, body, lock, family=None):
@@ -166,9 +172,9 @@ class Service:
         with self._guard:
             return self._locks.setdefault(key, threading.Lock())
 
-    def hostrun_call(self, path, fdir, token, body, remote):
+    def hostrun_call(self, path, fdir, token, body, route):
         """R16744: a call of an instance that works a member's card on this machine: hostrun.call, nothing else."""
-        cred = None if remote else hostrun.identify(fdir, token)
+        cred = None if route != 'local' else hostrun.identify(fdir, token)
         if not cred:
             raise members.MemberError('not a live instance of this board', 401)
         if path != '/api/member/call':
@@ -193,11 +199,11 @@ class Service:
         family = body.get('family') or {k: v[0] for k, v in parse_qs(query or '').items()}.get('family')
         try:
             fdir = self.family_dir(family)
-            remote = (headers.get(FORWARDED) or '').lower() == 'remote'
+            route = reqroute.forwarded(headers.get(FORWARDED))
             token = members.bearer(headers.get('Authorization'))
             if hostrun.is_token(token):
-                return 200, {'value': jsonable(self.hostrun_call(path, fdir, token, body, remote)), 'ok': True}
-            member = who(fdir, token, remote)
+                return 200, {'value': jsonable(self.hostrun_call(path, fdir, token, body, route)), 'ok': True}
+            member = who(fdir, token, route, path)
             if path == VIEW_PATH:
                 res = self.views.answer(fdir, member, body)
                 if res.get('unchanged'):
@@ -274,14 +280,14 @@ def make_server(home, host='127.0.0.1', port=0, families=None):
 
 # ---------------------------------------------------------------- the console's side
 
-def forward(fdir, path, query, headers, raw, remote, timeout=FORWARD_TIMEOUT_S):
-    """In the console: send one /api/member/* call to the recorded board service of home `fdir`. -> (code, bytes)
-    of its reply, or None when no service is recorded or it cannot be reached (the console then answers itself)."""
+def forward(fdir, path, query, headers, raw, route, timeout=FORWARD_TIMEOUT_S):
+    """In the console: send one /api/member/* call that came in by `route` to the recorded board service of home
+    `fdir`. -> (code, bytes) of its reply, or None when no service is recorded or it cannot be reached."""
     import http.client
     rec = read_record(fdir)
     if not rec:
         return None
-    hdrs = {'Content-Type': 'application/json', FORWARDED: 'remote' if remote else 'local'}
+    hdrs = {'Content-Type': 'application/json', FORWARDED: route}
     for k in ('Authorization', 'X-AB-UI'):
         if headers.get(k) is not None:
             hdrs[k] = headers.get(k)

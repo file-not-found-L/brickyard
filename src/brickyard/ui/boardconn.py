@@ -116,7 +116,7 @@ class Conn:
                           ensure_ascii=False).encode('utf-8')
         headers = {'Content-Type': 'application/json', 'X-AB-UI': '1',
                    'Authorization': 'Bearer ' + (token or members.owner_token(self.fdir)),
-                   'X-AB-Forwarded': 'remote' if remote else 'local'}
+                   'X-AB-Forwarded': 'other' if remote else 'local'}      # reqroute.ROUTES; only an owner's token cares
         conn = http.client.HTTPConnection('127.0.0.1', int(rec['port']), timeout=TIMEOUT_S)
         try:
             conn.request('POST', path, body=data, headers=headers)
@@ -146,7 +146,7 @@ class Conn:
             body['etag'] = etag
         if boardclient.inproc():
             from ..boardsvc import who
-            member = who(self.fdir, token, remote) if token else members.OWNER
+            member = who(self.fdir, token, 'other' if remote else 'local') if token else members.OWNER
             got = self._local_views().view(member, _wire(body))
             tag, value, now = got
             if what == 'state':

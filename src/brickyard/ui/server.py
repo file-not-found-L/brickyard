@@ -67,12 +67,22 @@ POSTs must carry the header `X-AB-UI: 1` and a JSON body (a web page on another 
 that without a CORS preflight, which this server never answers), and every request's Host must be a
 loopback name or the bound host (DNS-rebinding guard).
 
-R8369 (members, step 1 of R8195): a request that came through a tunnel or proxy, or from another machine
-(is_remote: a proxy header, a non-loopback peer or Host) is a member's: it needs `Authorization: Bearer <token>`
-of a member of the family it names (brickyard.members), and may only use MEMBER_GET / MEMBER_POST (the queue:
-read cards, post, quote, answer, mark read). Settings, accounts, power, instances, rewind and family admin stay
-the owner's (loopback). The page files are served to anyone (public code); what a member posts or answers
-carries `member=<name>` in its trigger record.
+Who may do what (R16741, R16611-14; brickyard.callers): only the request's `Authorization: Bearer <token>` says, never
+where it came from. Without a token there are the page files (public code), the join calls (JOIN_PUBLIC) and the
+hand-over below; everything else is 401.
+- this computer's own token (_runtime/owner.token of a family served here): everything;
+- another device of the owner (role `owner`): all an owner sees, and the cards and conversations (DEVICE_POST);
+  every other POST, and the GETs of LOCAL_GET, are for this computer only (403). A route added later is too, until it
+  is listed in DEVICE_POST. Good for every family served here, whichever one it was let into;
+- a member of the family named (R8369): MEMBER_GET / MEMBER_POST (the queue: read cards, post, quote, answer, mark
+  read); what they post or answer carries `member=<name>` in its trigger record;
+- an executor: nothing here.
+An owner's token is refused unless it came at this computer or over the tailnet (reqroute.TRUSTED).
+POST /api/local_token  {} -> {token}: this computer's own token for a page opened at this computer, so the user never
+                      types one (R16611-11): only as callers.may_hand_over allows. The page keeps it in memory.
+A page from before this rule sends no token and knows nothing of it. While it is open across the restart onto this
+code its two reads are answered so that it reloads itself with what is typed kept (_old_page).
+/api/state says who it answers in the header X-AB-Me: local | owner | member.
 
 R8635-1 (Cooperate, plan R8524; brickyard.members):
 GET  /api/own_devices  owner only, R16743: the "My devices" switch, one for this machine (members.own_devices_status):
@@ -156,8 +166,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import boardclient, boardsvc, boardview, gitserve, identity, members, memberhome, memberwork, \
-    reqroute, wakeup
+from .. import (boardclient, boardsvc, boardview, callers, gitserve, identity, members, memberhome, memberwork,
+                reqroute, wakeup)
 from ..board import ITEM_ID_RE, BoardError, reader_of, split_family_id
 from ..control.common import is_family, paths
 from ..daemon.registry import runtime_dir
@@ -176,20 +186,27 @@ STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.
 # told (ui/push.py) that the files changed, and a floor would hand it the state from before that change.
 STATE_MAX_AGE = 5.0
 PEEK_WORKERS = 3   # R15248: Families.peeks' calls to the board service side by side (its listen queue holds 5)
-LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
 MEMBER_GET = {'/api/state', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
               '/api/workloads', '/api/events'}
 MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
+# R16741 (R16611-10): what another device of the owner may do: work on cards, talk to the instances. Every other POST
+# (credentials, sharing, settings, approvals, families, power, files of this computer) is for this computer only.
+DEVICE_POST = MEMBER_POST | {'/api/route', '/api/cancel', '/api/rewind', '/api/rewind_read', '/api/attach',
+                             '/api/stop', '/api/clear', '/api/manual', '/api/reflect'}
+LOCAL_GET = {'/api/cooperate', '/api/own_devices'}
+LOCAL_ONLY = 'only at the computer this console runs on (not from another device)'
+HAND_OVER = '/api/local_token'
+PAGE_MARK = 'X-AB-Page'      # sent by a page that knows tokens: never taken for an old page (_old_page)
+OLD_PAGE_EVERY_S = 3.0
+NEED_TOKEN = 'this console needs a token: reload the page (F5); in VS Code update the Brickyard extension'
 # R9163 (R9045-1): a member's runner works its cards here (brickyard.memberwork). R14782: forwarded to the board
-# service (brickyard.boardsvc, answered here while it is down); a member token, or the owner token at loopback (the
-# owner without a token still gets 403). The owner assigns a card with POST /api/assign {id, member}.
+# service (brickyard.boardsvc, answered here while it is down); a member token, or an owner's (reqroute.TRUSTED).
+# The owner assigns a card with POST /api/assign {id, member}.
 MEMBER_RUNNER = set(boardsvc.ROUTES)     # R14993: with /api/member/view (boardview), the service's alone
-# R8635-1: the Cooperate calls anyone may make without a token (the join code / credential / approval is the check),
-# and the owner's Cooperate controls, refused to any remote caller (403) even with a member token
+# R8635-1: the Cooperate calls anyone may make without a token (the join code / credential / approval is the check)
 JOIN_PUBLIC = {'/api/join/info', '/api/join/apply', '/api/join/claim'}
 JOIN_MAX_BODY = 4096
 RUNNER_VIEWS = {'/api/runner/sessions', '/api/runner/attach', '/api/runner/steps'}   # R14736
-OWNER_ONLY = {'/api/cooperate', '/api/own_devices', '/api/runner'} | RUNNER_VIEWS
 MAX_BODY = 48 << 20   # headroom for base64 image attachments on /api/submit & /api/quote (R2820, R2855); plain actions are tiny
 CODE_HTTP = {2: 400, 3: 409, 4: 404}
 CTYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}   # not the OS registry
@@ -777,11 +794,8 @@ def make_handler(fams):
             pass
 
         # ---------------------------------------------------------------- plumbing
-        def _host_ok(self):
-            host = (self.headers.get('Host') or '').strip().lower()
-            name = host.rsplit(':', 1)[0] if not host.endswith(']') else host
-            bound = self.server.server_address[0]
-            return name in LOOPBACK or name == str(bound).lower()
+        def _peer(self):
+            return self.client_address[0] if self.client_address else ''
 
         def _machine_dir(self, app):
             """R16743: where a setting of the whole computer is read and set from this page: its family, or the
@@ -792,29 +806,71 @@ def make_handler(fams):
                 os.path.normcase(os.path.dirname(os.path.abspath(home)))
             return app.fdir if beside else home
 
-        def _via(self):
-            """R16742: which way this request came in (reqroute.way_in): local | tailnet | public | other."""
-            return reqroute.way_in(self.headers, self.client_address[0] if self.client_address else '',
-                                   self._host_ok())
+        def _route(self):
+            """The way this request came in (reqroute.way_in): it bounds an owner's token, it gives nothing."""
+            return reqroute.way_in(self.headers, self._peer())
 
-        def _is_remote(self):
-            """R8369: not the owner at this machine: a proxy/tunnel header, a peer that is not loopback, or a Host
-            that is not loopback / the bound host (Tailscale Funnel connects from 127.0.0.1 with the public Host)."""
-            return self._via() != 'local'
-
-        def _member(self, family):
-            """R8369: -> (member name, None) or (None, (http code, message)) for a remote request."""
-            token = members.bearer(self.headers.get('Authorization'))
+        def _who(self, family):
+            """R16741: who this request's token is, for family `family` -> members.identify's {person, device, role,
+            id, local}; MemberError 401/403 (callers.identify). A member's token is looked up in that family; an
+            owner's in all of them: the owner is the same person on each, and so is this computer."""
+            token = self._token()
             if not token:
-                return None, (401, 'a remote request needs Authorization: Bearer <member token>')
+                raise members.MemberError(NEED_TOKEN, 401)
+
+            def dirs():
+                owner = token.startswith(members.OWNER_PREFIX)
+                try:
+                    yield fams.get((sharedproxy.local_of(family) if owner else None) or family).fdir
+                except BoardError:        # no such family: an owner hears that from the route itself (404)
+                    pass
+                if owner:
+                    for _, d in fams.listing():
+                        yield d
+            return callers.identify(dirs(), token, self._route())
+
+        def _old_page(self, u, q):
+            """R16741 (R16611-11): a page that was open before this console ran token-only code reads without a token
+            for ever: its script has no hand-over. Its two reads get an answer (of nothing but this console's
+            version) that makes that script reload itself when the user is idle, typed text kept (its liveState /
+            maybeReload / saveDrafts): the stream says hello and then `changed` now and then; the first state read
+            gives the new page version with a `families` its render() stops at before it touches the columns; the
+            later ones are 304, on which it looks whether it may reload. -> True when answered.
+            Only a browser's own same-origin read at this computer; a page that knows tokens sends PAGE_MARK."""
+            if (u.path not in ('/api/state', '/api/events') or self._token() or self.headers.get(PAGE_MARK)
+                    or self.headers.get('Sec-Fetch-Site') != 'same-origin' or self._route() != 'local'):
+                return False
+            if u.path == '/api/state':
+                tag = f'"reload-{ui_version()}"'
+                same = self.headers.get('If-None-Match') == tag
+                body = {'family': q.get('family') or 'brickyard', 'now': time.time(), 'families': 1,
+                        'console': {'boot': BOOT, 'ui': ui_version(), 'stale': False}}
+                self._send(304 if same else 200, b'' if same else body, etag=tag)
+                return True
+            self._stream_head()
+            push = getattr(self.server, 'push', None)
             try:
-                app = fams.get(family)
-            except BoardError:
-                return None, (401, 'not a member of that board')
-            name = members.check(app.fdir, token)
-            if not name:
-                return None, (401, 'not a member of that board (unknown, expired or revoked token)')
-            return name, None
+                self._stream_line({'hello': BOOT})
+                while not (push is not None and push.closed):
+                    time.sleep(OLD_PAGE_EVERY_S)
+                    self._stream_line({'changed': True})
+                self._stream_line({'restart': True})
+            except OSError:               # the page has reloaded
+                pass
+            return True
+
+        def _hand_over(self):
+            """POST /api/local_token (module doc)."""
+            if not callers.may_hand_over(self.headers, self._peer()):
+                return self._refuse('this computer\'s token goes only to the console\'s own page opened on it')
+            self.close_connection = True          # no body is expected: none is read
+            self._send(200, {'ok': True, 'token': members.owner_token(fams.home.fdir)})
+
+        def _still(self, who):
+            """Is the token `who` came from still usable: an open stream of a revoked device ends at its next line."""
+            if who['local']:
+                return True
+            return any((members.identify(d, self._token()) or {}).get('id') == who['id'] for _, d in fams.listing())
 
         def _send(self, code, body, ctype='application/json; charset=utf-8', etag=None, headers=None):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
@@ -860,15 +916,17 @@ def make_handler(fams):
             def refuse(msg, code=403):
                 self.close_connection = True      # a refused body (a chunked push) is not read off
                 self._send(code, (msg + '\n').encode('utf-8'), 'text/plain; charset=utf-8')
-            if not self._is_remote():
-                return refuse('the git service is for members: it needs a member token over the shared address')
             got = gitserve.parse(u.path)
             if not got:
                 return refuse('not found', 404)
             family, which, tail = got
-            member, err = self._member(family)
-            if err:   # 403, not 401: a 401 makes git ask a credential helper (a login window on Windows)
-                return refuse(err[1])
+            try:   # 403, not 401: a 401 makes git ask a credential helper (a login window on Windows)
+                who = self._who(family)
+            except members.MemberError as e:
+                return refuse(str(e))
+            if who['role'] != 'member':
+                return refuse('the git service is for members: it needs a member token')
+            member = who['person']
             try:
                 app = fams.get(family)
 
@@ -889,41 +947,42 @@ def make_handler(fams):
             if u.path.startswith(gitserve.PREFIX):
                 return self._git(u)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
-            member = None
-            if self._is_remote():   # R8369
-                if u.path in STATIC_FILES:
-                    return self._static(STATIC_FILES[u.path])
-                if u.path in OWNER_ONLY:
-                    return self._err(403, 'not open to members (the board owner only)')
-                member, err = self._member(q.get('family'))
-                if err:
-                    return self._err(*err)
-                if u.path not in MEMBER_GET:
-                    return self._err(403, 'not open to members (the board owner only)')
-            elif not self._host_ok():
-                return self._err(403, 'bad Host header')
             if u.path in STATIC_FILES:
                 return self._static(STATIC_FILES[u.path])
+            if self._old_page(u, q):
+                return
+            try:   # R16741: the token alone says who this is
+                who = self._who(q.get('family'))
+            except members.MemberError as e:
+                return self._err(e.http, str(e))
+            member = None
+            if who['role'] != 'owner':
+                if who['role'] != 'member' or u.path not in MEMBER_GET:
+                    return self._err(403, 'not open to members (the board owner only)')
+                member = who['person']
+            elif not who['local'] and u.path in LOCAL_GET:
+                return self._err(403, LOCAL_ONLY)
+            me = {'X-AB-Me': 'member' if member else 'local' if who['local'] else 'owner'}
             if u.path in RUNNER_VIEWS:   # R14736: this machine's executor folder, never a family's or the host's
                 return self._guard(lambda: self._send(200, self._runner_view(u.path, q)))
             if u.path == '/api/events':   # R14211: before the shared forward (R14997: push subscribes to the host)
-                return self._events(q.get('family'), u.query, member)
+                return self._events(q.get('family'), u.query, member, who)
             if not member and sharedproxy.local_of(q.get('family')):   # R10564-2: the joined host's board
-                return self._shared('GET', u, q.get('family'), MEMBER_GET)
+                return self._shared('GET', u, q.get('family'), MEMBER_GET, me=me)
             if u.path == '/api/state':   # R1220: ETag / 304, cached for conditional polls
 
                 def state():
                     if member:
                         tag, body = fams.member_state_reply(fams.get(q.get('family')), member,
                                                             self.headers.get('If-None-Match'), self._token())
-                        return self._send(304 if body is None else 200, body or b'', etag=tag)
+                        return self._send(304 if body is None else 200, body or b'', etag=tag, headers=me)
                     app = fams.get(q.get('family'))
                     before = app.took
                     tag, body = fams.state_reply(app, self.headers.get('If-None-Match'))
                     # R15779: a state built for this request names its parts (none: answered from the cache)
                     took = app.took if app.took is not before else {'cached': 0.0}
                     self._send(304 if body is None else 200, body or b'', etag=tag,
-                               headers={'Server-Timing': boardview.server_timing(took)})
+                               headers=dict(me, **{'Server-Timing': boardview.server_timing(took)}))
                 return self._guard(state)
             if u.path == '/api/runner':   # R10582: this machine's runner, whatever family the page shows
                 return self._guard(lambda: self._send(200, memberhome.console_status()))
@@ -959,7 +1018,22 @@ def make_handler(fams):
             if hook:
                 hook()
 
-        def _events(self, key, query, member=None):
+        def _stream_head(self):
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Accel-Buffering', 'no')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+
+        def _stream_line(self, msg):
+            data = b'data: ' + json.dumps(msg).encode('utf-8') + b'\n\n'
+            self.wfile.write(b'%x\r\n%s\r\n' % (len(data), data))
+            self.wfile.flush()
+
+        def _events(self, key, query, member=None, who=None):
             """R14211: GET /api/events, the page's change stream (ui/push.py), chunked until either side ends it.
             R14997: Push.stream subscribes to the family's board service (a shared key: the host's) and writes
             `hello` only once it answered. R14225: the stream also carries this reader's {needs_you, power}
@@ -975,21 +1049,14 @@ def make_handler(fams):
                 return self._err(code, str(e))
             if push is None:
                 return self._err(503, 'this console has no change stream')
-            self.close_connection = True
-            self.send_response(200)
-            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('X-Accel-Buffering', 'no')
-            self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Transfer-Encoding', 'chunked')
-            self.end_headers()
+            self._stream_head()
             if self.command == 'HEAD':
                 return
 
             def write(msg):
-                data = b'data: ' + json.dumps(msg).encode('utf-8') + b'\n\n'
-                self.wfile.write(b'%x\r\n%s\r\n' % (len(data), data))
-                self.wfile.flush()
+                if not self._still(who):   # R16741: revoked meanwhile
+                    raise ConnectionError('this token no longer works')
+                self._stream_line(msg)
             token = self._token()
             summary = None if sharedproxy.local_of(key) else (lambda: fams.board_summary(app, member, token))
             push.stream(key, write, fdir, query, summary)
@@ -999,7 +1066,7 @@ def make_handler(fams):
             except OSError:
                 pass
 
-        def _shared(self, method, u, key, allowed, body=None):
+        def _shared(self, method, u, key, allowed, body=None, me=None):
             """R10564-2: the owner of this console looks at the board it joined (key = sharedproxy shared key),
             with the member token kept here; any other route is refused here and nothing goes out.
             R15247: a read is the host's board service view through the board connection (boardconn.HostConn,
@@ -1013,7 +1080,7 @@ def make_handler(fams):
                 fdir = fams.get(sharedproxy.local_of(key)).fdir
                 if method == 'GET' and u.path == '/api/state':   # R10564-3: this console's picker list in it
                     tag, data = fams.shared_state(key, fdir, self.headers.get('If-None-Match'))
-                    return self._send(304 if data is None else 200, data or b'', etag=tag)
+                    return self._send(304 if data is None else 200, data or b'', etag=tag, headers=me)
                 if method == 'GET':
                     q = {k: v[0] for k, v in parse_qs(u.query).items()}
                     return self._send(200, fams.shared_view(fdir, u.path, q))
@@ -1176,7 +1243,7 @@ def make_handler(fams):
             url}. The family is the one whose code matches (apply) or that holds the credential (claim), among the
             families this console serves. R16742: over the tailnet no code is needed: the family is then the one
             named, else this console's own. info {} -> {via, code_needed}: what the registration page must ask."""
-            via = self._via()
+            via = self._route()
             if path == '/api/join/info':
                 return {'via': via, 'code_needed': members.needs_code(via)}
             fam_dirs = [(n, d) for n, d in fams.listing()]
@@ -1210,27 +1277,22 @@ def make_handler(fams):
                 return dict(res, family=n, url=members.PUBLIC_URL)
             return {'state': 'unknown', 'url': members.PUBLIC_URL}
 
-        def _board_call(self, u, remote):
+        def _board_call(self, u):
             """R14782: /api/member/* goes to the board service (brickyard.boardsvc, its own process) as is, with
-            X-AB-Forwarded naming a caller from outside; when no service is recorded or it cannot be reached: 503
+            X-AB-Forwarded naming the way it came in; when no service is recorded or it cannot be reached: 503
             (R14994: the console neither reads nor writes the board itself; only AB_BOARD_TRANSPORT=inproc, the
             tests, answers here with the service's code, under this console's family lock). The caller needs a
-            token: a member's (remote, as before) or the family's owner token (loopback only)."""
-            token = members.bearer(self.headers.get('Authorization'))
-            if not remote and not self._host_ok():
-                return self._refuse('bad Host header')
+            token: a member's or the family's owner token (boardsvc.who decides)."""
+            token, route = self._token(), self._route()
             if not token:
-                if remote:
-                    return self._refuse('a remote request needs Authorization: Bearer <member token>', 401)
-                return self._refuse('a board call: it needs a member token over the shared address, or the '
-                                    'owner token (_runtime/owner.token) on this machine')
+                return self._refuse('a board call needs Authorization: Bearer <member or owner token>', 401)
             if self.headers.get('X-AB-UI') != '1':
                 return self._refuse('missing X-AB-UI header')
             n = int(self.headers.get('Content-Length') or 0)
             if n > MAX_BODY:
                 return self._refuse('body too large', 413)
             raw = self.rfile.read(n) if n else b''
-            got = boardsvc.forward(fams.home.fdir, u.path, u.query, self.headers, raw, remote)
+            got = boardsvc.forward(fams.home.fdir, u.path, u.query, self.headers, raw, route)
             if got is not None:
                 return self._send(got[0], got[1])
             if u.path == boardview.VIEW_PATH and not boardclient.inproc():   # R14993: the service's alone
@@ -1252,7 +1314,7 @@ def make_handler(fams):
                     app = fams.get(family)
                 except BoardError:
                     raise members.MemberError('not a member of that board', 401)
-                member = boardsvc.who(app.fdir, token, remote)
+                member = boardsvc.who(app.fdir, token, route, u.path)
                 if u.path == boardview.VIEW_PATH:     # R14997: inproc (tests) only, the service's views code
                     tag, value, now = app.conn()._local_views().view(member, body)
                     if value is None:
@@ -1263,14 +1325,10 @@ def make_handler(fams):
             return self._guard(here)
 
         def do_POST(self):
-            remote = self._is_remote()   # R8369
-            member = None
             u = urlsplit(self.path)
             if u.path.startswith(gitserve.PREFIX):
                 return self._git(u)
-            if u.path in JOIN_PUBLIC:   # R8635-1: no token, owner or not; small bodies only
-                if not remote and not self._host_ok():
-                    return self._refuse('bad Host header')
+            if u.path in JOIN_PUBLIC:   # R8635-1: no token; small bodies only
                 if self.headers.get('X-AB-UI') != '1':
                     return self._refuse('missing X-AB-UI header')
                 n = int(self.headers.get('Content-Length') or 0)
@@ -1283,17 +1341,19 @@ def make_handler(fams):
                 except ValueError:
                     return self._err(400, 'body must be a JSON object')
                 return self._guard(lambda: self._send(200, dict(self._join(u.path, body), ok=True)))
+            if u.path == HAND_OVER:
+                return self._hand_over()
             if u.path in MEMBER_RUNNER:   # R14782: the board service's calls
-                return self._board_call(u, remote)
-            if remote and u.path in OWNER_ONLY:
+                return self._board_call(u)
+            token = self._token()       # R16741: what its kind already rules out is refused before the body is read
+            if not token:
+                return self._refuse(NEED_TOKEN, 401)
+            try:
+                callers.refuse_owner_route(token, self._route())
+            except members.MemberError as e:
+                return self._refuse(str(e), e.http)
+            if not token.startswith(members.OWNER_PREFIX) and u.path not in MEMBER_POST:
                 return self._refuse('not open to members (the board owner only)')
-            if remote:
-                if not members.bearer(self.headers.get('Authorization')):
-                    return self._refuse('a remote request needs Authorization: Bearer <member token>', 401)
-                if u.path not in MEMBER_POST:
-                    return self._refuse('not open to members (the board owner only)')
-            elif not self._host_ok():
-                return self._refuse('bad Host header')
             if self.headers.get('X-AB-UI') != '1':
                 return self._refuse('missing X-AB-UI header')
             n = int(self.headers.get('Content-Length') or 0)
@@ -1306,17 +1366,22 @@ def make_handler(fams):
                     raise ValueError
             except ValueError:
                 return self._err(400, 'body must be a JSON object')
-            if remote:
-                member, err = self._member(body.get('family') or
-                                           {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
-                if err:
-                    return self._err(*err)
+            key = body.get('family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family')
+            try:
+                who = self._who(key)
+            except members.MemberError as e:
+                return self._err(e.http, str(e))
+            member = who['person'] if who['role'] == 'member' else None
+            if not member and who['role'] != 'owner':
+                return self._err(403, 'not open to an executor')
+            if who['role'] == 'owner' and not who['local'] and u.path not in DEVICE_POST:
+                return self._err(403, LOCAL_ONLY)
+            if member:
                 tr = body.get('trigger')   # R8369: who sent it, kept on the board event (actions.TRIGGER_KEYS)
                 body['trigger'] = dict(tr if isinstance(tr, dict) else {}, member=member)
             else:
                 if isinstance(body.get('trigger'), dict):
                     body['trigger'].pop('member', None)   # only the server names a member
-                key = body.get('family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family')
                 if sharedproxy.local_of(key):   # R10564-2: the joined host's board; the host names the member
                     return self._shared('POST', u, key, MEMBER_POST, body)
             g = body.get
@@ -1417,6 +1482,7 @@ def make_server(family_dir, host='127.0.0.1', port=8765, runtime=None, runtime_e
     from .push import Push
     app = App(family_dir, runtime, runtime_error, now)
     fams = Families(app, family_factory)
+    members.owner_token(app.fdir)         # R16741: this computer's token is there before anyone asks (the page, VS Code)
     srv = ConsoleServer((host, port), make_handler(fams))
     srv.daemon_threads = True
     srv.git_slots = gitserve.slots()      # R13206: this server's git transfers, not the process's

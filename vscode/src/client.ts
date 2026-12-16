@@ -9,8 +9,15 @@ export class ConsoleError extends Error {
 }
 
 export class ConsoleClient {
-  /** base = http://127.0.0.1:<port>/ ; family = the name passed as ?family= (the console's home when empty) */
-  constructor(readonly base: string, readonly family?: string) {}
+  /** base = http://127.0.0.1:<port>/ ; family = the name passed as ?family= (the console's home when empty);
+   * token = this computer's own token (files.ownerToken) */
+  constructor(readonly base: string, readonly family?: string, private readonly token: () => string | undefined = () => undefined) {}
+
+  /** R16741: the console goes by the token only; read again for each call, so one made after a restart is found. */
+  private auth(): Record<string, string> {
+    const t = this.token();
+    return t ? { Authorization: `Bearer ${t}` } : {};
+  }
 
   url(p: string, query: Record<string, string> = {}): string {
     const u = new URL(p.replace(/^\//, ''), this.base);
@@ -47,7 +54,7 @@ export class ConsoleClient {
       over = true;
       onEnd(why);
     };
-    const req = http.request(this.url('/api/events'), { method: 'GET', headers: { Accept: 'text/event-stream' } }, (res) => {
+    const req = http.request(this.url('/api/events'), { method: 'GET', headers: { Accept: 'text/event-stream', ...this.auth() } }, (res) => {
       if (res.statusCode !== 200) {
         res.resume();
         return end(`HTTP ${res.statusCode}`);
@@ -94,7 +101,7 @@ export class ConsoleClient {
       };
       const fail = (e: unknown) => finish(() => reject(e instanceof ConsoleError ? e : new ConsoleError(String((e as any)?.message ?? e))));
       const data = body === undefined ? undefined : Buffer.from(JSON.stringify(body), 'utf-8');
-      const headers: Record<string, string | number> = { Accept: 'application/json' };
+      const headers: Record<string, string | number> = { Accept: 'application/json', ...this.auth() };
       if (method === 'POST') {
         headers['X-AB-UI'] = '1';
         headers['Content-Type'] = 'application/json';

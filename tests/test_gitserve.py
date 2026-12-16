@@ -241,7 +241,11 @@ class GitServeTest(ServerBase):
             self.assertEqual(code, want, f'{step}: {body!r}')
         auth = {'Authorization': 'Bearer ' + self.bob, 'X-AB-Member': '1'}
         refs = '/git/fam/code/info/refs?service=git-upload-pack'
-        check('the owner', refs, {'Authorization': auth['Authorization']}, 403)
+        check('no token', refs, {}, 403)
+        check('the owner', refs, {'Authorization': 'Bearer ' + members.owner_token(self.fdir)}, 403)
+        box = members.add(self.fdir, members.OWNER, device='box', role='executor')
+        check('an executor', refs, {'Authorization': 'Bearer ' + box}, 403)
+        check('member bob at the computer itself', refs, {'Authorization': auth['Authorization']}, 200)
         check('the dumb protocol', '/git/fam/code/info/refs', auth, 403)
         check('a dumb file path', '/git/fam/code/objects/info/packs', auth, 404)
         check('member bob', refs, auth, 200)

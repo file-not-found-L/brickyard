@@ -255,7 +255,7 @@ class MemberHostTest(ServerBase):
         h.stopped = True
         h.save_status()
         self.assertFalse(memberhome.console_status()['running'])
-        self.assertEqual(self.c.get('/api/runner', headers={'X-Forwarded-For': '203.0.113.9'})[0], 403)
+        self.assertEqual(self.c.get('/api/runner', headers={'X-Forwarded-For': '203.0.113.9'})[0], 401)
 
     def test_console_shows_the_executors_instances_and_their_turns(self):
         """R14736 (R14532-2): the member's own console lists the instances of its executor's family folder

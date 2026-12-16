@@ -499,7 +499,7 @@ class SettingsTest(ServerBase):
         js = self.c.get('/app.js')[1]
         for s in ("api('/api/policy', { scope: S.policyScope || 'family', changes })", '{ reset: true }',
                   'worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + '
-                  'memoryHtml(s.memory, s.goal) + groups.map(',
+                  'memoryHtml(s.memory, s.goal)) + groups.map(',
                   '<option value="global"', 'Saved; applies after the daemon restarts',
                   'Saved; applies on the next tick', 'applies after daemon restart',
                   'Stored in <span class="mono">${esc(p.path)}'):

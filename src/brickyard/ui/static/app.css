@@ -410,3 +410,5 @@ details.audit.err > summary { color: var(--err); font-weight: 600; }
 .eta { color: var(--muted); font-size: 12.5px; }
 .eta.over, .eta.slow { color: var(--warn, #b7791f); }
 .eta.stuck { color: var(--err); font-weight: 600; }
+/* R16741 (R16611-10): another device of the owner: what works at the computer only (server.py DEVICE_POST) is not shown */
+html[data-me="owner"] :is(.fam-ops, .join-chip, #power .power-btn, [data-decide], [data-reconcile], [data-wtclean], button.reveal) { display: none; }

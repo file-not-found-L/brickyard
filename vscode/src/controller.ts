@@ -101,7 +101,8 @@ export class Controller implements vscode.Disposable {
     for (const rec of files.consoleCandidates(fam)) {
       if (!allowed()) break;
       if (!files.pidAlive(rec.pid)) continue;
-      const c = new ConsoleClient(`http://127.0.0.1:${rec.port}/`, rec.home.name === fam.name ? undefined : fam.name);
+      const c = new ConsoleClient(`http://127.0.0.1:${rec.port}/`, rec.home.name === fam.name ? undefined : fam.name,
+        () => files.ownerToken(rec.home));
       if (await c.ping()) return c;
     }
     return undefined;
@@ -123,7 +124,7 @@ export class Controller implements vscode.Disposable {
       await sleep(500);
       const rec = files.consoleRecord(fam);
       if (rec && (rec.started_t ?? 0) >= t0 - 2) {
-        const c = new ConsoleClient(`http://127.0.0.1:${rec.port}/`);
+        const c = new ConsoleClient(`http://127.0.0.1:${rec.port}/`, undefined, () => files.ownerToken(fam));
         if (await c.ping()) return c;
       }
     }

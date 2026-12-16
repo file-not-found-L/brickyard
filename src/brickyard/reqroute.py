@@ -1,31 +1,48 @@
-"""Which way a request reached this machine's console (R16742, shared by R16611-13 and R16611-14). It grants nothing:
-who the caller is comes from the token alone (members.identify). The way in only limits: a join request needs a
-Cooperate code unless it came over the tailnet, and an owner's token is not for the public address.
+"""Which way a request reached this machine's console (R16742, R16741; shared by R16611-13 and R16611-14). It grants
+nothing: who the caller is comes from the token alone (callers.identify). The way in only limits: a join request needs
+a Cooperate code unless it came over the tailnet, an owner's token is not for the public address, and this computer's
+own token is handed only to a page opened at this computer (callers.may_hand_over).
 
   'local'    this machine itself: a loopback peer, a loopback Host, no proxy header
   'tailnet'  Tailscale serve, from a device of the owner's Tailscale network
   'public'   Tailscale Funnel, from the internet
-  'other'    anything else (another proxy or tunnel, a direct call from another machine): treat it as 'public'
+  'other'    anything else (another proxy or tunnel, a direct call from another machine, a Host that is not this
+             computer's, as in DNS rebinding): treat it as 'public'
 
-Why Tailscale's headers can be believed (tailscale ipn/ipnlocal/serve.go, addProxyForwardedHeaders and
-addTailscaleIdentityHeaders, read 2026-12): its proxy deletes the Tailscale-* headers a client sent, sets
-`Tailscale-Funnel-Request: ?1` itself on every Funnel request, and replaces X-Forwarded-For with the one address the
-connection came from. Tailscale-User-Login is missing for tagged devices, so the address decides, not the login.
+Why Tailscale's headers can be believed (read in tailscale v1.106.4 ipn/ipnlocal/serve.go, the version installed when
+this was written; the same on main): reverseProxy.ServeHTTP rewrites every proxied request. addTailscaleIdentityHeaders
+first deletes what the client sent of Tailscale-User-Login, -User-Name, -User-Profile-Pic, -Funnel-Request and
+-Headers-Info (also spelled with `_`), then sets `Tailscale-Funnel-Request: ?1` on every Funnel request;
+addProxyForwardedHeaders replaces X-Forwarded-For with the one address the connection came from. Tailscale-User-Login
+is missing for tagged devices, so the address decides, not the login.
 """
 import ipaddress
 
+ROUTES = ('local', 'tailnet', 'public', 'other')
+TRUSTED = ('local', 'tailnet')      # where a join request needs no code, and an owner's token works
 # A tunnel (Tailscale Funnel / serve, cloudflared) or reverse proxy adds one of these; any of them = not local
-PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'X-Real-IP', 'Tailscale-Funnel-Request',
-                 'Tailscale-User-Login', 'CF-Connecting-IP',
-                 'X-AB-Member')   # R9179: a member's runner names itself remote (it then needs its token)
-FOREIGN_HEADERS = ('Forwarded', 'X-Real-IP', 'CF-Connecting-IP')    # Tailscale sets none of these
+PROXY_NAMES = {'forwarded', 'x-real-ip', 'true-client-ip',
+               'x-ab-member'}       # R9179: a member's runner names itself remote
+PROXY_PREFIXES = ('x-forwarded-', 'tailscale-', 'cf-')
+SERVE_NAMES = {'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto'}      # what Tailscale itself sets of them
 TAILNET = (ipaddress.ip_network('100.64.0.0/10'), ipaddress.ip_network('fd7a:115c:a1e0::/48'))
-TRUSTED = ('local', 'tailnet')      # where a join request needs no code and may become the owner's own device
 
 
 def is_loopback(peer):
     peer = str(peer or '')
     return peer.startswith('127.') or peer in ('::1', '::ffff:127.0.0.1')
+
+
+def is_loopback_host(host):
+    """A `Host` header that names this computer: localhost, 127.x.x.x or [::1], with or without a port."""
+    host = (host or '').strip().lower()
+    name = host if host.endswith(']') else host.rsplit(':', 1)[0]
+    if name in ('localhost', '[::1]'):
+        return True
+    try:
+        return ipaddress.IPv4Address(name).is_loopback
+    except ValueError:
+        return False
 
 
 def tailnet_addr(headers):
@@ -40,15 +57,25 @@ def tailnet_addr(headers):
     return str(a) if any(a in net for net in TAILNET) else None
 
 
-def way_in(headers, peer, host_ok):
-    """-> 'local' | 'tailnet' | 'public' | 'other' (see above). `headers`: the request's message object; `peer`: the
-    address of the connection; `host_ok`: its Host names this machine's loopback / the bound host."""
+def way_in(headers, peer):
+    """-> one of ROUTES (see above). `headers`: the request's message object; `peer`: the address of the connection."""
     if not is_loopback(peer):
         return 'other'
-    if headers.get('Tailscale-Funnel-Request') is not None:
+    names = {k.lower() for k in headers.keys()}
+    marks = {n for n in names if n in PROXY_NAMES or n.startswith(PROXY_PREFIXES)}
+    if not marks:
+        return 'local' if is_loopback_host(headers.get('Host')) else 'other'
+    if 'tailscale-funnel-request' in names:
         return 'public'
-    if not any(headers.get(h) is not None for h in PROXY_HEADERS):
-        return 'local' if host_ok else 'other'
-    if any(headers.get(h) is not None for h in FOREIGN_HEADERS) or not tailnet_addr(headers):
+    if any(n not in SERVE_NAMES and not n.startswith('tailscale-') for n in marks) or not tailnet_addr(headers):
         return 'other'
     return 'tailnet'
+
+
+def forwarded(value):
+    """The board service's reading of the console's X-AB-Forwarded: none = a caller at this computer; a word it does
+    not know (an older console's 'remote') = 'other'."""
+    if value is None:
+        return 'local'
+    value = value.strip().lower()
+    return value if value in ROUTES else 'other'

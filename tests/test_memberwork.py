@@ -300,7 +300,7 @@ class MemberRunnerApiTest(ServerBase):
         self.assertEqual(self.c.post('/api/member/cards', {}, headers=self.auth)[0], 409)   # no api at all
 
     def test_owner_and_strangers_cannot_use_runner_calls(self):
-        self.assertEqual(self.c.post('/api/member/cards', {'api': API})[0], 403)                 # loopback owner
+        self.assertEqual(self.c.post('/api/member/cards', {'api': API}, headers={'Authorization': None})[0], 401)
         self.assertEqual(self.c.post('/api/member/cards', {'api': API}, headers=FWD)[0], 401)    # no token
         members.revoke(self.fdir, 'alice')
         self.assertEqual(self.call('/api/member/cards')[0], 401)

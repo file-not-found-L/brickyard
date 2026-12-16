@@ -158,9 +158,9 @@ class BoardServiceTest(ServerBase):
         code, res = call('/api/member/call', {'method': 'fold'})
         self.assertEqual(res['value'][b]['state'], 'cancelled')
         self.assertEqual(call('/api/member/call', {'method': 'compact'})[0], 400)   # not one of cli's calls
-        # the owner token at loopback through the console works too (today's 403 was for a call with no token)
+        # the owner token at this computer through the console works too; no token: 401 (R16741)
         self.assertEqual(self.console('/api/member/list', {}, self.owner)[0], 200)
-        self.assertEqual(self.console('/api/member/list', {}, {})[0], 403)
+        self.assertEqual(self.console('/api/member/list', {}, {})[0], 401)
         # a wrong token, and the service refuses a call without X-AB-UI
         self.assertEqual(post(self.svc, '/api/member/list', {}, {'Authorization': 'Bearer abo_x'})[0], 401)
         self.assertEqual(post(self.svc, '/api/member/list', {}, dict(self.owner, **{'X-AB-UI': '0'}))[0], 403)
@@ -897,9 +897,9 @@ class OwnerTokenTest(unittest.TestCase):
             self.assertEqual(members.owner_token(tmp), tok)
             self.assertTrue(members.is_owner_token(tmp, tok))
             self.assertFalse(members.is_owner_token(tmp, tok + 'x'))
-            self.assertEqual(boardsvc.who(tmp, tok, False), members.OWNER)
+            self.assertEqual(boardsvc.who(tmp, tok, 'local'), members.OWNER)
             with self.assertRaises(members.MemberError):
-                boardsvc.who(tmp, tok, True)                    # forwarded from outside
+                boardsvc.who(tmp, tok, 'public')                # forwarded from the public address
 
 
 if __name__ == '__main__':

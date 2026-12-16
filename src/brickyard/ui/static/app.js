@@ -349,19 +349,62 @@ const FAMILY = new URLSearchParams(location.search).get('family') || '';
 function famPath(path) {
   return FAMILY ? path + (path.includes('?') ? '&' : '?') + 'family=' + encodeURIComponent(FAMILY) : path;
 }
-// R8369: a member opens the owner's console through the tunnel with a link ending in #token=<member token>; the
-// token is kept in this browser (this origin only) and sent on every API call. The owner at loopback has none.
-const TOKEN = (() => {
-  const m = /[#&]token=([^&]+)/.exec(location.hash);
-  if (m) { store('token', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search); }
-  return store('token.' + FAMILY) || store('token') || '';   // R16742: a registered device's token is one family's
+// R16741 (R16611-14): the console looks at the token only, so every call carries one (authFetch).
+// - A page opened at the computer the console runs on (a loopback address) asks the console for that computer's own
+//   token (POST /api/local_token, server.py); it stays in memory. It asks again when a call answers 401. Where the
+//   console does not give it (a board shown through a tunnel that looks local), the kept token below is used.
+// - Elsewhere: the token of this device, kept in this browser (this origin only), or the one in the link it was
+//   opened with, #token=<token> (R8369).
+// S.me, from the reply header X-AB-Me: who the console takes this page for: 'local' (the owner at the computer),
+// 'owner' (another device of the owner: app.css hides what works at the computer only, html[data-me]), 'member'.
+const AT_COMPUTER = /^(localhost|127(\.\d+){3}|\[::1\])$/.test(location.hostname || '');
+const LINK_TOKEN = (() => {
+  const m = /[#&]token=([^&]+)/.exec(location.hash || '');
+  if (!m) return '';
+  store('token', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search);
+  return decodeURIComponent(m[1]);
 })();
-function authed(h) { return TOKEN ? Object.assign({ Authorization: 'Bearer ' + TOKEN }, h || {}) : (h || {}); }
+// R16742: a registered device keeps one token per family; the owner's works on every family of this console, so one
+// kept for another family will do (server.py _who)
+function keptToken() {
+  const one = store('token.' + FAMILY);
+  if (one) return one;
+  let keys = [];
+  try { keys = Object.keys(localStorage).filter(k => k.startsWith('ab.token.')); } catch (e) { /* storage off */ }
+  return keys.map(k => store(k.slice(3))).find(t => /^abo_/.test(t || '')) || store('token') || '';
+}
+const AUTH = { token: '', got: null };
+function getToken(again) {
+  if (!AUTH.got || again) AUTH.got = (async () => {
+    if (AT_COMPUTER && !LINK_TOKEN) {
+      try {
+        const r = await fetch('/api/local_token', { method: 'POST', headers: { 'X-AB-UI': '1' } });
+        if (r.ok) { AUTH.token = (await r.json()).token; return; }
+      } catch (e) { /* the console is down: the call itself says so */ }
+    }
+    AUTH.token = LINK_TOKEN || keptToken();
+  })();
+  return AUTH.got;
+}
+async function authFetch(path, opt) {
+  await getToken();
+  const go = () => fetch(path, Object.assign({}, opt, { headers: Object.assign({ 'X-AB-Page': '1' },
+    AUTH.token ? { Authorization: 'Bearer ' + AUTH.token } : {}, (opt && opt.headers) || {}) }));
+  const used = AUTH.token;
+  let r = await go();
+  if (r.status === 401 && AT_COMPUTER) {   // started while the console was down, or its token is a new one
+    if (AUTH.token === used) await getToken(true);
+    if (AUTH.token && AUTH.token !== used) r = await go();
+  }
+  const me = r.headers && r.headers.get('X-AB-Me');
+  if (me && me !== S.me) { S.me = me; document.documentElement.dataset.me = me; }
+  return r;
+}
 async function api(path, body) {
-  const opt = body === undefined ? { headers: authed() } : { method: 'POST', headers: authed({ 'Content-Type': 'application/json', 'X-AB-UI': '1' }), body: JSON.stringify(body) };
+  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AB-UI': '1' }, body: JSON.stringify(body) };
   S.inflight = (S.inflight || 0) + 1;   // R1816: no self-reload while an action is on its way
   let r;
-  try { r = await fetch(famPath(path), opt); } finally { S.inflight--; }
+  try { r = await authFetch(famPath(path), opt); } finally { S.inflight--; }
   let data = null;
   try { data = await r.json(); } catch (e) { data = { error: 'bad response (' + r.status + ')' }; }
   if (!r.ok) throw new Error(data && data.error || ('HTTP ' + r.status));
@@ -471,7 +514,7 @@ function composingIn(el) { return !!(composing && el && el.contains(document.act
 // (ui/server.py state_reply); then nothing is redrawn (the clock numbers move by tick(), R1236). A forced
 // refresh (after the user's own action) sends no etag, so the server rebuilds.
 async function fetchState(force, signal) {
-  const r = await fetch(famPath('/api/state'), { signal, headers: authed(!force && S.etag ? { 'If-None-Match': S.etag } : {}) });
+  const r = await authFetch(famPath('/api/state'), { signal, headers: !force && S.etag ? { 'If-None-Match': S.etag } : {} });
   if (r.status === 304) return null;
   let data = null;
   try { data = await r.json(); } catch (e) { data = { error: 'bad response (' + r.status + ')' }; }
@@ -491,7 +534,7 @@ async function refresh(force, signal) {
     else {
       S.state = st; S.now = st.now; S.nowAt = Date.now();
       liveState(st);
-      if (!TOKEN) coopDot(st);   // R8635-2
+      if (S.me === 'local') coopDot(st);   // R8635-2; R16741: only the computer decides a join request
       render(force);
       tick();   // what render() left alone (an unchanged column, the attach log) gets the new clock too
     }
@@ -523,7 +566,7 @@ async function enrollShow() {
   const went = !FAMILY && !store('enroll') && store('enrolled');
   if (went) { gotoFamily(went); return; }
   document.body.classList.add('enrolling'); $('#enroll').hidden = false;
-  $('#enroll-why').textContent = TOKEN ? 'This device has no access to this board (any more): it was revoked, or not used for 90 days. Ask again below.'
+  $('#enroll-why').textContent = AUTH.token ? 'This device has no access to this board (any more): it was revoked, or not used for 90 days. Ask again below.'
     : 'This board does not know this device yet. Its owner approves the request on their computer.';
   enrollForm('');
   if (store('enroll')) return enrollWait();
@@ -1630,18 +1673,18 @@ const HOW = {
 // the host shows no runner card. Only the local console can answer this.
 // R14736 (R14532-2): with it, that executor's instances (GET /api/runner/sessions: its family folder read the way
 // the owner's sessions are, views_sessions) and a read-only attach drawer on /api/runner/attach and /api/runner/steps
-// (S.attachLocal). Fetched without ?family= and without a token: the local console answers, nothing goes to the host.
+// (S.attachLocal). Fetched without ?family=: the local console answers, nothing goes to the host.
 async function localApi(path) {
-  const r = await fetch(path);
+  const r = await authFetch(path);
   let data = null;
   try { data = await r.json(); } catch (e) { data = { error: 'bad response (' + r.status + ')' }; }
   if (!r.ok) throw new Error(data && data.error || ('HTTP ' + r.status));
   return data;
 }
 async function runnerPoll() {
-  if (TOKEN) return;
+  if (S.me === 'member') return;   // a member's page on the host: not its machine
   let r = null, rs = null;
-  try { const res = await fetch('/api/runner'); r = res.ok ? await res.json() : null; } catch (e) { r = null; }
+  try { const res = await authFetch('/api/runner'); r = res.ok ? await res.json() : null; } catch (e) { r = null; }
   if (r && r.status) { try { rs = await localApi('/api/runner/sessions'); } catch (e) { rs = null; } }
   if (S.attachLocal && !$('#attach').hidden && S.attachInst) loadAttach();   // its turns move on each executor tick
   const sig = JSON.stringify([r, rs]);
@@ -2124,7 +2167,8 @@ async function loadSettings() {
     s.entries.forEach(e => { let g = groups.find(x => x.name === e.group); if (!g) { g = { name: e.group, rows: [] }; groups.push(g); } g.rows.push(e); });
     S.worktrees = s.worktrees || null;
     S.policy = s.policy || null;
-    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + (TOKEN ? '' : '<section id="coop-sec" class="setgrp adapter-pick"><h3>Cooperate</h3><div class="muted small">loading…</div></section><section id="dev-sec" class="setgrp adapter-pick"><h3>My devices</h3><div class="muted small">loading…</div></section>') + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + memoryHtml(s.memory, s.goal) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
+    const here = S.me === 'local';   // R16741 (R16611-10): settings, accounts and sharing are changed at the computer only
+    body.innerHTML = (!here ? '<div class="setrow-what muted small">Settings, worker accounts, Cooperate and devices are changed on the computer this console runs on. From this device you can see which files govern the board.</div>' : adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + '<section id="coop-sec" class="setgrp adapter-pick"><h3>Cooperate</h3><div class="muted small">loading…</div></section><section id="dev-sec" class="setgrp adapter-pick"><h3>My devices</h3><div class="muted small">loading…</div></section>' + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + memoryHtml(s.memory, s.goal)) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
       <div class="setrow${e.exists ? '' : ' missing'}">
         <div class="setrow-head">
           <span class="setrow-label">${esc(e.label)}</span>
@@ -2134,11 +2178,11 @@ async function loadSettings() {
           <button class="small ghost copy" data-path="${esc(e.path)}" title="Copy path">Copy</button>
         </div>
         <div class="setrow-what muted small">${esc(e.what)}</div>
-        ${e.edit === 'userprefs' && s.userprefs ? userprefsEditHtml(s.userprefs) : ''}
+        ${here && e.edit === 'userprefs' && s.userprefs ? userprefsEditHtml(s.userprefs) : ''}
         <div class="setrow-path mono">${esc(e.path)}</div>
       </div>`).join('') + '</section>').join('');
     const asel = $('#adapter-select'); if (asel) adapterInfo(asel.value);
-    if (!TOKEN) { loadCoop(); loadDevices(); }
+    if (here) { loadCoop(); loadDevices(); }
   } catch (e) { meta.textContent = ''; body.innerHTML = `<div class="msg sys">${esc(e.message)}</div>`; }
 }
 // R1891: the plan's `## Goal` line, edited in place (POST /api/goal replaces it and commits task_plan.md)
@@ -3089,7 +3133,7 @@ function lostLine(waitMs) {
 async function refreshOpen() {   // what is open besides the columns (R14364: not `followUp`, the Quote-box builder)
   if (!S.state || S.lost) return;
   if (!$('#attach').hidden && S.attachInst) loadAttach();
-  if (S.state.joining && S.state.joining.state === 'pending') joinPoll(S.state);
+  if (S.me === 'local' && S.state.joining && S.state.joining.state === 'pending') joinPoll(S.state);
 }
 function onOutput() {   // R14997 (R14493): a running turn wrote more: the open attach drawer and its live steps
   if ($('#attach').hidden || !S.attachInst) return;
@@ -3125,7 +3169,7 @@ async function pushConnect() {
   const ctl = PUSH.conn = new AbortController();
   PUSH.upAt = 0;
   try {
-    const r = await fetch(famPath('/api/events'), { headers: authed(), signal: ctl.signal, cache: 'no-store' });
+    const r = await authFetch(famPath('/api/events'), { signal: ctl.signal, cache: 'no-store' });
     if (r.status === 401 && !FAMILY.startsWith('shared:')) { PUSH.conn = null; return enrollShow(); }   // R16742: no retry, the page asks to register
     if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
     const rd = r.body.getReader(), dec = new TextDecoder();

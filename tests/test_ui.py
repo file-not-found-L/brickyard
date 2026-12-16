@@ -23,6 +23,7 @@ REPO = os.path.dirname(HERE)
 SRC = os.path.join(REPO, 'src')
 sys.path.insert(0, SRC)
 
+from brickyard import members  # noqa: E402
 from brickyard.board import Board  # noqa: E402
 from brickyard.control.common import read_json, read_jsonl  # noqa: E402
 from brickyard.control.reconcile import decide, reconcile  # noqa: E402
@@ -116,14 +117,23 @@ def make_family(root, policy=None):
 class Client:
     def __init__(self, srv):
         self.base = f'http://127.0.0.1:{srv.server_address[1]}'
+        # R16741: the console goes by the token only: this computer's own, as its page gets; a test that sends headers
+        # of a way in or a token of its own (headers=) says itself who it is
+        self.owner = {"Authorization": "Bearer " + members.owner_token(srv.app.fdir)}
+
+    def _as(self, headers):
+        h = dict(headers or {})
+        if not any(k.lower() in ('authorization', 'host') or k.startswith(('X-Forwarded', 'Tailscale')) for k in h):
+            h.update(self.owner)
+        return h
 
     def get(self, path, headers=None):
-        req = urllib.request.Request(self.base + path, headers=headers or {})
+        req = urllib.request.Request(self.base + path, headers={k: v for k, v in self._as(headers).items() if v is not None})
         return self._do(req)
 
     def post(self, path, body=None, headers=None):
         h = {'Content-Type': 'application/json', 'X-AB-UI': '1'}
-        h.update(headers or {})
+        h.update(self._as(headers))
         h = {k: v for k, v in h.items() if v is not None}
         req = urllib.request.Request(self.base + path, data=json.dumps(body or {}).encode('utf-8'), headers=h,
                                      method='POST')
@@ -258,7 +268,7 @@ class ChangeStreamTest(ServerBase):
     def open_stream(self, query=''):
         import http.client
         conn = http.client.HTTPConnection('127.0.0.1', self.srv.server_address[1])
-        conn.request('GET', '/api/events' + query)
+        conn.request('GET', '/api/events' + query, headers=self.c.owner)
         r = conn.getresponse()
         self.addCleanup(conn.close)
         self.assertEqual((r.status, r.getheader('Content-Type')), (200, 'text/event-stream; charset=utf-8'))
@@ -425,7 +435,7 @@ const document = { addEventListener() {}, hidden: false }, window = { addEventLi
 const S = { lost: false }, esc = s => String(s), badge = (t) => '[' + t + ']';
 let refreshes = 0;
 const refresh = async () => { refreshes++; }, runnerPoll = () => {}, loadAttach = () => {}, loadSteps = () => {};
-const joinPoll = () => {}, famPath = p => p, authed = () => ({});
+const joinPoll = () => {}, famPath = p => p, authFetch = (p, o) => fetch(p, o);
 let script = [], waits = [];
 function body(lines) {
   const enc = new TextEncoder(), chunks = lines.map(l => enc.encode('data: ' + JSON.stringify(l) + '\n\n'));
@@ -829,7 +839,7 @@ class ServerTest(ServerBase):
 
     def _state(self, etag=None):
         """-> (status, ETag, parsed body or None) of one GET /api/state, conditional when `etag` is given."""
-        req = urllib.request.Request(self.c.base + '/api/state', headers={'If-None-Match': etag} if etag else {})
+        req = urllib.request.Request(self.c.base + '/api/state', headers=dict(self.c.owner, **({'If-None-Match': etag} if etag else {})))
         try:
             with urllib.request.urlopen(req) as r:          # R11189: no deadline
                 return r.status, r.headers.get('ETag'), json.loads(r.read())
@@ -868,7 +878,7 @@ class ServerTest(ServerBase):
         self.assertEqual(len(builds), n + 1)
 
     def _timing(self, etag=None):
-        req = urllib.request.Request(self.c.base + '/api/state', headers={'If-None-Match': etag} if etag else {})
+        req = urllib.request.Request(self.c.base + '/api/state', headers=dict(self.c.owner, **({'If-None-Match': etag} if etag else {})))
         try:
             with urllib.request.urlopen(req) as r:
                 return r.headers.get('ETag'), r.headers.get('Server-Timing')

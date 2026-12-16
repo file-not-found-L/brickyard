@@ -342,3 +342,14 @@ export function isRepo(dir: string): boolean {
   return fs.existsSync(path.join(dir, 'src', 'brickyard', 'board.py'))
     && fs.existsSync(path.join(dir, 'adapters', 'default_runtime.json'));
 }
+
+/** This computer's own token (brickyard.members.owner_token): what makes a call to the console the owner's. The
+ * console makes it when it starts; one family's works for every family that console serves. */
+export function ownerToken(fam: Family): string | undefined {
+  try {
+    const t = fs.readFileSync(path.join(fam.dir, '_runtime', 'owner.token'), 'utf-8').trim();
+    return t.startsWith('abo_') ? t : undefined;
+  } catch {
+    return undefined;
+  }
+}
