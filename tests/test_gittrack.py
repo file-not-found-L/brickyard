@@ -91,6 +91,30 @@ class GitTrackTests(unittest.TestCase):
         code, out = self.ab('show', rid)
         self.assertIn(f'{rid}: first part', out)
 
+    def test_a_rewrite_with_other_line_ends_is_nothing_to_commit(self):
+        """R16864 (R16517): `git status` lists a file rewritten with LF where git checks out CRLF, yet there is
+        nothing to commit: the auto-commit must not fail on it and lose the task's own commits."""
+        path = os.path.join(self.repo, 'gen.txt')
+        self.git('config', 'core.autocrlf', 'true')
+        with open(path, 'wb') as fh:
+            fh.write(b'one\r\ntwo\r\n')
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'generated')
+        rid = Board(self.board).post('request', 'w', 'user', 'fix it')['id']
+        self.assertEqual(self.ab('claim', rid)[0], 0)
+        with open(os.path.join(self.repo, 'b.txt'), 'wb') as fh:
+            fh.write(b'x\r\n')
+        self.git('add', 'b.txt')
+        self.git('commit', '-qm', f'{rid}: the fix')
+        with open(path, 'wb') as fh:
+            fh.write(b'one\ntwo\n')
+        self.assertIn('gen.txt', self.git('status', '--porcelain'))
+        code, out = self.ab('done', rid, *fields(self.board), '--qa')
+        self.assertEqual(code, 0, out)
+        it = self.item(rid)
+        self.assertFalse(it.get('git_error'), it.get('git_error'))
+        self.assertEqual([s for _, s in next(iter(it['commits'].values()))], [f'{rid}: the fix'])
+
     def test_wait_records_the_task_commits(self):
         """R2708: a task delivered by `ab wait --on merges:1` is settled to done by the board; its commits must
         still be recorded, else Rewind finds none."""

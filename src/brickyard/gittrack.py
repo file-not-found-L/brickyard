@@ -81,10 +81,11 @@ def heads(repo_list):
 
 def autocommit(repo, item_id, title=''):
     """Commit everything still uncommitted (tracked + untracked, .gitignore respected) as `<id>: (auto) …`.
-    Returns the new sha, or None when the tree was clean."""
-    if not _git(repo, 'status', '--porcelain').strip():
-        return None
+    Returns the new sha, or None when nothing staged differs from HEAD. `git status` cannot tell (R16864): it also
+    lists a file rewritten with other line ends only, which git normalises away when it is staged."""
     _git(repo, 'add', '-A')
+    if not _git(repo, 'diff', '--cached', '--name-only').strip():
+        return None
     subject = f'{item_id}: (auto) changes left uncommitted at ab done' + (f' ({title[:60]})' if title else '')
     _git(repo, 'commit', '-q', '-m', subject)
     return _git(repo, 'rev-parse', 'HEAD').strip()
