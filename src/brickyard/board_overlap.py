@@ -127,7 +127,7 @@ def placement(items, ev, instance, system_posters=('daemon', 'reconcile')):
         if it.get('state') not in ('open', 'claimed') or it.get('waiting') or it.get('folded_into'):
             continue
         both = shared(mine, touches_of(it))
-        if not both or board_cycle.cycle(items, board_cycle.NEW, board_cycle.landing(items, plan, [it['id']]), held):
+        if not both or board_cycle.cycle(items, board_cycle.NEW, [it['id']], held, plan):
             continue
         if it['state'] == 'claimed':
             after.append(it['id'])
@@ -143,7 +143,7 @@ def placement(items, ev, instance, system_posters=('daemon', 'reconcile')):
     if fold:   # the card it joins waits on the started ones too (fold() adds them to its after)
         held[board_cycle.NEW] = [fold]     # and never on a card that itself waits on the one it joins (R16676)
         after = [a for a in after if a not in (items[fold].get('after') or [])
-                 and not board_cycle.cycle(items, fold, board_cycle.landing(items, plan, [a]), held)]
+                 and not board_cycle.cycle(items, fold, [a], held, plan)]
     return fold, after, files
 
 

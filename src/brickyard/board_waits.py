@@ -5,7 +5,7 @@ import re
 
 from .board_base import COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, HUMAN, ITEM_ID_RE, Conflict, _get
 from .board_text import answer_taken, delivered_to, links  # noqa: F401  (delivered_to: re-exported)
-from .plans import in_plan_branch, parked, plan_of
+from .plans import holds_outside, in_plan_branch, parked, plan_of
 
 
 def shown_items(items, keep, hops=4):
@@ -219,7 +219,7 @@ class WaitFacts:
         return r if isinstance(r, tuple) else (r, None)
 
 
-def dep_met(o, human=HUMAN, it=None, items=None):
+def dep_met(o, it, items, human=HUMAN):
     """R7525 = A: does the --after dependency `o` (an item, or None when missing) let its card start? Done, or a
     question to the user that was cancelled: cancelling a question means nobody waits for the answer any more.
     A cancelled task card still holds its card (cancelling a task often means what follows is not wanted
@@ -227,32 +227,33 @@ def dep_met(o, human=HUMAN, it=None, items=None):
     R9554: a done card whose branch is not on the base yet (awaiting merge / merge failed) still holds it: the
     next card starts from master and would not see the change (R6307 merged the earlier branch in as its base).
     Merged, dropped, or nothing to merge lets it go, as for a children wait (R8973).
-    R16253: merged into a plan's branch is not on base. With the dependent card `it` (and the board's `items`)
-    given: a card of the same plan starts from that branch, so it goes as soon as `o` is merged there (also while
-    `o` waits on the restart that only the whole plan's landing can bring); any other card waits for the landing."""
+    R16253: merged into a plan's branch is not on base. A card of the same plan as the dependent card `it` starts
+    from that branch, so it goes as soon as `o` is merged there (also while `o` waits on the restart that only the
+    whole plan's landing can bring); any other card waits for the landing, also when only a card under `o` has
+    changes in the plan (R16674: a plan card itself mostly has none; plans.holds_outside)."""
     if not o:
         return False
-    pid = in_plan_branch(o) if it else None
-    if pid:
-        if plan_of(items or {}, it['id']) != pid:
-            return False
-        if parked(items, o):
-            return True
     if o.get('state') == 'done':
-        return not awaiting_merge(o)
-    return o.get('state') == 'cancelled' and o.get('to') in human
+        return not awaiting_merge(o) and not holds_outside(items, o, it)
+    if o.get('state') == 'cancelled':
+        return o.get('to') in human
+    pid = in_plan_branch(o)
+    return bool(pid) and plan_of(items, it['id']) == pid and parked(items, o)
 
 
-def dep_word(o):
-    """R9554: how an --after / after: dependency `o` stands, for a pending entry or a progress line: its state,
-    'missing', or 'awaiting merge' / 'merge failed' for a done card whose branch has not landed."""
+def dep_word(o, it, items):
+    """R9554: how the dependency `o` (--after, after:, child:) of card `it` stands, for a pending entry or a progress
+    line: its state, 'missing', 'awaiting merge' / 'merge failed' for a done card whose branch has not landed, or
+    (R16674) the plan whose landing `it` waits for."""
     if not o:
         return 'missing'
     am = awaiting_merge(o)
     if am:
         return MERGE_WORDS[am]
-    pid = in_plan_branch(o)
-    return f'merged, live once plan {pid} lands' if pid else o['state']
+    pid = holds_outside(items, o, it) if o['state'] == 'done' or in_plan_branch(o) else None
+    if pid:
+        return f'{"merged" if in_plan_branch(o) else "done"}, live once plan {pid} lands'
+    return o['state']
 
 
 MERGE_HOLD_ALERT_S = 7200     # R9806: a card held this long by an awaiting-merge card is shown red
@@ -283,18 +284,18 @@ def merge_holds(items, it, now, alert_s=MERGE_HOLD_ALERT_S):
 
 def deps_done(it, items, human=HUMAN):
     """An open card posted with --after may start once every dependency is met (dep_met)."""
-    return all(dep_met(items.get(d), human, it, items) for d in it.get('after') or [])
+    return all(dep_met(items.get(d), it, items, human) for d in it.get('after') or [])
 
 
 def unmet_deps(it, items, human=HUMAN):
     """The --after ids of `it` that still hold it (dep_met false), in order."""
-    return [d for d in it.get('after') or [] if not dep_met(items.get(d), human, it, items)]
+    return [d for d in it.get('after') or [] if not dep_met(items.get(d), it, items, human)]
 
 
 def waiting_on(items, dep_id, human=HUMAN):
     """R7525: the open cards still held by `dep_id` through --after (what `ab cancel` lists)."""
     return [i for i in sorted(items.values(), key=lambda i: i['seq'])
-            if i['state'] == 'open' and dep_id in (i.get('after') or []) and not dep_met(items.get(dep_id), human, i, items)]
+            if i['state'] == 'open' and dep_id in (i.get('after') or []) and not dep_met(items.get(dep_id), i, items, human)]
 
 
 def wait_deadline_s(w, default_deadline_s=None):
@@ -318,14 +319,14 @@ MERGE_WORDS = {'pending': 'awaiting merge', 'failed': 'merge failed'}
 def child_pending(items, parent, cid, label):
     """What item `cid` still holds of `parent`'s child:/children wait -> one pending entry, or None.
     Open/claimed/missing; done but its branch not on the base yet (R8973: awaiting merge or merge failed --
-    R8191 counts a card finished only once merged; R8869 summed up R8894 while its branch was unmerged);
+    R8191 counts a card finished only once merged; R8869 summed up R8894 while its branch was unmerged), or it
+    only in the branch of a plan `parent` is not part of (R16674: holds_outside);
     or a user question answered but not acted on yet (R886). `label`: how the entry names the child."""
     o = items.get(cid)
     if o is None or o['state'] in ('open', 'claimed'):
         return f'{label} ({o["state"] if o else "missing"})'
-    am = awaiting_merge(o)
-    if am:
-        return f'{label} ({MERGE_WORDS[am]})'
+    if awaiting_merge(o) or (o['state'] == 'done' and holds_outside(items, o, parent)):
+        return f'{label} ({dep_word(o, parent, items)})'
     if unread_answer(o, parent, items):
         return f'user:{cid} (answered, not acted on)'
     return None
@@ -369,16 +370,16 @@ def wait_gate(items, it, on, w, facts=None):
             p = child_pending(items, it, ref, on)
             if p:
                 g['pending'].append(p)
-        elif o is None or o['state'] in ('open', 'claimed') or awaiting_merge(o):
-            g['pending'].append(f'{on} ({dep_word(o)})')
+        # an after: gate is met by a cancelled card too; both kinds wait for the card's merge (R8973 child:, R9554
+        # after:: the resumed card goes on from the base) and its plan's landing (R16674), a child: one also for an
+        # answer to be acted on
+        elif not (o and (o['state'] == 'cancelled' or o['state'] == 'done' and dep_met(o, it, items))):
+            g['pending'].append(f'{on} ({dep_word(o, it, items)})')
         met = not g['pending']
-        # the bar of an after: gate counts done/cancelled; both wait for the card's merge (R8973 child:, R9554
-        # after:: the resumed card goes on from the base) and a child: one for an answer to be acted on
-        shown = met if kind == 'child' else bool(o and o['state'] in ('done', 'cancelled') and not awaiting_merge(o))
-        text = f'{kind} {ref} {"done" if shown else dep_word(o)}'
+        text = f'{kind} {ref} {"done" if met else dep_word(o, it, items)}'
         if answers_not_acted_on(g['pending']):   # R2988
             text = f'{kind} {ref} answered, not acted on yet (`ab read {ref}` once handled)'
-        g.update(met=met, done=int(shown), text=text)
+        g.update(met=met, done=int(met), text=text)
     else:
         if not resolved:
             g['pending'].append(on)
@@ -456,10 +457,10 @@ def card_waits(items, it, facts=None):
         out = []
         for dep in it['after']:
             o = items.get(dep)
-            met = dep_met(o)
+            met = dep_met(o, it, items)
             out.append({'on': f'after:{dep}', 'kind': 'after', 'ref': dep, 'resolved': False, 'met': met,
-                        'pending': [] if met else [f'after:{dep} ({dep_word(o)})'],
-                        'text': f'{dep} {dep_word(o)}','done': int(met), 'total': 1,
+                        'pending': [] if met else [f'after:{dep} ({dep_word(o, it, items)})'],
+                        'text': f'{dep} {dep_word(o, it, items)}', 'done': int(met), 'total': 1,
                         'branch': None, 'error': None, 'stage': 'not started', 'since': it.get('t'),
                         'deadline_at': None, 'on_expiry': None})
         return out

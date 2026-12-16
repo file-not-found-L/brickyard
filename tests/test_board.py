@@ -343,7 +343,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(e['after'], [])                      # c waits for plan 1 to land, and e is part of it
         with self.assertRaises(BoardError) as err:
             b.post('request', 'bk', 'bk', 'by hand', instance='p1', parent=p1, after=[c['id']], touches=[])
-        self.assertIn(f'{c["id"]} -> {p1} -> (new card)', str(err.exception))
+        self.assertIn(f'{c["id"]} -> plan/{p1} -> (new card)', str(err.exception))
         b.claim(e['id'], 'bk', 'w1')
         with self.assertRaises(BoardError):
             b.wait(e['id'], 'w1', [f'after:{c["id"]}'], 'n')

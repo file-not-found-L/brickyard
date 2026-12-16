@@ -95,6 +95,28 @@ def in_plan_branch(it):
     return plan_id(m.get('base')) if m.get('state') == 'merged' else None
 
 
+def holds_outside(items, o, it):
+    """R16674 (R16623-3): -> the plan card id whose landing card `it` still waits for when it waits on the done card
+    `o`, else None: `o`, or a card under it, has its change in (or on the way to) the branch of a plan `it` is not
+    part of. A plan card mostly changed nothing itself, so its own merge record does not say whether it is live; its
+    parts' do. Inside the plan the branch is enough. No change at all, or only dropped ones: None."""
+    mine, todo, seen = None, [o['id']], set()
+    while todo:
+        cur = todo.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        c = items.get(cur) or {}
+        m = c.get('merge') or {}
+        pid = plan_id(m.get('base')) if m.get('state') in ('pending', 'failed', 'merged') else None
+        if pid:
+            mine = mine or plan_of(items, it['id']) or '-'
+            if pid != mine:
+                return pid
+        todo.extend(c.get('children') or ())
+    return None
+
+
 def parked(items, it, _seen=()):
     """R16253: `it` waits for nothing but the plan going live: its branch (if any) is merged or dropped, and every
     pending part of its wait is a restart, or a card that is itself parked (a parent of such a card, the plan card

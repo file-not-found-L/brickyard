@@ -75,7 +75,7 @@ def render_block(items, human=HUMAN):
         elif i['state'] == 'open' and deps_done(i):
             ready.append(f'{i["id"]} -> {i["to"]} — {_title(i["title"])}')
         elif i['state'] == 'open':
-            deps = ', '.join(f'{d} ({dep_word(items.get(d))})'
+            deps = ', '.join(f'{d} ({dep_word(items.get(d), i, items)})'
                              for d in unmet_deps(i, items, human))
             blocked.append(f'{i["id"]} after {deps} — {_title(i["title"])}')
     lines = [START, '**Board state** (generated from `_board` by reconcile; same items as `ab inbox --all`)']

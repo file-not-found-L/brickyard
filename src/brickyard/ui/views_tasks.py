@@ -3,7 +3,7 @@ wait / merge / restart status of a card, queue lines, and the question helpers t
 import time
 
 from .. import famcount, members, plans
-from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, followups, has_read, links, merge_holds,
+from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, dep_word, followups, has_read, links, merge_holds,
                      merges_after, own_merge_start, unmet_deps, wait_deadline_at as _deadline_at, wait_gate)
 from ..board_text import conclusions, event_fields, event_text, event_view, legacy_fields, result_view
 from ..itemview import timing_text
@@ -1076,7 +1076,7 @@ def queue_lines(snap):
                              'stuck': stuck.get(it['id'])}
         for it in w['waiting']:
             deps = unmet_deps(it, snap.items)
-            out[it['id']] = {'since': it['t'], 'ahead': None, 'why': [f'after {", ".join(deps)}'],
+            out[it['id']] = {'since': it['t'], 'ahead': None, 'why': [_after_text(snap, it, deps)],
                              'stuck': merge_hold_text(snap, it)}   # R9806: red when an unmerged card holds it 2h+
         for it in w.get('members') or []:   # R9168: never this daemon's; only the member's runner takes it
             if it['state'] != 'open':
@@ -1087,8 +1087,7 @@ def queue_lines(snap):
             # R14501: red when that member's executor is not reaching the board (or never has): why nobody takes it
             gone = None if deps else members.executor_text(it['assignee'], execs.get(it['assignee']), snap.now)
             out[it['id']] = {'since': it.get('queued_t') or it['t'], 'ahead': None, 'member': it['assignee'],
-                             'why': [f'waiting for {it["assignee"]}\'s runner'] + ([f'after {", ".join(deps)}']
-                                                                                   if deps else []),
+                             'why': [f'waiting for {it["assignee"]}\'s runner'] + ([_after_text(snap, it, deps)] if deps else []),
                              'executor': (execs.get(it['assignee']) or {}).get('state'), 'stuck': gone}
     return out
 
@@ -1096,6 +1095,16 @@ def queue_lines(snap):
 
 _MERGE_LABEL = {'merged': 'merged', 'merging': 'merging', 'queued': 'queued to merge', 'missing': 'commit not in master',
                 'unknown': 'cannot tell', 'in_plan': 'merged into plan, not live'}
+
+
+def _plan_hold(p):
+    """R16674: ' (done, live once plan R5 lands)' of a pending entry whose card is closed but its plan not live."""
+    return ' ' + p.partition(' ')[2] if 'live once plan' in p else ''
+
+
+def _after_text(snap, it, deps):
+    """'after R5, R6 (done, live once plan R6 lands)': the --after cards still holding `it`."""
+    return 'after ' + ', '.join(d + _plan_hold(f'{d} ({dep_word(snap.items.get(d), it, snap.items)})') for d in deps)
 
 
 def wait_short(snap, it):
@@ -1118,9 +1127,9 @@ def wait_short(snap, it):
             bits.append(f'restart {ref}' + (f' ({", ".join(extra)})' if extra else ''))
         elif kind == 'child':
             lost = lost_child_why(snap, ref)    # R1963: the parent card names a child stuck on a lost commit
-            bits.append(f'child {ref}' + (' (its commit is not on master)' if lost else ''))
+            bits.append(f'child {ref}' + (' (its commit is not on master)' if lost else _plan_hold(p)))
         elif kind == 'after':
-            bits.append(f'after {ref}')
+            bits.append(f'after {ref}' + _plan_hold(p))
         elif kind == 'merges':
             bits.append(f'{ref} more merges')
         elif kind == 'count':

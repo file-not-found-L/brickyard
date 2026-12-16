@@ -151,6 +151,130 @@ class PlansTest(unittest.TestCase):
         self.assertIsNone(plans.pending_line(self.items, 'R2', on=True))              # landed: no line
 
 
+class AfterAPlanTest(unittest.TestCase):
+    """R16674 (R16623-3): a card outside a plan that waits on a card of it goes on once the plan is in base, not when
+    that card is done: `--after`, `ab wait --on after: / child: / children` alike, on a real board."""
+    def setUp(self):
+        from brickyard.board import Board
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.b = Board(os.path.join(tmp.name, '_board'))
+        self.n = 0
+
+    def post(self, title, modify=True, **kw):
+        return self.b.post('request', 'w', 'user', title, modify=modify, touches=[], **kw)['id']
+
+    def plan(self, **kw):
+        talk = self.post('how?', modify=False)
+        self.b.claim(talk, 'w', 'i0')
+        self.b.done(talk, 'i0', 'like this')
+        return self.post('make it', refs=[talk], **kw)
+
+    def claim(self, iid):
+        self.n += 1
+        self.b.claim(iid, 'w', f'w{self.n}')
+        return f'w{self.n}'
+
+    def done(self, iid, base=None):
+        merge = {'repo': 'r', 'base': base, 'branch': 'w/x', 'path': 'wt', 'shas': ['abc1234']}
+        self.b.done(iid, self.claim(iid), 'ok', extra={'merge': merge} if base else None)
+
+    def finished_plan(self, code=True, **kw):
+        """A plan card with no change of its own, done; its part is merged into the plan's branch only."""
+        p = self.plan(**kw)
+        kid = self.post('part', parent=p)
+        self.done(kid, f'plan/{p}' if code else None)
+        if code:
+            self.b.mark_merge(kid, 'merged')
+        self.done(p)
+        return p, kid
+
+    def waits(self, iid):
+        from brickyard.board import card_waits
+        items = self.b.fold()
+        return card_waits(items, items[iid])
+
+    def test_after_a_plan_card_holds_until_the_plan_lands(self):
+        p, kid = self.finished_plan()
+        other = self.plan(after=[p])
+        items = self.b.fold()
+        self.assertFalse(board_waits.deps_done(items[other], items))
+        self.assertEqual([(g['pending'], g['text'], g['met']) for g in self.waits(other)],
+                         [([f'after:{p} (done, live once plan {p} lands)'], f'{p} done, live once plan {p} lands', False)])
+        from brickyard.control.planstate import dep_word
+        self.assertEqual(dep_word(items[p], items[other], items), f'done, live once plan {p} lands')
+        self.b.land_plan(kid, 'master', landed='d' * 40)
+        items = self.b.fold()
+        self.assertTrue(board_waits.deps_done(items[other], items))
+
+    def test_waits_on_a_plan_card_hold_until_the_plan_lands(self):
+        for on, parent in (('after', False), ('child', True), ('children', True)):
+            with self.subTest(on):
+                w = self.post('go on after it', modify=False)     # an unauthorized card: in no plan itself
+                p, kid = self.finished_plan(**({'parent': w} if parent else {}))
+                cond = on if on == 'children' else f'{on}:{p}'
+                self.b.wait(w, self.claim(w), [cond], 'waiting', resume=True)
+                self.b.settle()
+                it = self.b.fold()[w]
+                label = 'after' if on == 'after' else 'child'
+                self.assertEqual((it['state'], (it['waiting'] or {}).get('pending')),
+                                 ('claimed', [f'{label}:{p} (done, live once plan {p} lands)']))
+                g, = self.waits(w)
+                self.assertEqual((g['met'], g['done']), (False, 0))
+                self.assertNotIn(f'{p} done', g['text'].replace(f'{p} done, live once', ''))
+                self.b.land_plan(kid, 'master', landed='d' * 40)
+                self.b.settle()
+                self.assertEqual(self.b.fold()[w]['state'], 'open')
+
+    def test_inside_the_plan_merged_into_its_branch_is_enough(self):
+        p = self.plan()
+        a, b, c = (self.post(x, parent=p) for x in 'abc')
+        nxt = self.post('next', parent=p, after=[a])
+        self.b.wait(b, self.claim(b), [f'after:{a}'], 'waiting', resume=True)
+        self.b.cancel(c, 'ui', 'no')
+        self.b.wait(p, self.claim(p), [f'child:{a}'], 'waiting', resume=True)
+        self.done(a, f'plan/{p}')
+        self.b.settle()
+        self.assertEqual(self.b.fold()[p]['state'], 'claimed')             # not in the plan's branch yet
+        self.b.mark_merge(a, 'merged')
+        self.b.settle()
+        items = self.b.fold()
+        self.assertEqual((items[p]['state'], items[b]['state']), ('open', 'open'))
+        self.assertTrue(board_waits.deps_done(items[nxt], items))
+
+    def test_a_plan_with_no_code_or_a_dropped_change_lets_go_when_done(self):
+        p, _ = self.finished_plan(code=False)
+        q, kid = self.finished_plan()
+        x, y = self.post('x', after=[p]), self.post('y', after=[q])
+        items = self.b.fold()
+        self.assertTrue(board_waits.deps_done(items[x], items))
+        self.assertFalse(board_waits.deps_done(items[y], items))
+        self.b.land_plan(kid, 'master', reason='thrown away')
+        items = self.b.fold()
+        self.assertTrue(board_waits.deps_done(items[y], items))
+
+    def test_a_cycle_through_a_plans_landing_is_refused(self):
+        """The plan lands only once all its cards closed: one of them waiting on an outside card that waits for the
+        plan would hold both for good, though the card waited on is done."""
+        from brickyard.board import BoardError
+        p = self.plan()
+        a, m = self.post('a', parent=p), self.post('m', parent=p)
+        self.done(a, f'plan/{p}')
+        self.b.mark_merge(a, 'merged')
+        z = self.post('outside', after=[a])
+        inst = self.claim(m)
+        with self.assertRaises(BoardError) as e:
+            self.b.wait(m, inst, [f'after:{z}'], 'n', resume=True)
+        self.assertIn(f'{m} -> {z} -> plan/{p} -> {m}', str(e.exception))
+        with self.assertRaises(BoardError):                                  # a new card of the plan --after it
+            self.post('late part', parent=p, after=[z])
+        with self.assertRaises(BoardError):                                  # under a closed card of it too
+            self.post('late step', parent=a, after=[z])
+        self.b.wait(m, inst, [f'after:{self.post("unrelated")}'], 'n', resume=True)
+        free = self.post('in plan', parent=p, after=[a])                     # inside the plan: no landing needed
+        self.assertIn(free, self.b.fold())
+
+
 class PlanCardViewTest(unittest.TestCase):
     """R16254: the fields the console's card carries, from a real board."""
     def test_plan_card_and_its_merged_child(self):
