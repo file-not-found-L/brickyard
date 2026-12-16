@@ -32,6 +32,7 @@ import re
 import time
 from datetime import datetime, timezone
 
+from . import knowledge as kn
 from .prompttext import texts
 
 TEXT = texts(__file__)
@@ -96,20 +97,29 @@ def brief_lists(brief):
     return strong, weak, NEW_HEAD in head_line
 
 
-def _know_name(path, kdir):
-    """knowledge/<name>.md under this plan's knowledge dir -> name, else None."""
-    p = (path or '').replace('\\', '/')
-    if not p.lower().startswith(kdir.lower()):
-        return None
-    rest = p[len(kdir):].lstrip('/')
-    return rest if rest.endswith('.md') and '/' not in rest else None
+# Where an entry lies under the plan folder: in it, in the knowledge repository, or in any card's checkout of that
+KNOW_SUB = (r'(?:/+' + re.escape(kn.HOME_DIR) + r'|' + ''.join('/+' + re.escape(d) for d in kn.CARD_DIR)
+            + r'/+[^/\s"\':]+)?/+' + re.escape(kn.KNOWLEDGE_DIR))
 
 
-def _shell_reads(cmd, kdir):
+def _know_dirs(plan_dir):
+    """-> regex source (for '/' paths) matching every knowledge dir of this plan. R17528: an instance works in its
+    card's checkout, not in the dir kn.home() gives the process running the audit, so all of them count, whatever
+    AB_KNOWLEDGE_HOME is here. home() is added for a member's machine, where it is outside the plan folder."""
+    path = lambda p: re.escape(os.path.abspath(p).replace('\\', '/').rstrip('/'))  # noqa: E731
+    return f'(?:{path(plan_dir)}{KNOW_SUB}|{path(os.path.join(kn.home(plan_dir), kn.KNOWLEDGE_DIR))})'
+
+
+def _know_name(path, kdirs):
+    """<a knowledge dir of this plan>/<name>.md -> <name>.md, else None (kdirs: _know_dirs)."""
+    m = re.fullmatch(kdirs + r'/+([^/]+\.md)', (path or '').replace('\\', '/'), re.I)
+    return m.group(1) if m else None
+
+
+def _shell_reads(cmd, kdirs):
     if not SHELL_READ_RE.search(cmd or ''):
         return []
-    c = (cmd or '').replace('\\', '/')
-    return re.findall(re.escape(kdir) + r'/?([\w.\-]+\.md)', c, re.I)
+    return re.findall(kdirs + r'/+([\w.\-]+\.md)', cmd.replace('\\', '/'), re.I)
 
 
 PRECLAIM_MARK = 'already claimed for you by the daemon'   # start-item's heading in the first message
@@ -134,24 +144,24 @@ def _is_daemon_instance(first, plan, path):
 CONTENT_MODE = 'content'           # Grep tool output_mode that prints the matching lines (the default lists files)
 
 
-def _grep_scope(inp, kdir):
-    """Grep tool input -> ('entry', name) when its path is one entry, ('dir', None) when the path is the knowledge
-    dir (or a folder in it), else (None, None)."""
+def _grep_scope(inp, kdirs):
+    """Grep tool input -> ('entry', name) when its path is one entry, ('dir', None) when the path is a knowledge
+    dir of this plan, else (None, None)."""
     p = (inp.get('path') or '').replace('\\', '/').rstrip('/')
-    n = _know_name(p, kdir)
+    n = _know_name(p, kdirs)
     if n:
         return 'entry', n
-    if p and p.lower() == kdir.lower().rstrip('/'):
+    if re.fullmatch(kdirs, p, re.I):
         return 'dir', None
     return None, None
 
 
 def _result_entries(text, plan_dir):
-    """Entry names in a Grep tool result: paths ending in <plan name>/knowledge/<x>.md (absolute, or relative to the
+    """Entry names in a Grep tool result: paths ending in <plan name><KNOW_SUB>/<x>.md (absolute, or relative to the
     instance's cwd, the plan's parent), so another plan's knowledge/ does not count."""
     base = re.escape(os.path.basename(os.path.abspath(plan_dir).rstrip('\\/')))
-    pat = r'(?:^|[\\/\s"\'])' + base + r'[\\/]knowledge[\\/]([\w.\-]+\.md)\b'
-    return list(dict.fromkeys(re.findall(pat, text or '', re.M | re.I)))
+    pat = r'(?:^|[/\s"\'])' + base + KNOW_SUB + r'/+([\w.\-]+\.md)\b'
+    return list(dict.fromkeys(re.findall(pat, (text or '').replace('\\', '/'), re.M | re.I)))
 
 
 def consulted(rec):
@@ -168,8 +178,7 @@ def consulted(rec):
 
 def parse(path, plan_dir):
     """One transcript -> per-instance record, or None when it is not a daemon instance of this plan."""
-    from . import knowledge as kn     # R9083-2: the entries' folder now (the knowledge repository or the plan folder)
-    kdir = os.path.join(os.path.abspath(kn.home(plan_dir)), 'knowledge').replace('\\', '/')
+    kdirs = _know_dirs(plan_dir)
     plan = os.path.abspath(plan_dir).replace('\\', '/').rstrip('/') + '/'
     scratch = plan + '_scratch/'
     rec = None
@@ -261,13 +270,13 @@ def parse(path, plan_dir):
                 touched, kind = [], None
                 step += 1
                 fp = inp.get('file_path') if name in ('Read', 'Edit', 'MultiEdit', 'Write') else None
-                if fp and not _know_name(fp, kdir) and not any(p == fp for p, _s in rec['code']):
+                if fp and not _know_name(fp, kdirs) and not any(p == fp for p, _s in rec['code']):
                     rec['code'].append([fp, step])        # a file the hook could have spoken on (R5548)
-                if (fp and name != 'Read' and rec['code_edit'] is None and not _know_name(fp, kdir)
+                if (fp and name != 'Read' and rec['code_edit'] is None and not _know_name(fp, kdirs)
                         and not fp.replace('\\', '/').lower().startswith(scratch.lower())):
                     rec['code_edit'] = step               # its own work starts: later entry reads are write-back
                 if name == 'Grep':                        # R5626: the search tool instances are told to prefer
-                    scope, n = _grep_scope(inp, kdir)
+                    scope, n = _grep_scope(inp, kdirs)
                     mode = inp.get('output_mode') or 'files_with_matches'
                     if scope == 'entry':
                         touched, kind = [n], 'read'       # one entry searched: its text was the target
@@ -276,20 +285,20 @@ def parse(path, plan_dir):
                     if scope != 'entry' and c.get('id'):
                         pending[c['id']] = (step, mode, scope)
                 elif name == 'Read':
-                    touched, kind = [_know_name(inp.get('file_path'), kdir)], 'read'
+                    touched, kind = [_know_name(inp.get('file_path'), kdirs)], 'read'
                 elif name == 'Write':
-                    n = _know_name(inp.get('file_path'), kdir)
+                    n = _know_name(inp.get('file_path'), kdirs)
                     if n and n not in rec['read'] and n not in rec['edited']:
                         rec['created'].append(n)      # a new entry: nothing could have listed it
                     touched, kind = [n], 'edited'
                 elif name in ('Edit', 'MultiEdit'):
-                    touched, kind = [_know_name(inp.get('file_path'), kdir)], 'edited'
+                    touched, kind = [_know_name(inp.get('file_path'), kdirs)], 'edited'
                 elif name in ('Bash', 'PowerShell'):
                     cmd = inp.get('command') or ''
                     rec['finds'] += len(FIND_RE.findall(cmd))
-                    touched, kind = _shell_reads(cmd, kdir), 'read'
+                    touched, kind = _shell_reads(cmd, kdirs), 'read'
                     if (not touched and SHELL_GREP_RE.search(cmd)
-                            and kdir.lower() in cmd.replace('\\', '/').lower()):
+                            and re.search(kdirs, cmd.replace('\\', '/'), re.I)):
                         rec['greps'] += 1                 # grep/rg/Select-String over the knowledge dir
                 touch(touched, kind, step)
     if rec is not None:
@@ -310,14 +319,15 @@ def collect(plan_dir, tdir=None):
 
 
 USAGE_CACHE = 'knowledge-usage.json'      # under <plan>/_runtime/
+PARSE_VERSION = 2        # part of each cache key: raise it when parse() counts differently, so old records are redone
 
 
 def usage(plan_dir, now, days=30, tdir=None, cache_path=None, budget=None):
     """R6642 -> ([{'file', 'time', 'item', 'listed', 'used'}], complete) for the daemon instances of this plan whose
     transcript started in the last `days` days: listed = entries the brief or the file hook named, used = entries
     the instance opened or edited. A transcript last written before the window is skipped unread. Each parse is
-    cached in <plan>/_runtime/knowledge-usage.json under the file's size and mtime, so a later call reads only new
-    or grown transcripts (a full parse of ~1100 instances took ~10 s). budget (seconds): stop parsing when spent;
+    cached in <plan>/_runtime/knowledge-usage.json under PARSE_VERSION and the file's size and mtime, so a later
+    call reads only new or grown transcripts (a full parse of ~1100 instances took ~10 s). budget (seconds): stop parsing when spent;
     complete is False then (also when no transcript folder is known), and the next call goes on from the cache."""
     tdir = tdir or transcripts_dir(plan_dir)
     if not tdir or not os.path.isdir(tdir):
@@ -339,7 +349,7 @@ def usage(plan_dir, now, days=30, tdir=None, cache_path=None, budget=None):
             continue
         if s.st_mtime < now - days * 86400:
             continue
-        name, key = os.path.basename(p), f'{s.st_size}:{s.st_mtime_ns}'
+        name, key = os.path.basename(p), f'{PARSE_VERSION}:{s.st_size}:{s.st_mtime_ns}'
         c = cache.get(name)
         if not (isinstance(c, dict) and c.get('k') == key):
             if budget is not None and time.monotonic() - t0 > budget:
@@ -373,7 +383,6 @@ def _ratio(a, b):
 def anchors(plan_dir):
     """-> {entry name: its anchor as written} of the plan's knowledge entries (today's, not the instance's)."""
     from .frontmatter import front_matter
-    from . import knowledge as kn
     kdir = os.path.join(kn.home(plan_dir), 'knowledge')
     out = {}
     for n in os.listdir(kdir) if os.path.isdir(kdir) else ():
@@ -561,7 +570,6 @@ def replay_hook(plan_dir, recs, mins, anchor_of, items=None):
 
 def links(plan_dir):
     """-> {entry name: (normalized anchor or '', [normalized watch paths])} of today's entries."""
-    from . import knowledge as kn
     from .frontmatter import front_matter
     kdir = os.path.join(kn.home(plan_dir), 'knowledge')
     out = {}
@@ -581,7 +589,6 @@ def links(plan_dir):
 
 def _link_kind(link, target):
     """How the file hook pairs an entry with a file (file_knowledge.matches): 'whole' / 'symbol' / 'watch' / None."""
-    from . import knowledge as kn
     anchor, watch = link
     if anchor and kn.covers(anchor, target) == 'covers':
         return 'symbol' if '#' in anchor else 'whole'
@@ -599,7 +606,6 @@ def hook_cost(plan_dir, recs, hook_min, mins=(0.10, 0.05, 0.0), link_of=None, re
     'no_scores' = no score file (the hook names no symbol/watch entry then). Also, per lower bar m in mins: the
     extra entries the hook would have named (symbol/watch, m <= score < hook_min, ignoring the watch cap), how many
     of them were opened, and how many unlisted touches they would have caught. Today's anchors: an estimate."""
-    from . import knowledge as kn
     link_of = link_of if link_of is not None else links(plan_dir)
     repo_map = repo_map if repo_map is not None else kn.repos(plan_dir)
     score_dir = score_dir or os.path.join(plan_dir, '_runtime', 'knowledge-hook')

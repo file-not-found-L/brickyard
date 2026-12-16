@@ -3,6 +3,8 @@
 import json
 import os
 
+import pytest
+
 from brickyard import knowaudit
 from brickyard.plan import knowledge_main
 
@@ -262,6 +264,54 @@ def test_r6642_usage_window_and_cache(tmp_path, monkeypatch):
     _session(tmp_path, plan, 'b', _brief(plan, item='R3'), [], ts=ts)
     assert knowaudit.usage(str(plan), now, 30, tdir=str(tdir), cache_path=cache, budget=-1)[1] is False
     assert knowaudit.usage(str(plan), now, 30, tdir=str(tmp_path / 'none'), cache_path=cache) == ([], False)
+
+
+@pytest.mark.parametrize('own_card', [None, 'R1', 'R2'])
+@pytest.mark.parametrize('sub', ['', '.brickyard/', '_runtime/kwt/R1/'])
+def test_r17528_every_knowledge_dir_of_the_plan_counts(tmp_path, monkeypatch, sub, own_card):
+    """R17528: an entry opened in the plan folder, the knowledge repository or any card's checkout is the same entry,
+    whatever card checkout AB_KNOWLEDGE_HOME names in the process that runs the audit."""
+    plan = _plan(tmp_path)
+    for d in ('.brickyard', '_runtime/kwt/R1', '_runtime/kwt/R2'):
+        (plan / d / '.git').mkdir(parents=True)
+    monkeypatch.delenv('AB_REMOTE', raising=False)
+    monkeypatch.delenv('AB_KNOWLEDGE_HOME', raising=False)
+    if own_card:
+        monkeypatch.setenv('AB_KNOWLEDGE_HOME', str(plan / '_runtime' / 'kwt' / own_card))
+    p = str(plan).replace('\\', '/')
+    kd, rel = f'{p}/{sub}knowledge', f'fam/{sub}knowledge'
+    tdir = _session(tmp_path, plan, 'a', _brief(plan, strong=['a.md', 'b.md', 'c.md', 'd.md']), [
+        _call('t1', 'Read', file_path=f'{kd}/a.md'.replace('/', os.sep)),
+        _call('t2', 'Bash', command=f'cat "{kd}/b.md" {p}-other/{sub}knowledge/no1.md'),
+        _call('t3', 'Grep', pattern='x', path=f'{kd}/c.md'),
+        _call('t4', 'Grep', pattern='x', path=kd),                     # a search of the dir
+        _call('t5', 'Grep', pattern='x', output_mode='content'),       # a wider one that hit an entry
+        _result('t5', f'{rel}/d.md:2:x\nother/{sub}knowledge/no2.md:1:x'.replace('/', '\\')),
+        _call('t6', 'Bash', command=f'grep -rl foo "{kd}"'),
+        _call('t7', 'Edit', file_path=f'{kd}/a.md'),
+        _call('t8', 'Write', file_path=f'{kd}/new.md'),
+        _call('t9', 'Read', file_path=f'{kd}/sub/no3.md'),
+    ])
+    r = knowaudit.parse(str(tdir / 'a.jsonl'), str(plan))
+    assert r['read'] == ['a.md', 'b.md', 'c.md', 'd.md']
+    assert r['edited'] == ['a.md', 'new.md'] and r['created'] == ['new.md']
+    assert r['greps'] == 3 and r['code_edit'] is None
+    assert r['touched_unlisted'] == []
+
+
+def test_r17528_usage_redoes_records_cached_by_an_older_parse(tmp_path):
+    import time as _t
+    plan = _plan(tmp_path)
+    now = _t.time()
+    ts = _t.strftime('%Y-%m-%dT%H:%M:%SZ', _t.gmtime(now - 3600))
+    tdir = _session(tmp_path, plan, 'a', _brief(plan, strong=['hints.md']),
+                    [_use('Read', file_path=str(plan / '_runtime' / 'kwt' / 'R1' / 'knowledge' / 'hints.md'))], ts=ts)
+    s = os.stat(tdir / 'a.jsonl')
+    cache = tmp_path / 'cache.json'
+    cache.write_text(json.dumps({'a.jsonl': {'k': f'{s.st_size}:{s.st_mtime_ns}', 'r': {     # the key before R17528
+        'time': ts, 'item': 'R7', 'listed': ['hints.md'], 'used': []}}}), encoding='utf-8')
+    recs, complete = knowaudit.usage(str(plan), now, 30, tdir=str(tdir), cache_path=str(cache))
+    assert complete and [r['used'] for r in recs] == [['hints.md']]
 
 
 def test_transcripts_dir_slug():
