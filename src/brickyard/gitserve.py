@@ -31,8 +31,10 @@ import subprocess
 import threading
 
 from .board_base import runs_for
+from .prompttext import shell_words, texts
 from .winproc import quiet_kw
 
+TEXT = texts(__file__)
 PREFIX = '/git/'
 WHICH = ('code', 'knowledge')
 PATH_RE = re.compile(r'/git/([^/]+)/(code|knowledge)(?:\.git)?(/info/refs|/git-upload-pack|/git-receive-pack)')
@@ -41,17 +43,17 @@ MAX_PROCS = 4
 TIMEOUT_S = 3600            # one transfer at most this long; the child is killed after it
 CHUNK = 1 << 16
 ZERO = '0' * 40
-HOOK = """#!/bin/sh
+HOOK = f"""#!/bin/sh
 # brickyard gitserve (R11547-1): a member pushes only refs/heads/ab/<id> of a card their runner holds now
 while read old new ref; do
-  short=${ref#refs/namespaces/*/refs/}
+  short=${{ref#refs/namespaces/*/refs/}}
   [ "$short" = "$ref" ] || ref="refs/$short"
   case " $AB_GIT_ALLOW " in
     *" $ref "*) ;;
-    *) echo "brickyard: you may push only refs/heads/ab/<id> of a card your runner holds now, not $ref" >&2; exit 1;;
+    *) echo "{shell_words(TEXT('hook.not-held'), 'ref')}" >&2; exit 1;;
   esac
   case "$new" in
-    0000000000000000000000000000000000000000) echo "brickyard: deleting $ref is not allowed" >&2; exit 1;;
+    0000000000000000000000000000000000000000) echo "{shell_words(TEXT('hook.delete'), 'ref')}" >&2; exit 1;;
   esac
 done
 exit 0
