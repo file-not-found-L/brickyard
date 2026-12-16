@@ -76,7 +76,7 @@ hand-over below; everything else is 401.
   is listed in DEVICE_POST. Good for every family served here, whichever one it was let into;
 - a member of the family named (R8369): MEMBER_GET / MEMBER_POST (the queue: read cards, post, quote, answer, mark
   read); what they post or answer carries `member=<name>` in its trigger record;
-- an executor: nothing here.
+- a member's executor (R16747): none of the console's routes; only /api/member/* and /git/ below, its own cards.
 An owner's token is refused unless it came at this computer or over the tailnet (reqroute.TRUSTED).
 POST /api/local_token  {} -> {token}: this computer's own token for a page opened at this computer, so the user never
                       types one (R16611-11): only as callers.may_hand_over allows. The page keeps it in memory.
@@ -113,7 +113,10 @@ R10564-2 (ui/sharedproxy.py): ?family=shared:<local family> (owner only) = the b
                       returned as is; host unreachable: 502 {error, reason}; any other route: 403
 
 R9163 (R9045-1, brickyard.memberwork; every body carries `api` = memberwork.API_VERSION). R14782: these go to the
-board service (brickyard.boardsvc) as is; a member token, or the family's owner token at loopback (whole board):
+board service (brickyard.boardsvc) as is; the token of a member's executor, or the family's owner token at loopback
+(whole board); a member's device token only for version, view, watch and machine (boardsvc.who):
+POST /api/member/machine   {api, device}              -> {token, id, device}: R16747, a token of its own for an executor
+                           of this member on machine `device`, given once
 POST /api/member/list      {api, states?, to?}        -> {seq, items} in the caller's scope (R14782)
 POST /api/member/call      {api, method, args?, kwargs?} -> {value}: owner only, one Board method of cli.py's
                            (memberwork.OWNER_CALLS)
@@ -169,6 +172,7 @@ from urllib.parse import parse_qs, urlsplit
 from .. import (boardclient, boardsvc, boardview, callers, gitserve, identity, members, memberhome, memberwork,
                 reqroute, wakeup)
 from ..board import ITEM_ID_RE, BoardError, reader_of, split_family_id
+from ..board_base import Worker
 from ..control.common import is_family, paths
 from ..daemon.registry import runtime_dir
 from ..control.status import mark_keepers, retire_marks
@@ -910,7 +914,8 @@ def make_handler(fams):
 
         # ---------------------------------------------------------------- GET
         def _git(self, u):
-            """R11547-1: /git/<family>/code|knowledge, a member's git remote (brickyard.gitserve): member token only,
+            """R11547-1: /git/<family>/code|knowledge, a member's git remote (brickyard.gitserve): the token of
+            their executor (R16747), or of their device (fetch: an executor that has no token of its own yet),
             outside the family lock; the transfer is a git child process streamed from this thread. A refusal is
             text/plain: git prints that body to the member as `remote: <message>`."""
             def refuse(msg, code=403):
@@ -924,9 +929,9 @@ def make_handler(fams):
                 who = self._who(family)
             except members.MemberError as e:
                 return refuse(str(e))
-            if who['role'] != 'member':
-                return refuse('the git service is for members: it needs a member token')
-            member = who['person']
+            if who['person'] == members.OWNER:
+                return refuse('the git service is for members: it needs a member\'s token')
+            member = Worker(who['person'], who['id']) if who['role'] == 'executor' else who['person']
             try:
                 app = fams.get(family)
 
@@ -1318,7 +1323,7 @@ def make_handler(fams):
                     app = fams.get(family)
                 except BoardError:
                     raise members.MemberError('not a member of that board', 401)
-                member = boardsvc.who(app.fdir, token, route, u.path)
+                member = boardsvc.who(app.fdir, token, route, u.path, body)
                 if u.path == boardview.VIEW_PATH:     # R14997: inproc (tests) only, the service's views code
                     tag, value, now = app.conn()._local_views().view(member, body)
                     if value is None:

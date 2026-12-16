@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
 from brickyard import members  # noqa: E402
+from brickyard.board_base import Worker  # noqa: E402
 from test_ui import ServerBase  # noqa: E402
 
 FWD = {'X-Forwarded-For': '203.0.113.9'}   # what a tunnel (Tailscale Funnel) adds
@@ -131,6 +132,29 @@ class MembersFileTest(unittest.TestCase):
         self.assertEqual(members.check(self.f, new, now=end), 'alice')
         box = members.add(self.f, 'alice', now=1000.0, device='box', role='executor')
         self.assertEqual(members.identify(self.f, box, now=1e12)['role'], 'executor')   # never expires
+
+    def test_executors_of_a_member(self):
+        """R16747: several, each with its own token and end; none without the member, nor after their last device."""
+        with self.assertRaises(members.MemberError):
+            members.add_machine(self.f, 'alice', 'box')                                 # no member of that name
+        pc = members.add(self.f, 'alice', device='pc')
+        one, two = (members.add_machine(self.f, 'alice', 'box') for _ in range(2))
+        self.assertEqual((one['device'], two['device']), ('box', 'box-2'))
+        self.assertEqual(members.machines(self.f, 'alice'), {one['id'], two['id']})
+        for m in (one, two):
+            members.note_seen(self.f, Worker('alice', m['id']), now=1000.0)
+        self.assertTrue(members.revoke(self.f, id=one['id']))
+        self.assertEqual([bool(members.identify(self.f, t)) for t in (one['token'], two['token'], pc)],
+                         [False, True, True])
+        self.assertEqual([members.machine_online(self.f, 'alice', m['id'], now=t)
+                          for m, t in ((one, 1010.0), (two, 1010.0), (two, 1010.0 + members.EXECUTOR_STALE_S))],
+                         [False, True, False])
+        self.assertEqual(members.executor_state(self.f, now=1010.0)['alice']['state'], 'online')
+        box = members.add(self.f, members.OWNER, device='box', role='executor')
+        members.revoke(self.f, id=members.identify(self.f, pc)['id'])                   # alice is gone
+        members.add(self.f, 'alice')                                                    # someone under that name
+        self.assertIsNone(members.identify(self.f, two['token']))
+        self.assertTrue(members.identify(self.f, box))
 
     def test_renewal_that_cannot_be_written_still_answers(self):
         tok = members.add(self.f, 'alice', now=1000.0)

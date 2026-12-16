@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
 from brickyard import cli, members, memberwork, remote  # noqa: E402
+from brickyard.board_base import Worker  # noqa: E402
 from test_ui import ServerBase  # noqa: E402
 
 FWD = {'X-Forwarded-For': '203.0.113.9'}
@@ -34,7 +35,9 @@ class RemoteAbTest(ServerBase):
 
     def setUp(self):
         super().setUp()
-        self.tok = members.add(self.fdir, 'alice')
+        members.add(self.fdir, 'alice')
+        got = members.add_machine(self.fdir, 'alice', 'box')       # R16747: the executor's own token
+        self.tok, self.mid = got['token'], got['id']
         members.enable(self.fdir)
         members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744
         self.member = os.path.join(self.tmp.name, 'member')       # the member's machine: no board folder
@@ -70,7 +73,7 @@ class RemoteAbTest(ServerBase):
     def claimed_card(self, title='calibrate the frobnicator widget', body='', modify=None):
         cid = self.board.post('request', 'scripts', 'user', title, body, modify=modify)['id']
         memberwork.assign(self.fdir, cid, 'alice')
-        memberwork.claim(self.fdir, 'alice', cid, 'run1')
+        memberwork.claim(self.fdir, Worker('alice', self.mid), cid, 'run1')
         return cid
 
     def fields(self, **f):
@@ -272,9 +275,9 @@ class RemoteAbTest(ServerBase):
         self.assertEqual(rc, 0, err.getvalue())
         self.assertIn(cid, out.getvalue())
         (ho,) = [i for i in self.items().values() if i.get('type') == 'handoff']
-        self.assertEqual((ho['poster'], ho['to']), ('m.alice.run1', 'scripts'))
+        self.assertEqual((ho['poster'], ho['to']), (f'm.alice.{self.mid}-run1', 'scripts'))
         self.assertEqual(json.loads(ho['body'])['kept'], [{'id': cid}])
-        self.assertEqual((self.items()[cid]['state'], self.items()[cid]['instance']), ('claimed', 'm.alice.run1'))
+        self.assertEqual((self.items()[cid]['state'], self.items()[cid]['instance']), ('claimed', f'm.alice.{self.mid}-run1'))
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             self.assertEqual(handoff.main(['--as', 'scripts', 'show', '--latest']), 4)
 

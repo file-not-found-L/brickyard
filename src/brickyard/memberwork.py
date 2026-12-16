@@ -9,8 +9,15 @@ them (ui.actions.submit / quote), a card their runner posts too (post below); th
 (POST /api/assign). Only that member's runner claims it here; the owner's daemon never dispatches it, except one
 posted while the owner had "run by this computer" on for them (`host_run`, R16744: board_base.runner_of, hostrun).
 
-Instances: the runner names its instance (`inst`, INST_RE); the board records it as `m.<member>.<inst>`, so a
-member can never act as the owner's workers or another member. The claim event carries `member`.
+Who calls (R16747): the member's executor, by a token of its own (role executor, `member` is then a board_base.Worker:
+the person and the machine, that token's id). A person may have several, on any machine. Their devices' token does
+not do this work (boardsvc.who); it only asks for an executor's token (machine, below).
+
+Instances: the runner names its instance (`inst`, INST_RE); the board records it as `m.<member>.<machine>-<inst>`
+(instance_of), so a member can never act as the owner's workers or another member, nor one machine of theirs as
+another. The claim event carries `member`. Between a member's machines: a card one of them worked on goes on there
+while it is online (its commits are there), else on any (claim); a revoked one's cards are given back when another
+asks for work (free_gone).
 
 Lease: a member claim lasts lease_s (MEMBER_LEASE_S unless the runner asks for LEASE_MIN..LEASE_MAX) past the
 last heartbeat (Board.touch, the alive/ file the owner's workers use too). When heartbeats stop, the board's fold
@@ -56,10 +63,15 @@ import threading
 from . import members
 from .board import (AUTO, CLAIMABLE,DEFAULT_LEASE_S, HUMAN, KINDS, Board, Conflict, _safe, basis_problem,
                     compose_fields, conclusion_problem, deps_done, FIELDS)
-from .board_base import host_member, may_modify, runner_of
+from .board_base import (MACHINE_RE, MEMBER_PREFIX, host_member, machine_of, may_modify, member_of_instance,
+                         runner_of, runs_for)
 
 API_VERSION = 3     # 2 (R9045-4): /api/member/show, `fields` on done; 3 (R14518): items, wait, hand_over, note,
 #                     read, heartbeat with `instances`
+# R16747: what a member's executor that still works with their device's token is told instead (boardsvc.who), so it
+# updates itself as for any newer host (memberhome.API_REFUSED_RE) and then gets its own token. The calls are the
+# same, so nobody else's number moved: members' consoles and the owner's `ab` go on. The next API_VERSION is 5.
+EXECUTOR_API = 4
 INST_RE = re.compile(r'[A-Za-z0-9_-]{1,32}')
 MEMBER_LEASE_S = 600
 LEASE_MIN, LEASE_MAX = 60, DEFAULT_LEASE_S
@@ -96,7 +108,24 @@ def _board(fdir):
 
 def version():
     from . import __version__
-    return {'api': API_VERSION, 'version': __version__}
+    return {'api': API_VERSION, 'version': __version__, 'machine_tokens': True}     # R16747: memberhome.own_token
+
+
+def finishing(fdir, member):
+    """R16747: has an executor that still uses member `member`'s device token an instance at work? Its instances name
+    no machine, and only its own heartbeats keep them alive: once it is idle this is over for good, since no card is
+    claimed that way any more."""
+    b = _board(fdir)
+    since = b.clock() - MEMBER_LEASE_S
+    return any(t >= since and runs_for(n, str(member)) for n, t in b.alive().items())
+
+
+def refuse_device(body):
+    """R16747: an executor's call with a device's token. 'this host speaks api N' is for an executor from before
+    machine tokens (memberhome.API_REFUSED_RE)."""
+    raise MemberApiError(f'client api {(body or {}).get("api")!r}, this host speaks api {EXECUTOR_API} to a member\'s '
+                         'executor: it works with a machine token of its own, this is a device\'s token. Update '
+                         'brickyard on that machine and start its executor: it gets its token by itself', 409)
 
 
 def check_api(body):
@@ -121,7 +150,10 @@ def instance_of(member, inst):
         return inst
     if not isinstance(inst, str) or not INST_RE.fullmatch(inst):
         raise MemberApiError('instance: letters, digits, _ - (1..32), named by the runner', 400)
-    return f'm.{_safe(member)}.{inst}'
+    machine = getattr(member, 'machine', None)
+    if not machine and MACHINE_RE.match(inst):      # R16747: a caller without a machine never names one
+        raise MemberApiError('instance: this name belongs to an executor with a token of its own', 400)
+    return f'm.{_safe(member)}.{machine}-{inst}' if machine else f'm.{_safe(member)}.{inst}'
 
 
 def _item(items, item_id):
@@ -156,15 +188,53 @@ def merge_state(fdir, items):
 
 
 def cards(fdir, member):
-    """-> {'ready': open cards assigned to this member whose deps are done, 'held': the ones its runners hold}."""
-    items = _board(fdir).fold()
+    """-> {'ready': open cards assigned to this member whose deps are done, 'held': the ones this executor holds}."""
+    b = _board(fdir)
+    items = b.fold()
+    if free_gone(fdir, member, b, items):
+        items = b.fold()
     mine = [it for it in items.values() if runner_of(it) == member and it['kind'] in CLAIMABLE]
     ready = [_row(it) for it in sorted(mine, key=lambda i: i['seq'])
              if it['state'] == 'open' and deps_done(it, items)]
-    held = [_row(it) for it in mine if it['state'] == 'claimed' and it.get('member') == member]
+    held = [_row(it) for it in mine if it['state'] == 'claimed' and runs_for(it.get('instance'), member)]
     host = {'cooperate': bool(members.cooperate_brief(fdir).get('enabled')), 'merge': merge_state(fdir, items)}
-    # R14531: `member` = whose token this is (the executor's RemoteBoard.member: it starts cards assigned to them)
-    return {'ready': ready, 'held': held, 'host': host, 'member': member}
+    # R14531: `member` = whose token this is (the executor's RemoteBoard.member: it starts cards assigned to them);
+    # R16747: `machine` = this executor's part of its instances' names (None: the caller has no token of its own)
+    return {'ready': ready, 'held': held, 'host': host, 'member': member,
+            'machine': getattr(member, 'machine', None)}
+
+
+def free_gone(fdir, member, b, items):
+    """R16747: the cards a revoked machine of this member's holds go back to open when another of their executors asks
+    for work: what it was working on, without waiting for the lease, and a wait only that machine could meet (a
+    process there, its restart), which nothing else would ever end. Its other waits go on: the host settles those.
+    -> the ids."""
+    if not getattr(member, 'machine', None):
+        return []
+    live, out = members.machines(fdir, member), []
+    for it in items.values():
+        w = it.get('waiting') or {}
+        inst = w.get('instance') or it.get('instance')
+        if it['state'] != 'claimed' or member_of_instance(inst) != _safe(member) \
+                or machine_of(inst) in live | {None}:
+            continue
+        if w and not any(x.startswith('proc:') or x == 'restart:daemon' for x in w.get('on') or ()
+                         if x not in (w.get('resolved') or ())):
+            continue
+
+        def same(now, i=it['id'], inst=inst, t=w.get('t')):
+            x = now.get(i) or {}
+            ww = x.get('waiting') or {}
+            if x.get('state') != 'claimed' or (ww.get('instance') or x.get('instance')) != inst or ww.get('t') != t:
+                raise Conflict(f'{i} moved on')
+        try:
+            b.append({'op': 'release', 'id': it['id'], 'instance': AUTO, 'drop_wait': True}, same)
+        except Conflict:
+            continue
+        b.note(it['id'], '原来做这张卡的执行端已被作废，卡放回队列，由同一成员的其他执行端接着做。那台机器上没有推送的改动不在'
+                         '这里。', instance=AUTO)
+        out.append(it['id'])
+    return out
 
 
 HOLD_MAX_S = 25      # R10318: longest a held /api/member/cards waits (under common proxy idle timeouts)
@@ -255,6 +325,10 @@ def claim(fdir, member, item_id, inst, lease_s=None):
                              'assigned to them', 403)
     if host_member(it):
         raise Conflict(f'{it["id"]} is worked by the owner\'s computer for you, not by your runner')     # R16744
+    home = machine_of(it.get('last_instance'))
+    if home and home != getattr(member, 'machine', None) and members.machine_online(fdir, member, home, b.clock()):
+        raise Conflict(f'{it["id"]} was worked on by another executor of yours that is online: it goes on there, '
+                       'where its commits are')     # R16747
     if may_modify(it):      # R16255: the plan's branch is there before the member's machine fetches it
         card_base(fdir, items, it)
     b.claim(it['id'], it['to'], instance, lease, extra={'member': member})
@@ -387,13 +461,17 @@ def no_paths(text):
 
 def show(fdir, member, item_id):
     """R9045-4: -> {'id', 'text': `ab show <id>` as the owner's machine prints it, no local paths; 'item': the
-    card's SHOW_KEYS (strings without local paths) and the user's notes}. Any card on the board (a member reads
-    every card in the console too); no plan file is read."""
+    card's SHOW_KEYS (strings without local paths) and the user's notes}. R16747: a card in the member's scope (the
+    member reads the rest in their console); no plan file is read."""
     from .itemview import item_lines
     items = _board(fdir).fold()
     it = _item(items, item_id)
     if is_owner(member):     # R14782: the owner reads the whole card, paths and all
         return {'id': it['id'], 'text': '\n'.join(item_lines(it, items)), 'item': it}
+    if it['id'] not in in_scope(items, member):
+        raise MemberApiError(f'{it["id"]} is not in your scope: an executor reads only its member\'s cards (those '
+                             'assigned to them or posted by their instances, and their children); they can read the '
+                             'others in their console', 403)
     out = {}
     for k in SHOW_KEYS:
         v = it.get(k)
@@ -587,7 +665,8 @@ MERGE_KEYS = ('state', 'landed', 'branch')
 
 
 def _mine(member, instance):
-    return isinstance(instance, str) and instance.startswith(f'm.{_safe(member)}.')
+    """One of this person's instances, on any machine of theirs (what they see; to act for one: runs_for)."""
+    return isinstance(instance, str) and member_of_instance(instance) == _safe(member)
 
 
 def _own_card(it, member):
@@ -936,7 +1015,6 @@ def live_instances(alive, now, lease_s=MEMBER_LEASE_S):
     """R14595: the members' instances (m.*) that are alive on their machines: their executor's heartbeat touched
     the instance's alive/ mark within a member lease. The host daemon's lost_handovers / orphan_replies count them
     as live, like its own registry's active instances, so an answer handed to one is not taken back."""
-    from .board_base import MEMBER_PREFIX
     return {n for n, t in (alive or {}).items() if n.startswith(MEMBER_PREFIX) and t >= now - lease_s}
 
 
@@ -1019,8 +1097,8 @@ def resolve_restart(fdir, member, body, run=None):
     key = 'restart:daemon'
     if not (it['state'] == 'claimed' and key in (w.get('on') or ()) and key not in (w.get('resolved') or {})):
         raise Conflict(f'{it["id"]} is not waiting on {key} ({it["state"]})')
-    if not _mine(member, w.get('instance')):
-        raise MemberApiError(f'{it["id"]} waits for {w.get("instance")}, not one of your instances: its '
+    if not runs_for(w.get('instance'), member):
+        raise MemberApiError(f'{it["id"]} waits for {w.get("instance")}, not one of this executor\'s instances: its '
                              f'{key} is that daemon\'s', 403)
     verdict = loaded.card_loaded(it, {'head': head}, repo=(it.get('merge') or {}).get('repo') or None, run=run)
     if verdict is not True:
@@ -1234,6 +1312,14 @@ def assign(fdir, item_id, member, now=None):
     return {'id': it['id'], 'assignee': member, 'seq': ev['seq']}
 
 
+def machine(fdir, member, body):
+    """R16747: {device: the machine's name} -> {token, id, device, member}: a machine token for one more executor of
+    the member whose device asks, given once (members.add_machine)."""
+    if is_owner(member) or getattr(member, 'machine', None):
+        raise MemberApiError('a machine token is asked for with a member\'s device token', 403)
+    return dict(members.add_machine(fdir, member, body.get('device')), member=member)
+
+
 ROUTES = {
     '/api/member/cards': lambda fdir, m, body: cards(fdir, m),
     '/api/member/claim': lambda fdir, m, body: owner_claim(fdir, body) if is_owner(m) else claim(
@@ -1256,8 +1342,13 @@ ROUTES = {
     '/api/member/list': list_view,         # R14782: `ab list` (member: in scope, cut; owner: all)
     '/api/member/call': owner_call,        # R14782: owner only, the Board methods cli.py calls
     '/api/member/watch': watch_view,       # R14997: the console's change subscription (held: held_watch)
+    '/api/member/machine': machine,        # R16747: an executor's own token, for its member's device token
 }
 VERSION_PATH = '/api/member/version'
+MACHINE_PATH = '/api/member/machine'
+# R16747: what a member's executor may call, and what their device may (with the view, boardsvc's)
+EXECUTOR_CALLS = frozenset(ROUTES) - {'/api/member/call', '/api/member/watch', MACHINE_PATH} | {VERSION_PATH}
+MEMBER_CALLS = frozenset({VERSION_PATH, '/api/member/watch', MACHINE_PATH})
 
 
 def handle(path, fdir, member, body):

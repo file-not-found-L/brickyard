@@ -13,7 +13,9 @@ Starts (Q12 a, R14469): no reconcile proposal; each tick the ready cards of this
 member, deps done) are claimed for fresh instances while this machine's policy allows: max_concurrent_turns (its
 turn slots, every family on this machine), usd_per_day, max_total, and no plan-limit hold (撞额度挂起: slots() is 0
 until the window resets, so the card is not claimed again and again). One card per instance, as on the owner's
-machine; a card is never claimed at post time.
+machine; a card is never claimed at post time. R16747: a member may run several executors, each with a token of its
+own (RemoteBoard.machine); which of them gets a card is the host's to say (memberwork.claim), and the waits that are
+about one machine (a process, a restart) are left to that one (RemoteBoard.here).
 R14808: the owner's executor starts by the daemon's rules instead (owner_starts: the start / scale proposals the
 daemon's reconcile wrote, acted on by core_starts.proposals / do_start: paused and human workloads, the plan's Max,
 require_approval, holds for the user with approval_ttl carry-over, cards reserved for a hand-off's successor);
@@ -270,7 +272,8 @@ class ExecutorSteps:
             w = it.get('waiting') or {}
             m = it.get('merge') or {}
             if not (it['state'] == 'claimed' and 'restart:daemon' in (w.get('on') or ())
-                    and 'restart:daemon' not in (w.get('resolved') or {}) and m.get('state') == 'merged'):
+                    and 'restart:daemon' not in (w.get('resolved') or {}) and m.get('state') == 'merged'
+                    and self.board.here(w.get('instance'))):     # R16747: not another machine's of this member
                 continue
             live.add(it['id'])
             if asked.get(it['id']) == head:
@@ -333,7 +336,23 @@ class ExecutorSteps:
         plan = (self.items.get(iid) or {}).get('plan')
         if plan:
             self.fetch_plan(cfg['repo'], plan, wl, iid)
-        return worktrees.card_create(cfg, iid, run=self.git, plan=plan)
+        other = getattr(self.board, 'machine', None) and self.fetch_card(cfg['repo'], iid)
+        info = worktrees.card_create(cfg, iid, run=self.git, plan=plan)
+        if other:
+            rc, out = self.git(['-C', info['path'], 'merge', '--ff-only', other])
+            if rc != 0:
+                self.log('card_fetch', workload=wl, item=iid, ok=False,
+                         reason=f'{other} and this machine\'s {info["branch"]} both have commits: {out[-200:]}')
+        return info
+
+    def fetch_card(self, repo, iid):
+        """R16747: the card's branch as an earlier run pushed it, perhaps from another machine of this member.
+        -> origin/ab/<iid>, or None when the host has none (a card's first run) or cannot be reached."""
+        from .. import gitserve
+        br = worktrees.CARD_BRANCH + iid
+        rc, _ = self.git(['-C', repo, 'fetch', '-q', 'origin', f'+refs/heads/{br}:refs/remotes/origin/{br}'],
+                         timeout=PLAN_FETCH_S, env=gitserve.auth_env(self.board.cfg['url'], self.board.cfg['token']))
+        return f'origin/{br}' if rc == 0 else None
 
     def fetch_plan(self, repo, plan, wl, iid):
         """R16255: origin/plan/<plan> of the clone as the host has it now. A failed fetch is logged: the card then

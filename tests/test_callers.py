@@ -195,7 +195,7 @@ class TokenOnlyTest(ServerBase):
                 return e.http
         for way in WAYS:
             owner = members.OWNER if way in ('local', 'tailnet') else 403
-            self.assertEqual([who(way, n) for n in self.tokens], [401, owner, owner, 'alice', 401], way)
+            self.assertEqual([who(way, n) for n in self.tokens], [401, owner, owner, 'alice', 403], way)
         self.assertEqual(who('local', 'this computer', '/api/member/call'), members.OWNER)
         self.assertEqual(who('tailnet', 'owner device', '/api/member/call'), 403)
         api = {'api': memberwork.API_VERSION}

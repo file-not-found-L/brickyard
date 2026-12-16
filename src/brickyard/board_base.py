@@ -246,7 +246,7 @@ def _safe(name):
     return ''.join(c if c.isalnum() or c in '-_.' else '_' for c in name)
 
 
-MEMBER_PREFIX = 'm.'     # memberwork.instance_of: a member's instance on the host board is m.<member>.<inst>
+MEMBER_PREFIX = 'm.'     # memberwork.instance_of: a member's instance on the host board is m.<member>.<inst> (machine_of)
 
 
 def member_of_instance(instance):
@@ -258,13 +258,43 @@ def member_of_instance(instance):
     return rest.rpartition('.')[0] or rest or None     # <inst> holds no dot (memberwork.INST_RE), a name may
 
 
+class Worker(str):
+    """R16747: a member as their executor's own token names them: the person (what every rule compares and the board
+    stores) and `machine`, that token's id. A plain name is the person without a machine: their device."""
+    machine = None
+
+    def __new__(cls, name, machine):
+        w = super().__new__(cls, name)
+        w.machine = machine
+        return w
+
+
+MACHINE_RE = re.compile(r'([0-9a-f]{12})-')     # how <inst> starts for an executor with a token of its own
+
+
+def machine_of(instance):
+    """R16747: -> the machine id in a member's instance name m.<member>.<machine>-<inst>; None for one from before
+    executors had their own tokens (m.<member>.<inst>) and for the owner's."""
+    if not member_of_instance(instance):
+        return None
+    m = MACHINE_RE.match(str(instance).rpartition('.')[2])
+    return m.group(1) if m else None
+
+
+def runs_for(instance, member):
+    """R16747: may `member` (a Worker, or a plain name) act for `instance`? It is that person's, and on that very
+    machine; one that names no machine is open to any of that person's (its executor has a token now, or is about
+    to get one), and is all a plain name may act for."""
+    return (member_of_instance(instance) == _safe(member)
+            and machine_of(instance) in (None, getattr(member, 'machine', None)))
+
+
 def member_wait(it, member=None):
-    """R14595: is card `it`'s wait one of a member's instances (waiting.instance m.<member>.*, any member when
-    `member` is None)? Such a wait names a process on the member's machine (proc:<pid>): the host's own
-    kept_procs leaves it to that member's executor, which meets it through /api/member/resolve_proc."""
+    """R14595: is card `it`'s wait one of a member's instances (any member's when `member` is None)? Such a wait
+    names a process on the member's machine (proc:<pid>): the host's own kept_procs leaves it to that executor
+    (R16747: runs_for), which meets it through /api/member/resolve_proc."""
     inst = str((it.get('waiting') or {}).get('instance') or '')
-    pre = MEMBER_PREFIX + (f'{_safe(member)}.' if member else '')
-    return inst.startswith(pre)
+    return runs_for(inst, member) if member else inst.startswith(MEMBER_PREFIX)
 
 
 def addressed_to(item, workload):

@@ -7,7 +7,8 @@
                Nothing here reads or writes a board folder.
 
 Instance names: the local registry keeps the runtime's id (a uuid: it is also the conversation id); the host
-records `m.<member>.<inst>` with inst = memberwork.INST_RE (1..32 of [A-Za-z0-9_-]). wire() is the local id with
+records `m.<member>.<machine>-<inst>` (R16747: machine = the id of this executor's token, cfg `machine`) with inst =
+memberwork.INST_RE (1..32 of [A-Za-z0-9_-]). wire() is the local id with
 its dashes taken out (a uuid fits in 32), and every instance name in what the host sends back (an item's
 instance / poster / waiting.instance / cancel_by / done_instance / delivered_to / runs, an event's instance) is
 turned back into the local id when it is one of ours (localize), so the steps compare them with registry ids as
@@ -90,6 +91,7 @@ class RemoteBoard:
         # own names (no m.<member>. prefix, no wire()), and whose cards it starts is the unassigned ones (member None)
         self.owner = self.cfg['member'] == OWNER
         self.member = None if self.owner else self.cfg['member']
+        self.machine = None if self.owner else self.cfg.get('machine')      # R16747: its part of the host's names
         self.clock = clock
         self._call = call
         self.local_ids = local_ids or (lambda: ())
@@ -183,7 +185,16 @@ class RemoteBoard:
         ids = set(self.local_ids()) | self._mine
         if self.owner:
             return {i: i for i in ids}
-        return {f'm.{self.member}.{wire(i)}': i for i in ids}
+        out = {f'm.{self.member}.{wire(i)}': i for i in ids}     # R16747: also the ones from before it had a token
+        if self.machine:
+            out.update({f'm.{self.member}.{self.machine}-{wire(i)}': i for i in ids})
+        return out
+
+    def here(self, inst):
+        """R16747: is `inst` (an instance in what the host sent, localized) this executor's, not one on another
+        machine of the same member? A host that names no machine has one executor per member."""
+        return not self.machine or inst in self._ours().values() \
+            or str(inst or '').startswith(f'm.{self.member}.{self.machine}-')
 
     @staticmethod
     def _loc(name, ours):
@@ -329,13 +340,13 @@ class RemoteBoard:
 
     def proc_gates(self):
         """As Board.proc_gates: a pid means nothing across machines, so each machine's executor meets only its own
-        instances' proc: waits (the owner's: no member's m.* ones; a member's host rows are theirs already)."""
+        instances' proc: waits (the owner's: no member's m.* ones; a member's: none of their other machines')."""
         out = {}
         for it in self.fold().values():
             w = it.get('waiting')
             if it['state'] != 'claimed' or not w:
                 continue
-            if self.owner and str(w.get('instance') or '').startswith('m.'):
+            if str(w.get('instance') or '').startswith('m.') if self.owner else not self.here(w.get('instance')):
                 continue
             for on in w.get('on') or ():
                 if on.startswith('proc:') and on not in (w.get('resolved') or ()):
@@ -492,7 +503,7 @@ def owner_port(fdir, clock=None, head=False):
 
 
 def remote_config(path):
-    """-> the executor's settings file (JSON): url, family, token, member (root optional)."""
+    """-> the executor's settings file (JSON): url, family, token, member (root, machine optional)."""
     with open(path, encoding='utf-8-sig') as fh:
         cfg = json.load(fh)
     miss = [k for k in ('url', 'family', 'token', 'member') if not cfg.get(k)]

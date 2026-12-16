@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
 from brickyard import gitserve, members, memberwork  # noqa: E402
+from brickyard.board_base import Worker  # noqa: E402
 from brickyard.ui.server import make_server  # noqa: E402
 from test_ui import ServerBase  # noqa: E402
 
@@ -42,7 +43,9 @@ class GitServeTest(ServerBase):
 
     def setUp(self):
         super().setUp()
-        self.tok = members.add(self.fdir, 'alice')
+        members.add(self.fdir, 'alice')
+        got = members.add_machine(self.fdir, 'alice', 'box')       # R16747: the executor's own token
+        self.tok, self.mid = got['token'], got['id']
         self.bob = members.add(self.fdir, 'bob.b')
         members.enable(self.fdir)
         members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744: bob's code is not taken (the default)
@@ -79,10 +82,10 @@ class GitServeTest(ServerBase):
             self.srv.git_slots.acquire()
         super().tearDown()
 
-    def held_card(self, member='alice'):
+    def held_card(self):
         cid = self.board.post('request', 'scripts', 'user', 'a task', 'do it')['id']
-        self.board.assign(cid, member, 'ui')
-        memberwork.claim(self.fdir, member, cid, 'pc')
+        self.board.assign(cid, 'alice', 'ui')
+        memberwork.claim(self.fdir, Worker('alice', self.mid), cid, 'pc')
         return cid
 
     def ls(self, url, env=None):
@@ -150,7 +153,7 @@ class GitServeTest(ServerBase):
         def part():
             cid = self.board.post('request', 'scripts', 'user', 'a part', parent=pid, modify=True)['id']
             self.board.assign(cid, 'alice', 'ui')
-            memberwork.claim(self.fdir, 'alice', cid, 'pc')
+            memberwork.claim(self.fdir, Worker('alice', self.mid), cid, 'pc')
             return cid
         write_policy(self.fdir, dict(read_policy_raw(self.fdir), plan_branches=False))
         off = part()
@@ -194,7 +197,7 @@ class GitServeTest(ServerBase):
         reg.data['plans'] = {f'{pid}|repo': {'fix': fix}}
         reg.save()
         self.board.assign(fix, 'alice', 'ui')
-        memberwork.claim(self.fdir, 'alice', fix, 'pc')
+        memberwork.claim(self.fdir, Worker('alice', self.mid), fix, 'pc')
         row = {r['id']: r for r in memberwork.items_view(self.fdir, 'alice', {})['items']}[fix]
         self.assertNotIn('plan', row)
         self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])
@@ -203,14 +206,34 @@ class GitServeTest(ServerBase):
 
     def test_code_is_refused_and_knowledge_taken_without_the_switch(self):
         """R16744 (R16155-1): a member who may not contribute code: no code push, their knowledge push as before."""
-        cid = self.held_card('bob.b')
-        env = gitserve.auth_env(self.url, self.bob)
+        cid = self.board.post('request', 'scripts', 'user', 'a task', 'do it')['id']
+        self.board.assign(cid, 'bob.b', 'ui')
+        env = gitserve.auth_env(self.url, members.add(self.fdir, 'bob.b', device='box', role='executor'))
+        bid = next(r['id'] for r in members.listing(self.fdir) if (r['name'], r['role']) == ('bob.b', 'executor'))
+        memberwork.claim(self.fdir, Worker('bob.b', bid), cid, 'pc')
         for which in ('code', 'knowledge'):
             dst = os.path.join(self.tmp.name, 'bob-' + which)
             git(self.tmp.name, 'clone', '-q', gitserve.remote_url(self.url, 'fam', which), dst, env=env)
             commit_file(dst, 'b.md', 'b\n', f'{cid}: b')
             p = git(dst, 'push', 'origin', f'HEAD:refs/heads/ab/{cid}', env=env, check=False)
             self.assertEqual(p.returncode == 0, which == 'knowledge', f'{which}: {p.stderr[-500:]!r}')
+
+    def test_only_the_machine_that_holds_the_card_pushes_it(self):
+        """R16747: the device's token fetches (an executor from before machine tokens gets the new code with it) but
+        pushes nothing, nor does the member's other executor; both repositories."""
+        cid = self.held_card()
+        device = gitserve.auth_env(self.url, members.add(self.fdir, 'alice', device='pc'))
+        two = gitserve.auth_env(self.url, members.add_machine(self.fdir, 'alice', 'two')['token'])
+        for which in ('code', 'knowledge'):
+            dst = os.path.join(self.tmp.name, 'a-' + which)
+            git(self.tmp.name, 'clone', '-q', gitserve.remote_url(self.url, 'fam', which), dst, env=device)
+            commit_file(dst, 'x.md', 'x\n', f'{cid}: x')
+            for name, env, why in (('device', device, 'machine token'), ('two', two, 'holds no card'),
+                                   ('box', self.env, None)):
+                p = git(dst, 'push', 'origin', f'HEAD:refs/heads/ab/{cid}', env=env, check=False)
+                self.assertEqual(p.returncode == 0, why is None, f'{which} {name}: {p.stderr[-500:]!r}')
+                if why:
+                    self.assertIn(why, p.stderr, f'{which} {name}')
 
     def test_no_held_card_no_push(self):
         dst = os.path.join(self.tmp.name, 'clone')

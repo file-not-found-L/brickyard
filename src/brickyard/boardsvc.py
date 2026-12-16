@@ -14,8 +14,10 @@ Who calls it:
 
 Auth (`who`): `Authorization: Bearer <token>`: the family's owner token -> member = members.OWNER (whole board,
 nothing cut); another device of the owner (R16741) -> the same, but only the calls that read (DEVICE_CALLS); an
-owner's token that came another way than reqroute.TRUSTED is refused; else a member token, or the token of an instance
-this machine runs for a member (hostrun: `ab` calls only, held to that member's rights). The service listens on
+owner's token that came another way than reqroute.TRUSTED is refused; else the token of a member's executor (R16747:
+memberwork.EXECUTOR_CALLS, for that person's cards), of a member's device (their console's calls and a token for an
+executor, memberwork.MEMBER_CALLS; an executor still at work with it finishes the cards it has, memberwork.finishing),
+or of an instance this machine runs for a member (hostrun: `ab` calls only, held to that member's rights). The service listens on
 loopback only and refuses any other peer.
 Every POST needs X-AB-UI: 1, as the console's (a browser page cannot send it cross-origin without a preflight).
 
@@ -39,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import callers, hostrun, members, memberwork, reqroute
-from .board_base import BoardError
+from .board_base import BoardError, Worker
 
 from .boardview import TOOK_HEADER, VIEW_PATH, Views   # noqa: E402  R14993: the console's board views
 
@@ -105,9 +107,10 @@ def write_record(fdir, host, port, launcher_pid=None):
 
 # ---------------------------------------------------------------- the calls (the service's and the console's fallback)
 
-def who(fdir, token, route, path=VIEW_PATH):
-    """-> members.OWNER or the member name of `token` on family `fdir` for a call of `path` that came in by `route`
-    (reqroute.ROUTES); MemberError 401/403 otherwise."""
+def who(fdir, token, route, path=VIEW_PATH, body=None):
+    """-> whom `token` calls for on family `fdir`, for a call of `path` that came in by `route` (reqroute.ROUTES):
+    members.OWNER, a member's name (their device) or a board_base.Worker (their executor on one machine, R16747);
+    MemberError 401/403 otherwise, 409 for a device that does an executor's work."""
     if not token:
         raise members.MemberError('the board service needs Authorization: Bearer <owner or member token>', 401)
     it = callers.identify((fdir,), token, route)
@@ -116,16 +119,24 @@ def who(fdir, token, route, path=VIEW_PATH):
             raise members.MemberError('this call is for the owner\'s computer only (another device uses the console\'s '
                                       'own routes)', 403)
         return members.OWNER
-    if it['role'] != 'member':
-        raise members.MemberError('not a member of that board (unknown, expired or revoked token)', 401)
+    if it['role'] == 'executor':
+        if it['person'] == members.OWNER:
+            raise members.MemberError('the owner\'s executor runs on the owner\'s computer, with its token', 403)
+        if path not in memberwork.EXECUTOR_CALLS:
+            raise members.MemberError('not open to an executor: it only takes and hands in its member\'s cards', 403)
+        return Worker(it['person'], it['id'])
+    if path == '/api/member/call':
+        raise members.MemberError('the board call is the owner\'s (owner token on this machine only)', 403)
+    if path != VIEW_PATH and path not in memberwork.MEMBER_CALLS and (
+            path == '/api/member/claim' or not memberwork.finishing(fdir, it['person'])):
+        memberwork.refuse_device(body)
     return it['person']
 
 
 def answer(path, fdir, member, body, lock, family=None):
     """One /api/member/* call -> its reply (dict, `ok` not set). The held calls (cards, items) take `lock` per look
     and hold none while they wait; the rest run under it."""
-    if path not in ('/api/member/watch', memberwork.VERSION_PATH):   # R14501: a member's executor reached the board
-        # (watch / version: a member's own console calls those too, so they prove nothing about the executor)
+    if path not in memberwork.MEMBER_CALLS:     # R14501: a member's executor reached the board (those, their console)
         members.note_seen(fdir, member)
     if path == '/api/member/cards':         # R10318: may hold
         return memberwork.held_cards(fdir, member, body, lock, family=family)
@@ -203,7 +214,7 @@ class Service:
             token = members.bearer(headers.get('Authorization'))
             if hostrun.is_token(token):
                 return 200, {'value': jsonable(self.hostrun_call(path, fdir, token, body, route)), 'ok': True}
-            member = who(fdir, token, route, path)
+            member = who(fdir, token, route, path, body)
             if path == VIEW_PATH:
                 res = self.views.answer(fdir, member, body)
                 if res.get('unchanged'):

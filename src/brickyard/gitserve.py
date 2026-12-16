@@ -5,8 +5,9 @@ account and is no collaborator of either repository.
     <console>/git/<family>/code        the family's code repository (code_repo)
     <console>/git/<family>/knowledge   its private knowledge repository (knowledge.knowledge_repo)
 
-Who: a member's token, sent as a request header (`http.<url>/git.extraHeader`, auth_env; never in the URL). The
-owner at loopback has no use for it and is refused, as on /api/member/*.
+Who: the token of a member's executor (R16747; `member` is then a board_base.Worker), sent as a request header
+(`http.<url>/git.extraHeader`, auth_env; never in the URL). A member's device token only fetches: an executor from
+before machine tokens gets the new code with it. The owner has no use for it and is refused.
 
 What a member sees: each member has a git namespace of their own in each repository (namespace(): refs/namespaces/
 m-<name>/). It holds a copy of the host's base branch (refreshed on every fetch, refresh()) as its only branch and
@@ -29,6 +30,7 @@ import re
 import subprocess
 import threading
 
+from .board_base import runs_for
 from .winproc import quiet_kw
 
 PREFIX = '/git/'
@@ -184,9 +186,12 @@ def refresh_plans(repo, ns, pids):
 
 
 def held_refs(items, member):
-    """-> the refs this member may push: refs/heads/ab/<id> of every card their runner holds now."""
+    """-> the refs this caller may push: refs/heads/ab/<id> of every card it holds now. R16747: the machine's own
+    cards, not another machine's of that person; a device token: only what its executor took before it had a token
+    of its own (board_base.runs_for)."""
     return sorted(f'refs/heads/ab/{it["id"]}' for it in items.values()
-                  if it.get('state') == 'claimed' and it.get('member') == member)
+                  if it.get('state') == 'claimed' and it.get('member') == member
+                  and runs_for(it.get('instance'), member))
 
 
 def hooks_dir(fdir):
@@ -294,7 +299,9 @@ def serve(h, fdir, family, which, tail, query, member, items_of, cooperate_on, s
             raise GitServeError(memberwork.NO_CODE, 403)
         allow = held_refs(items_of(), member)
         if not allow:
-            raise GitServeError('your runner holds no card on this board: nothing to push', 403)
+            raise GitServeError('this executor holds no card on this board: nothing to push' if
+                                getattr(member, 'machine', None) else 'only the executor that holds a card pushes, '
+                                'with its own machine token (this is a device\'s token)', 403)
         hooks = hooks_dir(fdir)
     elif not cooperate_on:
         raise GitServeError('cooperate is off on this board: the owner has to switch it on', 403)

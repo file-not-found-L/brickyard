@@ -46,7 +46,9 @@ class MemberHostTest(ServerBase):
 
     def setUp(self):
         super().setUp()
-        self.tok = members.add(self.fdir, 'alice')
+        members.add(self.fdir, 'alice')
+        got = members.add_machine(self.fdir, 'alice', 'box')       # R16747: the executor's own token
+        self.tok, self.mid = got['token'], got['id']
         members.enable(self.fdir)
         members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744
         from brickyard.daemon.policy import read_policy_raw
@@ -103,7 +105,7 @@ class MemberHostTest(ServerBase):
         sha = git(self.origin, 'rev-parse', f'refs/heads/ab/{cid}')
         self.assertEqual(it['delivery'], {'member': 'alice', 'branch': f'ab/{cid}', 'commit': sha})
         self.assertEqual(git(self.origin, 'rev-parse', 'master'), self.master0)     # master untouched
-        self.assertEqual(it['instance'], f'm.alice.alice-pc-{cid}')
+        self.assertEqual(it['instance'], f'm.alice.{self.mid}-alice-pc-{cid}')
 
     def test_both_clones_come_from_the_hosts_git_service_by_default(self):
         """R11547-1: both clones come from the host console (gitserve), and the card branch lands in the member's
@@ -220,6 +222,77 @@ class MemberHostTest(ServerBase):
     def test_hold_s_must_be_a_number(self):
         with self.assertRaisesRegex(RemoteError, '400'):
             remote.call(self.hcfg, '/api/member/cards', {'hold_s': 'x'})
+
+    def test_an_old_config_gets_its_own_token_by_itself(self):
+        """R16747: a runner.json from before machine tokens (the device's token typed in, or only the joined family
+        folder): the first start swaps it, keeps the rest of the file, and the next start asks for nothing. A
+        revoked one is not replaced by itself."""
+        device = members.add(self.fdir, 'alice', device='pc')
+        joined = os.path.join(self.tmp.name, 'joined')
+        members.join(joined, self.c.base, device)
+        members._save_joining(joined, {'state': 'joined', 'family': 'fam', 'name': 'alice', 'url': self.c.base})
+        for k, old in enumerate(({'url': self.c.base, 'family': 'fam', 'token': device}, {'family_dir': joined})):
+            path = os.path.join(self.tmp.name, f'runner{k}.json')
+            old = dict(old, home=os.path.join(self.tmp.name, f'h{k}'), name='pc', usd_per_day=5)
+            with open(path, 'w', encoding='utf-8') as fh:
+                json.dump(old, fh)
+
+            def start():
+                out = []
+                h = memberhome.Home(memberhome.load_config(path, {'repo': self.origin, 'knowledge_repo': self.origin}),
+                                    out=out.append)
+                h.prepare()
+                return h, out
+            n = len(members.listing(self.fdir))
+            h, out = start()
+            with open(path, encoding='utf-8') as fh:
+                new = json.load(fh)
+            self.assertEqual({k: v for k, v in new.items() if k != 'token'},
+                             {k: v for k, v in old.items() if k != 'token'})
+            who = members.identify(self.fdir, new['token'])
+            self.assertEqual((who['person'], who['role'], who['device']), ('alice', 'executor', 'pc'))
+            self.assertEqual((h.settings()['token'], h.settings()['machine'], h.member), (new['token'], who['id'], 'alice'))
+            self.assertIn(new['token'], json.dumps(h.repo.env))
+            self.assertNotIn(new['token'], '\n'.join(out))
+            start()
+            self.assertEqual(len(members.listing(self.fdir)), n + 1)
+            self.assertTrue(members.identify(self.fdir, device))
+            members.revoke(self.fdir, id=who['id'])
+            with self.assertRaisesRegex(memberhome.MemberError, 'revoked this executor'):
+                start()
+            self.assertEqual(len(members.listing(self.fdir)), n + 1)
+
+    def test_an_older_host_keeps_the_devices_token(self):
+        path = os.path.join(self.tmp.name, 'runner.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump({'url': self.c.base, 'family': 'fam', 'token': 'abm_x', 'home': self.home}, fh)
+        h = memberhome.Home(memberhome.load_config(path), out=lambda s: None, call=lambda p, b: {
+            '/api/member/version': {'api': 3}, '/api/member/cards': {'member': 'alice'}}[p])
+        h.own_token()
+        self.assertEqual((h.ask_member(), h.settings()['token'], h.machine), ('alice', 'abm_x', None))
+
+    def test_a_config_for_another_machine(self):
+        """R16747: `runner machine <name>` with the joined family folder's token: what it prints works as it is."""
+        import contextlib
+        import io
+        joined = os.path.join(self.tmp.name, 'joined')
+        members.join(joined, self.c.base, members.add(self.fdir, 'alice', device='pc'))
+        none = ['--config', os.path.join(self.tmp.name, 'none.json'), 'machine', 'server']
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(runner.main(none), 2)
+            self.assertEqual(runner.main([*none, '--family-dir', joined]), 2)
+        self.assertIn('has not joined a shared board', err.getvalue())
+        members._save_joining(joined, {'state': 'joined', 'family': 'fam', 'name': 'alice', 'url': self.c.base})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(runner.main([*none, '--family-dir', joined]), 0)
+        path = os.path.join(self.tmp.name, 'server.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(out.getvalue())
+        cfg = memberhome.load_config(path)
+        got = remote.call(cfg, '/api/member/cards')
+        self.assertEqual((got['member'], got['machine']), ('alice', members.identify(self.fdir, cfg['token'])['id']))
+        self.assertEqual(cfg['name'], 'server')
 
     def test_card_pick_is_not_sent(self):
         """R12888-1 (R12926): the owner's model / effort on a card stay on the owner's machine."""
@@ -426,7 +499,7 @@ class SelfUpdateTest(unittest.TestCase):
 
     def test_api_refused_pulls_and_restarts(self):
         """R10306-3: the host's 409 for another api number -> pull the clone and restart, not only print it."""
-        ours = memberwork.API_VERSION
+        ours = memberwork.EXECUTOR_API
         h = self.home_(self_update=False)
         err = RemoteError(f'refused: 409 client api {ours}, this host speaks api {ours + 1}: update brickyard', 3)
         self.assertFalse(h.should_restart(err))               # not run from the clone: says so
@@ -445,7 +518,7 @@ class SelfUpdateTest(unittest.TestCase):
         h = memberhome.Home(self.cfg, call=self.call, out=self.out.append)
         h.prepare(self_update=True)                           # the clone exists now
         self.push_new_master()
-        self.refuse = RemoteError(f'409 this host speaks api {memberwork.API_VERSION + 1}', 3)
+        self.refuse = RemoteError(f'409 this host speaks api {memberwork.EXECUTOR_API + 1}', 3)
         h = memberhome.Home(self.cfg, call=self.call, out=self.out.append)
         with self.assertRaises(memberhome.Restart):
             h.prepare(self_update=True)

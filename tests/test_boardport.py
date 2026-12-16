@@ -365,6 +365,27 @@ class ExecutorWorktreeTests(ExecutorBase):
         self.tick()
         self.assertEqual(git('-C', self.wt(rid), 'rev-parse', 'HEAD'), git('-C', seed, 'rev-parse', 'HEAD'))
 
+    def test_the_work_another_machine_pushed_is_fetched_and_taken_in(self):
+        """R16747: the card's branch on the host may be from another executor of this member: it is fetched when the
+        card starts here, and a worktree this machine still has of it moves up to it; commits on both sides stay."""
+        write_policy(self.fam, {'worktrees': {'*': {'repo': self.clone}}, 'max_total': 5, 'usd_per_day': 10.0,
+                                'max_concurrent_turns': 5})
+        seed = self.code + '-seed'
+        self.port.machine = 'a' * 12
+        for here in (None, 'behind', 'both'):
+            rid = self.card(here or 'fresh')
+            if here:
+                git('-C', self.clone, 'worktree', 'add', '-q', '-b', f'ab/{rid}', self.wt(rid), 'origin/master')
+            if here == 'both':
+                git('-C', self.wt(rid), 'commit', '-q', '--allow-empty', '-m', 'mine')
+            mine = git('-C', self.wt(rid), 'rev-parse', 'HEAD') if here else None
+            git('-C', seed, 'commit', '-q', '--allow-empty', '-m', f'theirs {rid}')
+            git('-C', seed, 'push', '-q', self.code, f'HEAD:refs/heads/ab/{rid}')
+            theirs = git('-C', seed, 'rev-parse', 'HEAD')
+            acts = self.tick()
+            self.assertEqual(git('-C', self.wt(rid), 'rev-parse', 'HEAD'), mine if here == 'both' else theirs, here)
+            self.assertEqual([a['item'] for a in acts if a['action'] == 'card_fetch'], [rid] if here == 'both' else [])
+
     def plan_part(self, **policy):
         """The host's policy with its code repository and `policy`; -> (the plan card, ann's part of it)."""
         write_policy(self.api.fdir, dict({'worktrees': {'scripts': {'repo': self.code}}}, **policy))
@@ -630,7 +651,9 @@ class EndToEndBase(_server_base()):
     def setUp(self):
         super().setUp()
         from brickyard import members
-        self.tok = members.add(self.fdir, 'alice')
+        members.add(self.fdir, 'alice')
+        got = members.add_machine(self.fdir, 'alice', 'box')       # R16747: the executor's own token
+        self.tok, self.mid = got['token'], got['id']
         members.enable(self.fdir)
         members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744
         root = os.path.join(self.tmp.name, 'member')
@@ -641,7 +664,7 @@ class EndToEndBase(_server_base()):
             fh.write(SPEC)
         write_policy(self.fam, {'max_total': 3, 'usd_per_day': 10.0, 'max_concurrent_turns': 2})
         self.port = RemoteBoard({'url': self.c.base, 'family': os.path.basename(self.fdir), 'token': self.tok,
-                                 'member': 'alice', 'headers': {'X-Forwarded-For': '203.0.113.9'}}, clock=_now)
+                                 'member': 'alice', 'machine': self.mid, 'headers': {'X-Forwarded-For': '203.0.113.9'}}, clock=_now)
         self.mrt = FakeRuntime()
 
     def start(self, **kw):
@@ -650,7 +673,7 @@ class EndToEndBase(_server_base()):
         memberwork.assign(self.fdir, cid, 'alice')
         tick(self.fam, self.mrt, port=self.port, executor=True)
         env = [c for c in self.mrt.calls if c['op'] == 'start'][-1]['env']
-        self.assertEqual(self.items()[cid]['instance'], f'm.alice.{wire(env["AB_INSTANCE"])}')
+        self.assertEqual(self.items()[cid]['instance'], f'm.alice.{self.mid}-{wire(env["AB_INSTANCE"])}')
         return cid, env
 
     def ab(self, env, *argv):
@@ -719,7 +742,7 @@ class MemberGapsAcceptanceTest(EndToEndBase):
         return [c for c in self.mrt.calls if c['op'] == 'start']
 
     def on_host(self, inst):
-        return f'm.alice.{wire(inst)}'
+        return f'm.alice.{self.mid}-{wire(inst)}'
 
     def reg(self):
         return Registry(self.fam)

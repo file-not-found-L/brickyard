@@ -440,7 +440,7 @@ Before turning sharing on (owner):
   use it). The ⚙ drawer's **Code** section shows a **Remote** line under each repo: red "No remote" means sharing
   cannot be turned on; it shows the command to make a GitHub repo, or add your own with `git remote add origin
   <url>`. Git is the only record of the remote.
-- Nothing to grant members on GitHub: approving their join request is all (their token also opens the two git
+- Nothing to grant members on GitHub: approving their join request is all (their runner's token also opens the two git
   remotes above, read-only apart from their own card branches).
 - Turn Tailscale Funnel on (above) and keep this machine on and awake: when it sleeps, members cannot take or hand
   in cards, cannot pull code or knowledge, and nothing merges.
@@ -485,7 +485,7 @@ of the host repository; GitHub is only the public mirror); at hand-in the host's
 there, checks it is the handed-in commit, rebases (never squashes: the member stays the author), tests and merges
 it like any other card, and the host deletes the branch; the push thread mirrors master to GitHub as before.
 Refused, conflicting or failing tests: the card goes back to the same member with the reason. "Members never push
-master" is enforced by the host's git service (it accepts only `ab/<id>` of a card that member's runner holds).
+master" is enforced by the host's git service (it accepts only `ab/<id>` of a card that very runner holds).
 
 Two switches per member (⚙ Cooperate, under the member's name; on this computer only, or
 `python -m brickyard.members --family-dir <dir> set <name> host_runs|can_code on|off`). Both are off for a new
@@ -538,6 +538,11 @@ Setting up a member's machine (the member does this):
    ```
    {"family_dir": "C:/path/to/your/family", "usd_per_day": 5, "max_concurrent_turns": 1}
    ```
+   At its first start the runner gets a machine token of its own with your token and writes it into this file as
+   `token` (R16747; a file from before gets it the same way). From then on it works with that one only: it takes and
+   hands in your cards and cannot open the console, post a task of yours or answer. Your device's token stays with
+   your console and no longer does a runner's work. The owner sees the runner under your name in ⚙ Cooperate and can
+   revoke it alone; it then stops with a message, and gets no new token unless you delete the `token` line.
    Without a joined family folder, give `url`, `family` and `token` instead. Other keys (`base`, `home`,
    `poll_s`, `agent`, ...) have defaults; an unknown key is refused with the list of known ones.
    Coming from the old setup (R12045): a config still naming `repo` or `knowledge_repo` (GitHub clone URLs) is
@@ -556,6 +561,21 @@ Setting up a member's machine (the member does this):
    when the board cannot be
    reached, the owner turned sharing off, the host's merge queue is stopped or blocked, or today's spend cap is
    reached.
+
+A runner on another machine (a server, a second computer; R16747). Runners are not tied to the computer you post
+from, and you may have several, each with its own token. On the computer that joined the board:
+
+```
+python -m brickyard.runner machine <name of the other machine> --family-dir <the family folder that joined>
+```
+It prints a `runner.json` (the token is shown only now). Save it as `~/.brickyard/runner.json` on the other machine,
+do steps 2 (the clone and install), 3 and 5 there, and leave the first one running or stop it, as you like. Without a
+joined family folder the owner makes the token on the host:
+`python -m brickyard.members --family-dir <family> add <you> --role executor --device <machine>`.
+With several runners a card goes to whichever takes it first. A card one of them worked on goes on there while that
+runner is online, because commits not handed in are only on that machine; once it has been silent for 3 minutes
+another may take it. Revoking a runner gives what it held to your others at their next look (within a minute), or,
+with none running, back to the queue when its lease ends (10 minutes); what it had not pushed is lost to them.
 
 A member's own console (R10564, `ui/sharedproxy.py`). Picking **&lt;host family&gt; · shared** loads the page with
 `?family=shared:<local family>`. Those requests never touch a board on the member's machine: the console sends each
@@ -583,7 +603,7 @@ python -m brickyard.members --family-dir <family> list | revoke alice | revoke -
 ```
 
 Each token belongs to one device of one person (R16738): `revoke --id` ends that device only, `revoke alice` every
-one of alice's. A device unused for 90 days stops working and has to be added again; every use moves that date on.
+one of alice's, her runners included (so does the end of her last device). A device unused for 90 days stops working and has to be added again; every use moves that date on.
 Tokens handed out before this keep working and have no such date.
 
 Someone given a token this way (not through the join flow, so with no console of their own) can open the host's page

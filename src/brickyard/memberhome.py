@@ -6,6 +6,12 @@ Config: the runner's JSON file, unchanged (default ~/.brickyard/runner.json, key
 the runner needs no new file. url + token + family may instead come from `family_dir`, a family folder on this
 machine that joined the board (members.coordinator).
 
+Token (R16747): the executor works with a machine token of its own (abe_), not with the member's device token. It
+gets it once, at the first start that finds a device token (Home.own_token), and writes it into the config's
+`token`, the key every older copy knows. The joined family folder keeps the device token: the console uses it, and
+another machine's executor gets its token with it (other_machine, `python -m brickyard.runner machine <name>`). A
+revoked one is not replaced by itself: the owner stopped this machine.
+
 Layout under `home` (prepare):
   repo/                the code clone (Repo): only from the host's git service (gitserve.remote_url: <url>/git/<family>/
                        code, the member token as a request header, git_env); core.hooksPath pinned on it and its
@@ -45,7 +51,7 @@ CONFIG = os.path.join('~', '.brickyard', 'runner.json')
 DEFAULTS = {
     'url': members.PUBLIC_URL,     # the owner's console, as members reach it
     'family': None,                # the board's family name on the host
-    'token': None,                 # this member's token (abm_...)
+    'token': None,                 # this executor's token (abe_...); a member's (abm_...) is swapped for one
     'family_dir': None,            # or: a family folder here that joined the board (url, token, family)
     'base': None,                  # R11349: null = the code repository's default branch (origin/HEAD); or a name
     'home': os.path.join('~', '.brickyard', 'runner'),   # clones, worktrees, the executor's family folder, status
@@ -117,6 +123,46 @@ def load_config(path=None, override=None):
     cfg['name'] = re.sub(r'[^A-Za-z0-9_-]', '', cfg['name'] or socket.gethostname())[:20] or 'runner'
     cfg['config_path'] = path
     return cfg
+
+
+def save_token(path, token):
+    """R16747: the executor's token into the config file at `path`, everything else in it kept."""
+    data = {}
+    if os.path.exists(path):
+        with open(path, encoding='utf-8-sig') as fh:
+            data = json.load(fh)
+    write_json(path, dict(data, token=token))
+
+
+def read_token(cfg):
+    """The config file's `token` as it is now (the executor may have written its own since), else cfg's."""
+    try:
+        with open(cfg['config_path'], encoding='utf-8-sig') as fh:
+            return json.load(fh).get('token') or cfg['token']
+    except (OSError, ValueError, KeyError, AttributeError):
+        return cfg['token']
+
+
+def other_machine(name, config=None, family=None, call=None):
+    """R16747: -> the config (runner.json) of an executor for another machine called `name`, with a token of its own,
+    asked for with the device token of the family folder `family` (default: the config's `family_dir`)."""
+    from . import remote
+    path = os.path.expanduser(config or CONFIG)
+    if not family and os.path.exists(path):
+        with open(path, encoding='utf-8-sig') as fh:
+            family = json.load(fh).get('family_dir')
+    if not family:
+        raise MemberError('say which family folder here joined the board: --family-dir <folder>')
+    fdir = os.path.abspath(os.path.expanduser(family))
+    co, fam = members.coordinator(fdir), members.joining_status(fdir).get('family')
+    if not (co.get('url') and co.get('token') and fam):
+        raise MemberError(f'{fdir} has not joined a shared board')
+    cfg = {'url': co['url'], 'family': fam, 'token': co['token']}
+    try:
+        got = (call or remote.call)(cfg, memberwork.MACHINE_PATH, {'device': name})
+    except remote.RemoteError as e:
+        raise MemberError(str(e)) from None
+    return dict(cfg, token=got['token'], name=got['device'])
 
 
 # ------------------------------------------------------------------ the clones
@@ -379,7 +425,7 @@ class Home:
         from .knowledge import HOME_DIR
         self.knowledge = KnowledgeRepo(cfg['knowledge_repo'], cfg['home'], env, os.path.join(self.fdir, HOME_DIR))
         self._call = call
-        self.member = None
+        self.member = self.machine = None       # the host's cards reply names both (ask_member)
         self.problems = {}
         self.contact = None
         self.started = clock()
@@ -466,7 +512,7 @@ class Home:
         m = API_REFUSED_RE.search(str(error or ''))
         if not m:
             return False
-        host_api, ours = int(m.group(1)), memberwork.API_VERSION
+        host_api, ours = int(m.group(1)), memberwork.EXECUTOR_API
         head = f'the host board speaks api {host_api}, this executor api {ours}'
         if host_api < ours:
             self.say('api', f'{head}: the owner\'s brickyard is older than this one; asked again every tick until '
@@ -499,7 +545,7 @@ class Home:
     def settings(self):
         """-> the RemoteBoard settings (boardport.remote_config's keys)."""
         return {'url': self.cfg['url'].rstrip('/'), 'family': self.cfg['family'], 'token': self.cfg['token'],
-                'member': self.member, 'root': os.path.join(self.fdir, '_board')}
+                'member': self.member, 'machine': self.machine, 'root': os.path.join(self.fdir, '_board')}
 
     # ---- what the member sees
     def say(self, key, msg):
@@ -545,17 +591,46 @@ class Home:
         else:
             self.say('identity', msg)
 
-    def ask_member(self):
-        """-> this token's member name (the host's cards reply names it; R14531). An older host names none."""
+    def ask(self, path, body=None):
+        """One call of the start: the host's refusal or silence ends the start (Restart: on newer code)."""
         from .remote import RemoteError
         try:
-            got = self.call('/api/member/cards')
+            got = self.call(path, body)
         except RemoteError as e:
             self.contacted(False, str(e))
             if self.api_refused(e):
                 raise Restart(str(e)) from None
-            raise MemberError(f'the host board at {self.cfg["url"]} did not answer: {e}') from None
+            hint = ''
+            if ' 401 ' in str(e) and self.cfg['token'].startswith(members.EXECUTOR_PREFIX):      # R16747
+                hint = (f' -- the owner revoked this executor\'s token. If it should work again: delete "token" from '
+                        f'{self.cfg["config_path"]} and start it (it asks for a new one with the joined family '
+                        'folder\'s token)')
+            raise MemberError(f'the host board at {self.cfg["url"]} did not answer: {e}{hint}') from None
         self.contacted(True, 'answered')
+        return got
+
+    def own_token(self):
+        """R16747: swap a member's device token for a machine token of this executor's own and keep it in the
+        config. An older host has none to give: the device token goes on there."""
+        if not self.cfg['token'].startswith(members.TOKEN_PREFIX) \
+                or not self.ask(memberwork.VERSION_PATH).get('machine_tokens'):
+            return
+        got = self.ask(memberwork.MACHINE_PATH, {'device': self.cfg['name']})
+        self.cfg['token'] = got['token']
+        self.repo.env = self.knowledge.env = git_env(self.cfg)
+        try:
+            save_token(self.cfg['config_path'], got['token'])
+        except (OSError, ValueError) as e:
+            self.say('token', f'this executor has its own token now, but it could not be written to '
+                              f'{self.cfg["config_path"]} ({e}): the next start asks for another one')
+            return
+        self.out(f'[{time.strftime("%H:%M:%S")}] this executor has its own token now ({got["device"]}), kept in '
+                 f'{self.cfg["config_path"]}; your device\'s token stays with your console')
+
+    def ask_member(self):
+        """-> this token's member name (the host's cards reply names it; R14531). An older host names none."""
+        got = self.ask('/api/member/cards')
+        self.machine = got.get('machine')
         member = got.get('member')
         if not member:
             raise MemberError(f'the host board at {self.cfg["url"]} does not say whose token this is: the owner\'s '
@@ -583,6 +658,7 @@ class Home:
         self.adopt_old_knowledge()
         self.pull_knowledge()
         self.check_identity()
+        self.own_token()
         self.member = self.ask_member()
         write_json(self.remote_path, self.settings())
         self.save_status()
@@ -676,6 +752,7 @@ def supervise(cfg, argv, call=subprocess.call, out=print):
     repo = Repo(cfg['repo'], cfg['home'], cfg['base'], git_env(cfg))
 
     def command(n):
+        repo.env = git_env(dict(cfg, token=read_token(cfg)))     # R16747: the child has its own token by now
         try:
             repo.pull()
         except MemberError as e:

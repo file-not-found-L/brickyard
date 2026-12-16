@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
 from brickyard import members, memberwork  # noqa: E402
+from brickyard.board_base import Worker  # noqa: E402
 from brickyard.daemon import tick  # noqa: E402
 from brickyard.runtime import FakeRuntime  # noqa: E402
 from test_ui import ServerBase  # noqa: E402
@@ -26,11 +27,28 @@ class MemberRunnerApiTest(ServerBase):
         self.tok = members.add(self.fdir, 'alice')
         self.bob = dict(FWD, Authorization='Bearer ' + members.add(self.fdir, 'bob'))
         self.auth = dict(FWD, Authorization='Bearer ' + self.tok)
+        # R16747: their executors' tokens, what call() sends for self.auth / self.bob (the console's calls)
+        self.box = {}
+        for name, device in (('alice', self.auth), ('bob', self.bob)):
+            self.box[device['Authorization']] = self.machine(name, 'box')[1]
         members.enable(self.fdir)
         members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744: bob's code is not taken (the default)
 
+    def machine(self, name, device):
+        """-> (id, headers) of a new executor of member `name`'s."""
+        got = members.add_machine(self.fdir, name, device)
+        return got['id'], dict(FWD, Authorization='Bearer ' + got['token'])
+
+    def on(self, inst, name='alice', device='box'):
+        """-> the board's name of instance `inst` of that executor."""
+        mid = next(r['id'] for r in members.listing(self.fdir) if (r['name'], r['device']) == (name, device))
+        return f'm.{name}.{mid}-{inst}'
+
     def call(self, path, body=None, auth=None):
-        return self.c.post(path, dict({'api': API}, **(body or {})), headers=auth or self.auth)[:2]
+        auth = auth or self.auth
+        return self.c.post(path, dict({'api': API}, **(body or {})),
+                           headers=auth if path in memberwork.MEMBER_CALLS else
+                           self.box.get(auth['Authorization'], auth))[:2]
 
     def test_allow_changes_is_the_hosts_to_give_not_the_pages(self):
         """R16744 (R16155-1): `modify: true` sent straight to the API by a member whose code is not taken authorizes
@@ -159,10 +177,10 @@ class MemberRunnerApiTest(ServerBase):
         self.assertEqual(code, 200, res)
         it = self.items()[cid]
         self.assertEqual((it['state'], it['instance'], it['member'], it['lease_s']),
-                         ('claimed', 'm.alice.run1', 'alice', memberwork.MEMBER_LEASE_S))
+                         ('claimed', self.on('run1'), 'alice', memberwork.MEMBER_LEASE_S))
         code, res = self.call('/api/member/heartbeat', {'instance': 'run1'})
         self.assertEqual([r['id'] for r in res['held']], [cid])
-        self.assertIn('m.alice.run1', self.board.alive())
+        self.assertIn(self.on('run1'), self.board.alive())
         bad = self.call('/api/member/done', {'id': cid, 'instance': 'run1', 'conclusion': 'done',
                                              'basis': 'none (test)', 'result': 'x', 'branch': f'ab/{cid}0', 'commit': SHA})
         self.assertEqual(bad[0], 400, bad)          # another card's branch
@@ -223,7 +241,7 @@ class MemberRunnerApiTest(ServerBase):
         self.assertEqual(code, 200, res)
         child = self.items()[res['id']]
         self.assertEqual((child['assignee'], child['from'], child['poster'], child['parent']),
-                         ('alice', 'scripts', 'm.alice.r', cid))
+                         ('alice', 'scripts', self.on('r'), cid))
         code, res = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'which way?',
                                                    'options': [{'key': 'A', 'label': 'a'}, {'key': 'B'}],
                                                    'recommend': 'A'})
@@ -339,7 +357,7 @@ class MemberRunnerApiTest(ServerBase):
         row = got[mine]
         for k in ('poster', 'model', 'effort', 'trigger', 'fields', 'runs'):
             self.assertNotIn(k, row)                            # the whitelist (ITEM_KEYS)
-        self.assertEqual((row['state'], row['instance'], row['assignee']), ('claimed', 'm.alice.r', 'alice'))
+        self.assertEqual((row['state'], row['instance'], row['assignee']), ('claimed', self.on('r'), 'alice'))
         self.assertNotIn('C:\\Users', row['body'])
         self.assertEqual(row['notes'][-1]['text'], 'look at <host path>')
         seq = res['seq']
@@ -452,13 +470,13 @@ class MemberRunnerApiTest(ServerBase):
         self.assertEqual((res['moved'], list(res['skipped'])), ([a], ['R99']))
         items = self.items()
         self.assertEqual((items[a]['instance'], items[a]['member'], items[b]['instance']),
-                         ('m.alice.r2', 'alice', 'm.alice.r1'))
-        self.assertIn('m.alice.r2', self.board.alive())
+                         (self.on('r2'), 'alice', self.on('r1')))
+        self.assertIn(self.on('r2'), self.board.alive())
         res = self.call('/api/member/hand_over', {'from_instance': 'r1', 'to_instance': 'r2'})[1]
         self.assertEqual(res['moved'], [b])
         res = self.call('/api/member/hand_over', {'from_instance': 'r2', 'to_instance': 'x'}, auth=self.bob)[1]
         self.assertEqual(res['moved'], [])                      # bob's m.bob.r2 holds nothing of alice's
-        self.assertEqual(self.items()[a]['instance'], 'm.alice.r2')
+        self.assertEqual(self.items()[a]['instance'], self.on('r2'))
         self.assertEqual(self.call('/api/member/hand_over', {'from_instance': 'r2', 'to_instance': 'm.bob.x'})[0],
                          400)                                   # an instance name, never another member's id
         self.assertEqual(self.call('/api/member/hand_over', {'from_instance': 'r2', 'to_instance': 'r2'})[0], 400)
@@ -487,7 +505,7 @@ class MemberRunnerApiTest(ServerBase):
         code, res = self.call('/api/member/guard', {'instance': 'r'})
         self.assertEqual(code, 200, res)
         self.assertEqual((res['instance'], res['unauthorized'], [(h['id'], h['cause']) for h in res['held']]),
-                         ('m.alice.r', [], [(cid, False)]))
+                         (self.on('r'), [], [(cid, False)]))
         self.assertEqual(self.call('/api/member/guard', {'instance': 'r'}, auth=self.bob)[1]['held'], [])
         self.assertEqual(self.call('/api/member/cause', {'id': cid, 'instance': 'r',
                                                          'cause': {'not_a_fix': 'x'}}, auth=self.bob)[0], 409)
@@ -520,7 +538,7 @@ class MemberRunnerApiTest(ServerBase):
         self.board.done(q, 'user', 'A', force=True)
         code, res = self.call('/api/member/deliver', {'id': q, 'to': 'instance:r', 'via': 'wake'})
         self.assertEqual((code, res.get('handed')), (200, True), res)
-        self.assertEqual(self.items()[q]['delivered_to']['to'], 'instance:m.alice.r')
+        self.assertEqual(self.items()[q]['delivered_to']['to'], 'instance:' + self.on('r'))
         res = self.call('/api/member/deliver', {'id': q, 'to': 'instance:r2', 'via': 'wake'})[1]
         self.assertFalse(res['handed'])                             # r has it: nobody else delivers it
         self.assertTrue(self.call('/api/member/deliver', {'id': q, 'to': None, 'via': 'instance:r'})[1]['handed'])
@@ -538,7 +556,7 @@ class MemberRunnerApiTest(ServerBase):
         self.assertEqual((code, res.get('id')), (200, cid), res)
         self.assertEqual(self.items()[cid]['waiting']['on'], ['proc:4242'])
         self.assertEqual(self.board.proc_gates(), {})          # the host's kept_procs leaves it alone
-        self.assertEqual(self.board.proc_gates('alice'), {4242: [cid]})
+        self.assertEqual(self.board.proc_gates(Worker('alice', self.on('r').split('.')[2][:12])), {4242: [cid]})
         self.assertIsNone(self.call('/api/member/wait', {'instance': 'r', 'idle': True, 'on': ['proc:1']})[1][
             'id'])                                              # it waits already: nothing else to put on it
         self.assertEqual(self.call('/api/member/resolve_proc', {'pid': 4242}, auth=self.bob)[1]['ids'], [])
@@ -556,7 +574,7 @@ class MemberRunnerApiTest(ServerBase):
         self.assertEqual(code, 200, res)
         self.assertTrue(res['seq'] and res['ts'], res)
         it = self.items()[res['id']]
-        self.assertEqual((it['poster'], it['from'], it.get('type')), ('m.alice.executor', 'scripts', 'handoff'))
+        self.assertEqual((it['poster'], it['from'], it.get('type')), (self.on('executor'), 'scripts', 'handoff'))
         res = self.call('/api/member/post', {'kind': 'request', 'to': 'user', 'from': 'user', 'title': 'keep it?',
                                              'options': [{'key': 'A', 'label': 'keep'}], 'recommend': 'A'})[1]
         self.assertEqual(self.items()[res['id']]['from'], 'daemon')   # never posted as the user
@@ -577,7 +595,7 @@ class MemberRunnerApiTest(ServerBase):
         rt = FakeRuntime()
         tick(self.fdir, rt)                                       # orphan_replies starts counting answers here
         self.board.done(q, 'user', 'A', force=True)
-        self.assertEqual(memberwork.live_instances(self.board.alive(), time.time()), {'m.alice.r'})
+        self.assertEqual(memberwork.live_instances(self.board.alive(), time.time()), {self.on('r')})
         tick(self.fdir, rt)
         self.assertEqual(self.items()[cid]['state'], 'claimed')   # left to alice's executor
         later = time.time() + memberwork.MEMBER_LEASE_S + 60
@@ -591,12 +609,145 @@ class MemberRunnerApiTest(ServerBase):
         code, res = self.call('/api/member/heartbeat', {'instances': ['r1', 'r2', 'r1']})
         self.assertEqual(code, 200, res)
         self.assertEqual((res['instances'], sorted(r['id'] for r in res['held'])),
-                         (['m.alice.r1', 'm.alice.r2'], sorted([a, b])))
+                         ([self.on('r1'), self.on('r2')], sorted([a, b])))
         self.assertNotIn('instance', res)
-        self.assertEqual(self.call('/api/member/heartbeat', {'instance': 'r1'})[1]['instance'], 'm.alice.r1')
+        self.assertEqual(self.call('/api/member/heartbeat', {'instance': 'r1'})[1]['instance'], self.on('r1'))
         self.assertEqual(self.call('/api/member/heartbeat', {'instances': []})[0], 400)
         self.assertEqual(self.call('/api/member/heartbeat', {'instances': ['m.bob.r1']})[0], 400)
         self.assertEqual(self.call('/api/member/heartbeat', {'instances': ['r1']}, auth=self.bob)[1]['held'], [])
+
+
+    # ------------------------------------------------ R16747: an executor's own token
+    def raw(self, path, body=None, auth=None):
+        """A call with exactly the token given (call() sends the executor's for a device's)."""
+        return self.c.post(path, dict({'api': API}, **(body or {})), headers=auth or self.auth)[:2]
+
+    def test_an_executors_token_opens_nothing_of_the_console(self):
+        cid = self.claimed()
+        q = self.call('/api/member/post', {'instance': 'r', 'to': 'user', 'title': 'A or B?'})[1]['id']
+        n, box = self.board.last_seq(), self.box[self.auth['Authorization']]
+        for path, body in (('/api/submit', {'text': '@scripts x'}), ('/api/quote', {'id': cid, 'text': 'x'}),
+                           ('/api/answer', {'id': q, 'text': 'A'}), ('/api/read', {'id': cid}),
+                           ('/api/member/call', {'method': 'fold'}), ('/api/member/view', {'what': 'state'}),
+                           ('/api/member/watch', {}), ('/api/member/machine', {'device': 'two'})):
+            code, res = self.raw(path, body, box)
+            self.assertEqual(code, 403, (path, res))
+        for path in ('/api/state', '/api/tasks', f'/api/card?id={cid}'):
+            self.assertEqual(self.c.get(path, headers=box)[0], 403, path)
+        self.assertEqual(self.board.last_seq(), n)
+
+    def test_a_devices_token_does_no_executors_work(self):
+        """It is told so in the words an executor from before machine tokens updates itself on."""
+        from brickyard.memberhome import API_REFUSED_RE
+        cid = self.claimed()
+        mine = self.owner_card()
+        self.assign(mine)
+        n = self.board.last_seq()
+        for path in sorted(memberwork.EXECUTOR_CALLS - memberwork.MEMBER_CALLS):
+            code, res = self.raw(path, {'id': mine if path.endswith('claim') else cid, 'instance': 'r', 'text': 'x',
+                                        'to': 'user', 'title': 'x'})
+            self.assertEqual(code, 409, (path, res))
+            self.assertGreater(int(API_REFUSED_RE.search(res['error']).group(1)), API, path)
+        self.assertEqual(self.raw('/api/member/call', {'method': 'fold'})[0], 403)
+        self.assertEqual(self.board.last_seq(), n)
+        self.assertEqual(self.raw('/api/member/watch')[0], 200)            # her console goes on
+        self.assertEqual(self.c.get('/api/state', headers=self.auth)[0], 200)
+
+    def test_an_old_executor_at_work_finishes_its_card_and_takes_no_other(self):
+        """The host got the new code while an executor with the device's token had an instance at work."""
+        cid, more = self.owner_card(), self.owner_card('next')
+        self.assign(cid)
+        self.assign(more)
+        memberwork.claim(self.fdir, 'alice', cid, 'old')                   # as the host took it before
+        self.assertEqual(self.items()[cid]['instance'], 'm.alice.old')
+        for path, body in (('items', {}), ('heartbeat', {'instances': ['old']}),
+                           ('note', {'id': cid, 'instance': 'old', 'text': 'half way'})):
+            self.assertEqual(self.raw('/api/member/' + path, body)[0], 200, path)
+        self.assertEqual(self.raw('/api/member/claim', {'id': more, 'instance': 'old2'})[0], 409)
+        mid = self.on('r').split('.')[2][:12]
+        self.assertEqual(self.raw('/api/member/heartbeat', {'instances': [mid + '-r']})[0], 400)
+        self.assertEqual(self.raw('/api/member/done', {'id': cid, 'instance': 'old', 'fields': self.FIELDS})[0], 200)
+        os.remove(os.path.join(self.board.root, 'alive', 'm.alice.old'))     # it is idle now
+        self.assertEqual(self.raw('/api/member/items')[0], 409)
+        self.assertEqual(self.raw('/api/member/heartbeat', {'instances': ['old']})[0], 409)     # not begun again
+
+    def test_an_executor_reaches_only_its_members_cards(self):
+        bobs = self.owner_card('bob\'s')
+        self.assign(bobs, 'bob')
+        for path, body in (('claim', {'instance': 'r'}), ('show', {}), ('note', {'instance': 'r', 'text': 'x'}),
+                           ('read', {'instance': 'r'})):
+            code, res = self.call('/api/member/' + path, dict(body, id=bobs))
+            self.assertEqual(code, 403, (path, res))
+        self.assertEqual(self.call('/api/member/claim', {'id': bobs, 'instance': 'r'}, self.bob)[0], 200)
+        self.assertEqual(self.call('/api/member/done', {'id': bobs, 'instance': 'r', 'fields': self.FIELDS})[0], 409)
+        self.assertEqual(self.items()[bobs]['instance'], self.on('r', 'bob'))
+
+    def test_two_executors_of_one_member_leave_each_others_cards_alone(self):
+        """The same instance name on both: each acts for its own only, and meets only its own machine's waits."""
+        two = self.machine('alice', 'two')[1]
+        a = self.claimed('r')
+        b = self.owner_card('second')
+        self.assign(b)
+        self.assertEqual(self.raw('/api/member/claim', {'id': a, 'instance': 'r'}, two)[0], 409)     # taken
+        self.assertEqual(self.raw('/api/member/claim', {'id': b, 'instance': 'r'}, two)[0], 200)
+        self.assertEqual([self.items()[i]['instance'] for i in (a, b)], [self.on('r'), self.on('r', device='two')])
+        self.assertEqual([r['id'] for r in self.raw('/api/member/heartbeat', {'instances': ['r']}, two)[1]['held']], [b])
+        self.assertEqual([r['id'] for r in self.raw('/api/member/cards', {}, two)[1]['held']], [b])
+        for path, body in (('release', {}), ('done', {'fields': self.FIELDS}),
+                           ('wait', {'on': ['proc:7'], 'fields': self.FIELDS})):
+            self.assertEqual(self.raw('/api/member/' + path, dict(body, id=a, instance='r'), two)[0], 409, path)
+        self.assertEqual(self.raw('/api/member/hand_over', {'from_instance': 'r', 'to_instance': 's', 'ids': [a]},
+                                  two)[1]['moved'], [])
+        self.assertEqual(self.call('/api/member/wait', {'id': a, 'instance': 'r', 'on': ['proc:7'],
+                                                        'fields': self.FIELDS})[0], 200)
+        self.assertEqual(self.raw('/api/member/resolve_proc', {'pid': 7}, two)[1]['ids'], [])
+        self.assertEqual(self.items()[a]['state'], 'claimed')
+        self.assertEqual(self.call('/api/member/resolve_proc', {'pid': 7})[1]['ids'], [a])
+        # the card is open again: it goes on where its commits are, as long as that executor is there
+        code, res = self.raw('/api/member/claim', {'id': a, 'instance': 'r'}, two)
+        self.assertEqual(code, 409, res)
+        self.assertIn('another executor of yours', res['error'])
+        with open(members.seen_path(self.fdir), 'w', encoding='utf-8') as fh:
+            fh.write('{}')                                                 # no word from it for long
+        self.assertEqual(self.raw('/api/member/claim', {'id': a, 'instance': 'r'}, two)[0], 200)
+
+    def test_a_revoked_executors_cards_go_to_the_members_other_one(self):
+        """Its token ends, the other's and the device's do not; what it held, and a wait only it could meet, are open
+        again when the other asks for work; a wait the host settles goes on."""
+        mid, two = self.machine('alice', 'two')
+        held, proc, asks = [self.owner_card(t) for t in ('held', 'proc', 'asks')]
+        for i, cid in enumerate((held, proc, asks)):
+            self.assign(cid)
+            self.assertEqual(self.raw('/api/member/claim', {'id': cid, 'instance': f'r{i}'}, two)[0], 200)
+        later = self.owner_card('later')
+        for i, cid, on in ((1, proc, 'proc:7'), (2, asks, f'after:{later}')):
+            code, res = self.raw('/api/member/wait', {'id': cid, 'instance': f'r{i}', 'on': [on],
+                                                      'fields': self.FIELDS}, two)
+            self.assertEqual(code, 200, res)
+        self.assertEqual(self.call('/api/member/cards')[1]['ready'], [])
+        code, res = self.c.post('/api/cooperate', {'op': 'revoke', 'id': mid})[:2]
+        self.assertEqual(code, 200, res)
+        self.assertEqual(self.raw('/api/member/items', {}, two)[0], 401)
+        self.assertEqual(self.c.get('/api/state', headers=self.auth)[0], 200)
+        self.assertEqual([r['id'] for r in self.call('/api/member/cards')[1]['ready']], [held, proc])
+        items = self.items()
+        self.assertEqual([items[i]['state'] for i in (held, proc, asks)], ['open', 'open', 'claimed'])
+        self.assertIn('已被作废', items[held]['notes'][-1]['text'])
+        self.assertEqual(self.call('/api/member/claim', {'id': held, 'instance': 'r'})[0], 200)
+
+    def test_a_device_gets_tokens_for_its_members_executors_only(self):
+        code, res = self.raw('/api/member/machine', {'device': 'Box', 'member': 'bob', 'role': 'owner'})
+        self.assertEqual((code, res['member'], res['device']), (200, 'alice', 'Box-2'), res)      # 'box' is in use
+        who = members.identify(self.fdir, res['token'])
+        self.assertEqual((who['person'], who['role'], who['id']), ('alice', 'executor', res['id']))
+        self.assertEqual(self.raw('/api/member/cards', {}, dict(FWD, Authorization='Bearer ' + res['token']))[1][
+            'machine'], res['id'])
+        self.assertEqual(self.raw('/api/member/machine', {'device': ''})[0], 400)
+        own = {'Authorization': 'Bearer ' + members.owner_token(self.fdir)}
+        self.assertEqual(self.raw('/api/member/machine', {'device': 'x'}, own)[0], 403)
+        for k in range(members.MACHINES_MAX - 2):
+            self.machine('alice', f'm{k}')
+        self.assertEqual(self.raw('/api/member/machine', {'device': 'x'})[0], 409)
 
     def test_member_card_only_runs_on_their_runner(self):
         """R9168: nothing on the owner's machine takes a member's card (no instance started for it, no claim, no

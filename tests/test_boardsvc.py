@@ -64,6 +64,7 @@ class BoardServiceTest(ServerBase):
     def setUp(self):
         super().setUp()
         self.alice = dict(FWD, Authorization='Bearer ' + members.add(self.fdir, 'alice'))
+        self.box = dict(FWD, Authorization='Bearer ' + members.add_machine(self.fdir, 'alice', 'box')['token'])
         members.enable(self.fdir)
         self.owner = {'Authorization': 'Bearer ' + members.owner_token(self.fdir)}
         env = dict(os.environ, PYTHONPATH=SRC, **{launcher.ENV: '0'})   # serve in this child, no launcher
@@ -115,8 +116,8 @@ class BoardServiceTest(ServerBase):
         return a, b, holder
 
     def test_member_token_through_the_console(self):
-        a, b, holder = self.flow(lambda p, body: self.console(p, body, self.alice), 'run1', owner=False)
-        self.assertEqual(holder, 'm.alice.run1')
+        a, b, holder = self.flow(lambda p, body: self.console(p, body, self.box), 'run1', owner=False)
+        self.assertRegex(holder, r'^m\.alice\.[0-9a-f]{12}-run1$')
         self.assertEqual(self.items()[a]['state'], 'done')
         self.assertEqual(self.items()[b]['assignee'], 'alice')
         # a member may not make owner calls, nor use the owner token from outside
@@ -229,9 +230,9 @@ class BoardServiceTest(ServerBase):
             self.assertEqual(code, 200, res)
             self.board.claim(own['id'], 'scripts', 'scripts-1')
             self.board.done(own['id'], 'scripts-1', 'done it')
-            self.assertEqual(self.console('/api/member/claim', {'id': mine, 'instance': 'r'}, self.alice)[0], 200)
+            self.assertEqual(self.console('/api/member/claim', {'id': mine, 'instance': 'r'}, self.box)[0], 200)
             code, res = self.console('/api/member/done', {'id': mine, 'instance': 'r', 'conclusion': 'did it',
-                                                          'basis': 'none (test)', 'result': 'fine'}, self.alice)
+                                                          'basis': 'none (test)', 'result': 'fine'}, self.box)
             self.assertEqual(code, 200, res)
             self.assertEqual(self.c.post('/api/read', {'id': own['id']})[0], 200)
             code, res = self.console('/api/read', {'id': mine}, self.alice)
@@ -250,7 +251,7 @@ class BoardServiceTest(ServerBase):
             self.assertIn('board service', res['error'])
             self.assertEqual(self.console('/api/submit', {'text': 'no service', 'to': 'scripts'}, self.alice)[0], 503)
             self.assertEqual(self.c.post('/api/assign', {'id': mine, 'member': 'alice'})[0], 503)
-            self.assertEqual(self.console('/api/member/claim', {'id': mine, 'instance': 'r'}, self.alice)[0], 503)
+            self.assertEqual(self.console('/api/member/claim', {'id': mine, 'instance': 'r'}, self.box)[0], 503)
             self.assertEqual(self.board.last_seq(), before)
 
 
@@ -407,7 +408,9 @@ class OwnerMemberAcceptanceTest(ServerBase):
         from brickyard.daemon import ownerexec
         from brickyard.daemon.boardport import RemoteBoard
         from brickyard.runtime import FakeRuntime
-        self.tok = members.add(self.fdir, 'alice')
+        members.add(self.fdir, 'alice')
+        got = members.add_machine(self.fdir, 'alice', 'box')       # R16747: the executor's own token
+        self.tok, self.mid = got['token'], got['id']
         members.enable(self.fdir)
         members.set_setting(self.fdir, 'alice', 'can_code', True)      # R16744
         self.pol = {'max_total': 4, 'usd_per_day': 10.0, 'max_concurrent_turns': 4, 'scale_by_backlog': True}
@@ -427,7 +430,7 @@ class OwnerMemberAcceptanceTest(ServerBase):
         with open(os.path.join(self.mfam, 'task_plan.md'), 'w', encoding='utf-8') as fh:
             fh.write(MEMBER_SPEC)
         write_policy(self.mfam, {'max_total': 3, 'usd_per_day': 10.0, 'max_concurrent_turns': 2})
-        self.mport = RemoteBoard({'url': self.c.base, 'family': 'fam', 'token': self.tok, 'member': 'alice',
+        self.mport = RemoteBoard({'url': self.c.base, 'family': 'fam', 'token': self.tok, 'member': 'alice', 'machine': self.mid,
                                   'headers': FWD}, clock=time.time)
         self.mrt = FakeRuntime()
         # real instance ids are uuids; the fake's fake-<n> would give both machines a `fake-1`, and a hand-off names
@@ -464,7 +467,7 @@ class OwnerMemberAcceptanceTest(ServerBase):
 
     def on_host(self, inst):
         from brickyard.daemon.boardport import wire
-        return f'm.alice.{wire(inst)}'
+        return f'm.alice.{self.mid}-{wire(inst)}'
 
     def owner_reg(self):
         from brickyard.daemon.registry import Registry

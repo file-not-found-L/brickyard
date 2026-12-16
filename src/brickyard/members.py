@@ -15,8 +15,8 @@ Files (under `_runtime/`, never in git):
   per person (not per device), missing = off: settings / set_setting. Revoking a person's last token drops theirs.
 - `_runtime/coordinator.json`: this family's coordinator address on this terminal:
   {"public_url": …} on the owner's host = the address members use (what `register` will publish, step 4);
-  {"url": …, "token": …} on a member's terminal = the owner's console and this person's token (the runner of
-  step 2 reads it). Neither = local (the default: board and daemon on this machine).
+  {"url": …, "token": …} on a member's terminal = the owner's console and this device's token (this console shows
+  the board with it; the executor gets its own for it once, R16747: memberhome.own_token). Neither = local (the default: board and daemon on this machine).
 
 CLI: python -m brickyard.members --family-dir <dir> add <name> [--device <d>] [--role member|owner|executor]
      | list | set <name> host_runs|can_code on|off | revoke <name> | revoke --id <id>
@@ -199,11 +199,12 @@ def joined(fdir, name):
 
 # R14501 (R14469-1, Q7 c): when each member's executor last reached the board service, so the owner's console can say
 # whose executor is gone and why that member's cards sit unclaimed. `_runtime/member_seen.json` {"seen": {name: t}};
-# boardsvc.answer notes every member call but the console's view / watch (a member's own console polls those too,
-# so they prove nothing about the executor). An executor ticks every 15 s by default and calls items each tick.
-SEEN_WRITE_S = 30          # one file write per member per this many seconds and process
+# boardsvc.answer notes every executor's call, not a member's own console's (it proves nothing about the executor).
+# An executor ticks every 15 s by default and calls items each tick. R16747: a member may have several: "machines"
+# {token id: t} says when each was here (machine_online); "seen" is the last of any of theirs.
+SEEN_WRITE_S = 30          # one file write per member's machine per this many seconds and process
 EXECUTOR_STALE_S = 180     # no call for this long: the executor counts as offline
-_SEEN_MEM = {}             # (fdir, name) -> t this process last wrote
+_SEEN_MEM = {}             # (fdir, name, machine) -> t this process last wrote
 _SEEN_GUARD = threading.Lock()
 
 
@@ -212,11 +213,13 @@ def seen_path(fdir):
 
 
 def note_seen(fdir, name, now=None):
-    """A call of member `name`'s executor reached the board: store the time (throttled to SEEN_WRITE_S)."""
+    """A call of member `name`'s executor (a board_base.Worker: on its `machine`) reached the board: store the time
+    (throttled to SEEN_WRITE_S)."""
     if not name or name == OWNER:
         return
     now = time.time() if now is None else now
-    key = (os.path.normcase(os.path.abspath(fdir)), name)
+    machine = getattr(name, 'machine', None)
+    key = (os.path.normcase(os.path.abspath(fdir)), str(name), machine)
     with _SEEN_GUARD:
         if now - _SEEN_MEM.get(key, float('-inf')) < SEEN_WRITE_S:
             return
@@ -228,9 +231,26 @@ def note_seen(fdir, name, now=None):
             data = _read(path, {})
             seen = data.get('seen') if isinstance(data.get('seen'), dict) else {}
             seen[name] = max(now, seen.get(name) or 0)
-            _write(path, {'seen': seen})
+            there = data.get('machines') if isinstance(data.get('machines'), dict) else {}
+            if machine:
+                there[machine] = max(now, there.get(machine) or 0)
+            _write(path, {'seen': seen, 'machines': there})
     except OSError:            # a liveness mark never fails the call it rides on
         pass
+
+
+def machines(fdir, name):
+    """R16747: -> the ids of member `name`'s executor tokens that still work."""
+    return {_row_id(r) for r in _rows(fdir) if r.get('name') == name and _role(r) == 'executor'
+            and not r.get('revoked')}
+
+
+def machine_online(fdir, name, machine, now=None):
+    """R16747: is that executor of member `name`'s there now: its token works, and it called within
+    EXECUTOR_STALE_S?"""
+    t = (_read(seen_path(fdir), {}).get('machines') or {}).get(machine)
+    return isinstance(t, (int, float)) and (time.time() if now is None else now) - t < EXECUTOR_STALE_S \
+        and machine in machines(fdir, name)
 
 
 def executor_state(fdir, now=None):
@@ -279,6 +299,8 @@ def add(fdir, name, now=None, device='', role='member', collected=False):
         raise MemberError(f'an owner token is the owner\'s own: its name is {OWNER}')
     if name != OWNER or role == 'member':
         _check_name(name)
+    if role == 'executor' and name != OWNER and name not in people(fdir):
+        raise MemberError(f'no active member {name}: an executor works for a member', 404)
     device = _check_device(device, role)
     now = now or time.time()
     token = PREFIXES[role] + secrets.token_urlsafe(32)
@@ -297,9 +319,28 @@ def add(fdir, name, now=None, device='', role='member', collected=False):
     return token
 
 
+MACHINES_MAX = 20            # R16747: usable executor tokens of one member
+
+
+def add_machine(fdir, name, device, now=None):
+    """R16747: a machine token for one more executor of member `name`, asked for with their device's token (the
+    owner let that person in; the token gives nobody new access). Two machines of the same name must not end each
+    other, nor an answer that got lost block the next try: a name in use gets a number. -> {token, id, device}."""
+    base = _check_device(device, 'executor')[:DEVICE_MAX - 4]
+    have = [r for r in listing(fdir, now) if r['name'] == name and r['role'] == 'executor' and not r['revoked']]
+    if len(have) >= MACHINES_MAX:
+        raise MemberError(f'{name} has {len(have)} executors already: the owner has to revoke the ones gone', 409)
+    used = {r['device'].lower() for r in have}
+    device = next(d for d in [base] + [f'{base}-{n}' for n in range(2, MACHINES_MAX + 2)] if d.lower() not in used)
+    token = add(fdir, name, now, device=device, role='executor', collected=True)
+    return {'token': token, 'id': identify(fdir, token, now)['id'], 'device': device}
+
+
 def revoke(fdir, name=None, now=None, id=None):
     """Revoke one token (`id`; with `name` too, only if it is that person's) or all of a person's (`name`: their
-    devices and executors); -> True when one was revoked. This computer's own owner token cannot be revoked."""
+    devices and executors); -> True when one was revoked. This computer's own owner token cannot be revoked.
+    R16747: with a member's last device their executors go too: they work for a member, and whoever is let in under
+    that name later must not find them there."""
     if id == LOCAL_ID:
         raise MemberError('this computer is the owner\'s own: it cannot be revoked')
     if not id and not name:
@@ -316,6 +357,10 @@ def revoke(fdir, name=None, now=None, id=None):
         if hit:
             # R16744: whoever comes back under a name starts with both switches off
             left = {r.get('name') for r in rows if _role(r) == 'member' and not r.get('revoked')}
+            for r in rows:
+                if _role(r) == 'executor' and r.get('name') != OWNER and r.get('name') not in left \
+                        and not r.get('revoked'):
+                    r['revoked'] = now or time.time()
             _save_rows(fdir, rows, {n: v for n, v in _settings_doc(fdir).items() if n in left})
     return hit
 

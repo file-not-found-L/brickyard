@@ -370,7 +370,7 @@ class Board:
             if op == 'claim':
                 # R4799: last_claim_t outlives a release/done: the questions asked in that claim are one round
                 it.update(state='claimed', by=e['by'], instance=inst, lease_s=e['lease_s'], claim_t=e['t'],
-                          last_claim_t=e['t'])
+                          last_claim_t=e['t'], last_instance=inst)     # R16747: who had it last (memberwork.claim)
                 if 'git_base' in e:         # gittrack: repo HEADs when this claim was taken
                     it['git_base'] = e['git_base']
                 it['member'] = e.get('member')   # R9163: claimed by a member's runner over the API (memberwork)
