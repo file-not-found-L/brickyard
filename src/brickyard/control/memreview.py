@@ -8,9 +8,9 @@ The units, each with a text hash (units):
                    family whose mapped repos hold that folder (the one that maintains the engine), so one review
                    per change, not one per family
     guardrails.json, approval.json  the family's two configs (<plan>/.brickyard/)
-    <path>#<symbol>  a prompt the program puts together (promptscan.py, prompt_index.json): refusals, bodies of cards
-                   the program posts, the brief's joined sentences, the result fields' words; with actionrules.
-                   R17242: `<file>.prompts.md#<section>` where its words are in a text file (prompttext.py)
+    <file>.prompts.md#<section>  a prompt of the program (promptscan.py, prompttext.py): refusals, bodies of cards the
+                   program posts, the brief's joined sentences, the result fields' words; with actionrules. And
+                   `.githooks/commit-msg#(module)`, which runs alone (promptscan.STANDALONE)
     user-prefs     the `[user]` section of the user's config.toml (userprefs.path()): one file for the machine,
                    so it goes with actionrules to the engine family
 A unit whose hash differs from the one last seen (knowstale.written_entries over state 'mem_seen') is listed in the
@@ -19,7 +19,7 @@ as seen once that review is over, so its own change calls up no new one. The `wa
 (_sig), and the program's prompts are recorded without a card the first time they are looked at (take_as_seen).
 
 R16904: the code a prompt depends on changed, its own text did not (code_moved). A rule names that code in `watch:`,
-a program prompt has its own function and what prompt_index.json adds. As for a knowledge entry (knowstale.name_check): a
+a program prompt too (`#<symbol>` is its own function). As for a knowledge entry (knowstale.name_check): a
 change of it counts only when the changed lines touch a name the prompt mentions, or the symbol its watch names. The prompt is then in the next review with what moved and its `stale_if`. Only the repositories' HEADs of
 the last pass are kept (state 'mem_heads'), and what waits for a review ('mem_moved').
 
@@ -188,7 +188,7 @@ def rule_dep(text):
 
 
 def is_program(name):
-    """Is the unit a prompt of the program (`<path>#<symbol>`)?"""
+    """Is the unit a prompt of the program (`<file>.prompts.md#<section>`)?"""
     return '#' in name and not name.startswith('task_plan.md#')
 
 

@@ -29,7 +29,8 @@ The text file: anything before the first section is for whoever edits it, then o
 Words a shell script echoes go into it as "{shell_words(TEXT('name'), 'ref')}": see there.
 
 What checks it: tests/test_promptscan.py (each section has a class, its watch names code that is there, the program
-gives every value the text names, no section is unused, and no text for an instance is written in the program).
+gives every value the text names, no section is unused) and that no text for an instance is written in the program: a
+sentence there fails it unless tests/not_prompts.json or a `# not-prompt: <who reads it>` comment says who reads it.
 Read once, at import: a running process keeps the words its code was written for (daemon/loaded.py counts the file as
 loaded code)."""
 import os

@@ -246,7 +246,8 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   up to the classifier.
   `modify: prompts` (R16901; `brickyard/promptscope.py`): a knowledge review reconcile posts, and every card it sets
   off, may correct prompts without the user's tick. The hook lets it write the plan's own `skills/` and, in the repo
-  that holds `src/brickyard/actionrules`, the files of `PROMPT_FILES` and `TEST_FILES`; other code, other families'
+  that holds `src/brickyard/actionrules`, the files of `PROMPT_FILES` (the shared rules, the
+  program's `*.prompts.md` text files) and `TEST_FILES`; other code (a program file, whatever changes in it), other families'
   skills, the policy file, `guardrails.json`, `approval.json` and the user's preferences are refused. It has a
   worktree and git rights, so `ab done` / `ab wait` also check the files its commits change (`cli._prompts_only`).
   Allow changes on its question lifts the limit (`Board.grant`).
