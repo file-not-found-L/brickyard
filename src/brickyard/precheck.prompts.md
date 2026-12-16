@@ -116,7 +116,7 @@ class:
   - interface: the rest
 watch: [#PRIVACY_FIX, #check, #gate]
 
-rewrite those commits (message, author, content) without the word: the merge queue suite and the push refuse them too (knowledge: commit-privacy-test-failure)
+FAILED commit privacy: rewrite those commits (message, author, content) without the word: the merge queue suite and the push refuse them too (knowledge: commit-privacy-test-failure)
 
 @@ privacy.no-plan
 class: interface

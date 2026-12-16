@@ -269,11 +269,13 @@ class PrecheckTests(unittest.TestCase):
             with dirty:
                 why = precheck.gate(env) or ''
             self.assertIn('FAILED commit privacy: abc1234', why)
+            self.assertIn('rewrite those commits', why)                  # R17658: gate keeps only FAILED lines
             with clean:
                 self.assertIsNone(precheck.gate(env))                        # recorded as a pass on this content
             with dirty:
                 why = precheck.gate(env) or ''                               # same content, reworded commit
             self.assertIn('FAILED commit privacy: abc1234', why)
+            self.assertIn('rewrite those commits', why)                  # R17658: gate keeps only FAILED lines
         with mock.patch.object(mergequeue, 'unpushed_scan', return_value=([], '', 'master has no remote branch')):
             self.assertEqual(precheck.privacy_scan(self.repo, 'master', env),
                              ([], 'skipped (master has no remote branch)'))
