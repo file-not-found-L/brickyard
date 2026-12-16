@@ -34,7 +34,7 @@ nothing: decide everything yourself and write the reason
 class: wish
 watch: [#language_text]
 
-write results and questions in the item's language (a Chinese item gets a Chinese answer, even when the material is English)
+write results and questions in the item's language, whatever the language of the material
 
 @@ language.fixed
 class: wish
