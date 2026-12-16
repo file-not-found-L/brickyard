@@ -6,6 +6,9 @@ import re
 from .board_base import COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, HUMAN, ITEM_ID_RE, Conflict, _get
 from .board_text import answer_taken, delivered_to, links  # noqa: F401  (delivered_to: re-exported)
 from .plans import holds_outside, in_plan_branch, parked, plan_id, plan_of
+from .prompttext import texts
+
+TEXT = texts(__file__)
 
 
 def shown_items(items, keep, hops=4):
@@ -64,13 +67,13 @@ def merge_tracked(it):
 def count_pattern_error(pattern):
     """R2323: why `pattern` cannot drive a count: gate (missing, too long, not a regex) -> str, or None if ok."""
     if not pattern:
-        return '--on count:<board|actions>:<n> needs --count-pattern <regex> (what a counted record matches)'
+        return TEXT('pattern.missing')
     if len(pattern) > COUNT_PATTERN_MAX:
-        return f'--count-pattern is {len(pattern)} chars; keep it under {COUNT_PATTERN_MAX}'
+        return TEXT('pattern.long', size=len(pattern), most=COUNT_PATTERN_MAX)
     try:
         re.compile(pattern)
     except re.error as e:
-        return f'--count-pattern is not a valid regex: {e}'
+        return TEXT('pattern.invalid', error=e)
     return None
 
 
@@ -359,7 +362,8 @@ def child_pending(items, parent, cid, label):
     if awaiting_merge(o) or (o['state'] == 'done' and holds_outside(items, o, parent)):
         return f'{label} ({dep_word(o, parent, items)})'
     if unread_answer(o, parent, items):
-        return f'user:{cid} (answered, not acted on)'
+        # ui/views_tasks.py and answers_not_acted_on look for these very words
+        return f'user:{cid} (answered, not acted on)'    # not-prompt: a mark the program matches, as `child:<id> (open)`
     return None
 
 
@@ -390,10 +394,10 @@ def wait_gate(items, it, on, w, facts=None):
             if p:
                 g['pending'].append(p)
         met = sum(1 for c in kids if not child_blocks(items, it, c))
-        text = f'children {met}/{len(kids)} done'
+        text = TEXT('gate.children', met=met, total=len(kids))
         unacted = answers_not_acted_on(g['pending'])
         if unacted:   # R2988: say which answer holds it, not just 'waiting on children'
-            text += f'; your answer to {", ".join(unacted)} not acted on yet (`ab read <id>` once handled)'
+            text += TEXT('gate.children.unacted', questions=", ".join(unacted))
         g.update(met=not g['pending'], done=met, total=len(kids), text=text)
     elif kind in ('child', 'after'):
         o = items.get(ref)
@@ -409,7 +413,7 @@ def wait_gate(items, it, on, w, facts=None):
         met = not g['pending']
         text = f'{kind} {ref} {"done" if met else dep_word(o, it, items)}'
         if answers_not_acted_on(g['pending']):   # R2988
-            text = f'{kind} {ref} answered, not acted on yet (`ab read {ref}` once handled)'
+            text = TEXT('gate.card.unacted', kind=kind, ref=ref)
         g.update(met=met, done=int(met), text=text)
     else:
         if not resolved:
@@ -422,49 +426,48 @@ def wait_gate(items, it, on, w, facts=None):
                 g['met'] = resolved or have >= need
                 g.update(total=need, branch=branch)
                 if branch:      # R2577: the count starts once the card's own change is on base
-                    g.update(done=0, text=f'merged 0/{need} (waiting for own branch {branch} to merge)')
+                    g.update(done=0, text=TEXT('gate.merges.own-branch', need=need, branch=branch))
                 else:
                     have = min(need, have)
-                    g.update(done=have, text=f'merged {have}/{need}')
+                    g.update(done=have, text=TEXT('gate.merges', have=have, need=need))
             else:
-                g.update(total=need, text=f'{need} more merges')
+                g.update(total=need, text=TEXT('gate.merges.uncounted', need=need))
         elif kind == 'count':      # R2323: code delivered, collecting acceptance data
             source, _, need = ref.partition(':')
             need = int(need)
             g['total'] = need
             t0, branch = facts.own_start(w.get('t'), w.get('instance')) if facts.own_start else (w.get('t'), None)
             if branch and facts.count_since is not None:    # R10675: like merges: (R2577), once the change is live
-                g.update(branch=branch, text=f'verifying: 0/{need} {source} records match '
-                                             f'(waiting for own branch {branch} to merge)')
+                g.update(branch=branch, text=TEXT('gate.count.own-branch', need=need, source=source, branch=branch))
             elif facts.count_since is not None:
                 try:
                     have = facts.count_since(source, w.get('count_pattern'), t0, it.get('id'))
                 except Exception as e:
-                    g.update(error=repr(e)[:200], text=f'verifying: {source} count unreadable (bad pattern?)')
+                    g.update(error=repr(e)[:200], text=TEXT('gate.count.unreadable', source=source))
                 else:
                     g['met'] = resolved or have >= need
                     have = min(need, have)
-                    g.update(done=have, text=f'verifying: {have}/{need} {source} records match')
+                    g.update(done=have, text=TEXT('gate.count', have=have, need=need, source=source))
             else:
-                g['text'] = f'verifying: {need} {source} records to match'
+                g['text'] = TEXT('gate.count.uncounted', need=need, source=source)
         elif kind == 'restart':
             # R13204: until its branch is on master the card waits on a merge step, not on the restart: say which
             # (queued / merging / failed and the repair card), and name the restart only as what follows
             m = facts.merge_status(it) if facts.merge_status else None
             rec = it.get('merge') or {}
             fix = rec.get('fix') if m == 'failed' else None
-            then = f'; {ref} restart after it merges'
-            text = {'merged': f'merged, {ref} restart pending',
-                    'merging': 'merging' + then, 'queued': 'queued to merge' + then,
-                    'in_plan': f'merged into its plan (not live); {ref} restart after the plan goes live',   # R16254
-                    'failed': (f'merge failed, {fix} repairing it' if fix else 'merge failed') + then,
-                    }.get(m) or f'restart {ref}: ' + {'missing': 'commit not on master',
-                                                      None: 'waiting for the commit to merge'}.get(m, str(m))
+            then = TEXT('gate.restart.then', proc=ref)
+            text = {'merged': TEXT('gate.restart.merged', proc=ref),
+                    'merging': TEXT('gate.restart.merging', then=then), 'queued': TEXT('gate.restart.queued', then=then),
+                    'in_plan': TEXT('gate.restart.in-plan', proc=ref),   # R16254
+                    'failed': TEXT('gate.restart.failed', fix=fix, then=then),
+                    }.get(m) or TEXT('gate.restart.other', proc=ref, state={
+                        'missing': TEXT('gate.restart.missing'), None: TEXT('gate.restart.no-commit')}.get(m, str(m)))
             if m in ('queued', 'merging', 'failed'):
                 g.update(branch=rec.get('branch'), merge={'status': m, 'fix': fix})
             g.update(done=1 if m == 'merged' else 0, text=text)
         elif kind == 'proc':       # R11199: met by the daemon once the pid is gone (Board.resolve_proc)
-            g.update(done=int(resolved), text=f'process {ref} {"exited" if resolved else "running"}')
+            g.update(done=int(resolved), text=TEXT('gate.proc', pid=ref, exited=resolved))
         else:                     # `user` (or an unknown form): only a person meets it
             g.update(total=0)
     return g
@@ -514,29 +517,30 @@ def waits_for(on, own=None, merge=None):
     names that step; the restart only once merged."""
     kind, _, ref = on.partition(':')
     if kind == 'restart' and merge:
-        br = f'its branch {own}' if own else 'its commit'
+        br = TEXT('for.what', branch=own)
         if merge['status'] == 'failed':
-            return (f'{merge["fix"]} to repair the failed merge of {br}' if merge.get('fix')
-                    else f'the failed merge of {br} to be repaired')
-        return f'{br} to finish merging' if merge['status'] == 'merging' else f'{br} to merge'
+            return (TEXT('for.repair', fix=merge["fix"], what=br) if merge.get('fix')
+                    else TEXT('for.repair.nobody', what=br))
+        return TEXT('for.merging', what=br) if merge['status'] == 'merging' else TEXT('for.merge', what=br)
     if kind == 'merges' and own:
-        return f'its branch {own} to merge' + ('' if ref == '1' else f', then {int(ref) - 1} more merges')
+        return TEXT('for.own-branch', branch=own) if ref == '1' else TEXT('for.own-branch.more', branch=own,
+                                                                          more=int(ref) - 1)
     if on == 'children':
-        return 'all its sub-cards to finish'
+        return TEXT('for.children')
     if kind == 'child':
-        return f'sub-card {ref} to finish'
+        return TEXT('for.child', ref=ref)
     if kind == 'after':
-        return f'{ref} to finish'
+        return TEXT('for.after', ref=ref)
     if kind == 'merges':
-        return 'one more merge' if ref == '1' else f'{ref} more merges'
+        return TEXT('for.merges.one') if ref == '1' else TEXT('for.merges', n=ref)
     if kind == 'restart':
-        return f'{ref} restart'
+        return TEXT('for.restart', proc=ref)
     if kind == 'count':      # R10675: count: also waits for its own branch first
-        return f'its branch {own} to merge, then matching records' if own else 'enough matching records'
+        return TEXT('for.count', branch=own)
     if kind == 'proc':
-        return f'process {ref} to exit'
+        return TEXT('for.proc', pid=ref)
     if on == 'keep':
-        return 'process exit'
+        return TEXT('for.keep')
     return on
 
 
@@ -613,7 +617,7 @@ def check_undelivered(items, qids, to, retake=False):
     for q in qids or ():
         cur = delivered_to(items.get(q))
         if cur and cur != to and not (retake and cur.startswith('instance:')):
-            raise Conflict(f'the answer to {q} was already handed to {cur}')
+            raise Conflict(TEXT('answer.handed', question=q, taker=cur))
 
 
 def _holds_card(on):
@@ -627,9 +631,9 @@ def _still_waiting(items, item_id, wait_t=None):
     newer one it was parked in after being resumed."""
     it = _get(items, item_id)
     if not (it['state'] == 'claimed' and it.get('waiting')):
-        raise Conflict(f'{item_id} is no longer waiting')
+        raise Conflict(TEXT('wait.over', card=item_id))
     if wait_t is not None and it['waiting'].get('t') != wait_t:
-        raise Conflict(f'{item_id} is in a newer wait')
+        raise Conflict(TEXT('wait.newer', card=item_id))
 
 
 def user_has_read(child):
@@ -661,11 +665,11 @@ def settled_result(it, items=None):
     (which ends with its 'how to verify' line). R412: a child result the user has already read is folded to
     one line (id + title) instead of being pasted again; only unread ones are written out in full."""
     w = it['waiting']
-    lines = [f'(settled by the board once {", ".join(w["on"])} was met)']
+    lines = [TEXT('settled.head', on=", ".join(w["on"]))]
     for r in it.get('child_results') or []:
         c = (items or {}).get(r.get('child'))
         if c is not None and user_has_read(c):
-            lines.append(f'{c["id"]} 已读: {c.get("title") or ""}'.rstrip())
+            lines.append(TEXT('settled.read', card=c["id"], title=c.get("title") or "").rstrip())
         else:
             lines.append(r['text'])
     lines.append(w['note'])
