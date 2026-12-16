@@ -349,7 +349,7 @@ findings.md: plan uses knowledge/, nothing archived: delete the expired knowledg
 class: interface
 watch: [#archive_main]
 
-findings.md: plan uses knowledge/, skipped (budget is checked per directory below)
+findings.md: plan uses knowledge/, skipped (below, only the format of the knowledge/ entries is checked; they have no size limit)
 
 @@ archive.invalidate-shape
 class: interface

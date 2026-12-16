@@ -21,7 +21,7 @@ class:
   - wish: whose job a refused step is (合并归 merge queue；删除、push 是故意不放的边界；两条规定打架就发问题卡)
   - habit: what to do instead of the refused call, and not to retry it another way
   - interface: the rest
-when: Just before a Bash/PowerShell call of a kind the permission check refused 2+ times in this family (runtime hook, context only, once per instance and line). The daemon adds a line the first time a kind reaches 2 and commits it to the plan repo; delete a line and its paragraph to drop it.
+when: Just before a Bash/PowerShell call of a kind the permission check refused 2+ times in this family (runtime hook, context only, once per instance and line). The daemon adds a line the first time a kind reaches 2 and commits it to the family's knowledge repository; delete a line and its paragraph to drop it.
 head: Calls like this one were refused by the permission check before; nobody can approve them headless
 each: trigger
 trigger:{nl}
