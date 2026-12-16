@@ -5,7 +5,7 @@ stale_if: items stop carrying the modify field (R3556), or done items show unaut
 watch: [brickyard:src/brickyard/modifyguard.py#refusal, brickyard:src/brickyard/board_base.py#may_modify]
 class:
   - wish: change nothing the user has not authorized; what still goes to the user first
-  - interface: the rest (`--qa`, how the user authorizes it)
+  - interface: the rest (how to hand in an answer, how the user authorizes a change)
 part: step
 trigger: start
 if:
