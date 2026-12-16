@@ -1,12 +1,10 @@
 The words knowhints.py gives an instance. How this file is written: prompttext.py.
 
 @@ near.some
-class:
-  - habit: merge into one when it is on the same point: rewrite it with Edit, keep one entry per anchor
-  - interface: the rest
+class: interface
 watch: [#nearest_text, #nearest]
 
-Closest existing entries (merge into one when it is on the same point: rewrite it with Edit, keep one entry per anchor):
+Closest existing entries:
 
 @@ near.none
 class: interface
