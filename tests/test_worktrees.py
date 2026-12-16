@@ -230,7 +230,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertTrue(all(t.startswith('Edit(//') for t in mine))
         self.assertFalse(any('knowledge' in t for t in deny))
         # an unauthorized item keeps them (only git rules are filtered)
-        kept, _ = rc.unauthorized_rules(allow, {'AB_PLAN_DIR': plan, 'AB_FAMILY_DIR': fam})
+        kept = rc.unauthorized_rules(allow, {'AB_PLAN_DIR': plan, 'AB_FAMILY_DIR': fam})
         self.assertEqual([t for t in kept if t.startswith('Edit(')], mine)
 
     def test_named_like_matches_only_what_create_makes(self):

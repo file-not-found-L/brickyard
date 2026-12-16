@@ -242,10 +242,12 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   Code blocklist only, since a project's code and its output never share a repo; the earlier `data_dirs`
   allowlist is gone). The console's Code section warns when an output place of the family (plan folder,
   `workdir(s)`, `repos`) sits inside a Code repo. Items with `modify` true or unset: no effect. Board and
-  instance are on the hook's command line, not read from the environment. The hook fails open. Shell writes are
-  not seen by it: for such an instance the adapter drops the allow rules for repo-changing git in the code repos
-  and denies `git add|commit` by name (`unauthorized_rules`); under permission mode `auto` any other spelling is
-  up to the classifier.
+  instance are on the hook's command line, not read from the environment. For a file
+  write the hook fails open. On `Bash|PowerShell` it reads the git commands of the line (R17510, `brickyard/gitcmd.py`)
+  and refuses one that changes a code repo, or names no repo; when the board or the policy cannot be read it refuses
+  (fails closed). The adapter also drops the allow rules for such git (`unauthorized_rules`). There is no deny rule
+  per repo: Claude Code copies `--disallowedTools` into each instance's context. Other shell writes (a redirect, a
+  script) are not seen; under permission mode `auto` they are up to the classifier.
   `modify: prompts` (R16901; `brickyard/promptscope.py`): a knowledge review reconcile posts, and every card it sets
   off, may correct prompts without the user's tick. The hook lets it write the plan's own `skills/` and, in the repo
   that holds `src/brickyard/actionrules`, the files of `PROMPT_FILES` (the shared rules, the
@@ -254,9 +256,9 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   worktree and git rights, so `ab done` / `ab wait` also check the files its commits change (`cli._prompts_only`).
   Allow changes on its question lifts the limit (`Board.grant`).
   A Reference checkout (policy `code_repos` that is not also a Code repo) is read-only for every instance,
-  authorized or not (R4096): the hook refuses writes into it and the adapter denies `git -C <ref>` add, commit,
+  authorized or not (R4096): the hook refuses writes into it and, there, git add, commit,
   checkout, restore, apply, stash, reset, switch, merge, rebase, cherry-pick, revert, am, rm, mv
-  (`reference_rules`). Clone, fetch, pull and deleting the whole folder are not refused by this.
+  (`gitcmd.GIT_WRITE`). Clone, fetch, pull and deleting the whole folder are not refused by this.
 - Cause gate (R12158, R12148-2): the same hook, for an instance whose held card may modify. Its first file write
   inside a code repo or worktree (the modify guard's list, minus `knowledge/`, `_scratch/`, the board) is refused
   until the card has a cause on record: `ab cause <id> --wrong --first --lost --delete --repro` (the wrong judgment,

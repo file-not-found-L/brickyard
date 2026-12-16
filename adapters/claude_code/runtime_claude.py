@@ -69,6 +69,7 @@ if os.path.join(REPO, 'src') not in sys.path:
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+from brickyard.gitcmd import GIT_WRITE  # noqa: E402
 from brickyard.procs import proc_ctime, proc_exe, same_process  # noqa: E402
 from brickyard.prompttext import texts  # noqa: E402
 from brickyard.runtime import Runtime, RuntimeError_, editor_env  # noqa: E402
@@ -226,28 +227,19 @@ def builtin_rules(env):
 
 _GIT_RULE = re.compile(r'^Bash\(git -C (.+?) ([a-z][a-z-]*)\b')
 GIT_READ = ('status', 'diff', 'log', 'show', 'branch')     # `branch --show-current`; -d/-D are denied globally
-GIT_WRITE = ('add', 'commit', 'checkout', 'restore', 'apply', 'stash', 'reset', 'switch', 'merge', 'rebase',
-             'cherry-pick', 'revert', 'am', 'rm', 'mv')   # R3994: denied by name to an unauthorized instance
-SHELLS = ('Bash', 'PowerShell')
-
-
 def _under(p, root):
     p, root = (os.path.normcase(os.path.abspath(x)) for x in (p, root))
     return p == root or p.startswith(root.rstrip('\\/') + os.sep)
 
 
 def unauthorized_rules(allowed, env, repos=()):
-    """R3580: the command rules of an instance whose item is not authorized to modify what its family maintains
-    (brickyard.modifyguard; the file-write hook modify_guard.py does the same for Write / Edit).
-    -> (allowed without the git rules that change a repo, extra deny rules).
-    - Kept: every non-git rule, read-only git, git in any repo that is not a known code repo (R3905: Code
-      blocklist only; output lives in its own repo), and all git in the plan / family folder (knowledge).
-    - Denied by name: `git add` / `git commit` with no -C, and `git -C <repo> add|commit` for each known code
-      repo (`repos` = the family's Code and Reference checkouts, + the instance's worktree and its repo).
-    A prefix rule only sees the spelling it names: under permission mode `auto` another spelling of the same
-    command (`cd <repo> && git commit`, a script, a redirect) is the classifier's call, not ours."""
-    fam = env.get('AB_FAMILY_DIR')
-    own = [d for d in (env.get('AB_PLAN_DIR'), fam) if d] + _knowledge_repos(env)   # knowledge stays open
+    """R3580: `allowed` of an instance whose item is not authorized to modify what its family maintains, without the
+    git rules that change a code repo (`repos` = the families' Code and Reference checkouts, + the instance's worktree
+    and its repo). Kept: every non-git rule, read-only git, git in any other repo (R3905: Code blocklist only; output
+    lives in its own repo), and all git in the plan / family folder (knowledge). What refuses such a git command is the
+    hook, by the repo it acts on (modifyguard.git_refusal, R17510): no deny rule here, since Claude Code copies
+    --disallowedTools into the instance's context under permission mode `auto`."""
+    own = [d for d in (env.get('AB_PLAN_DIR'), env.get('AB_FAMILY_DIR')) if d] + _knowledge_repos(env)
     known = [r for r in list(repos) + [env.get('AB_WORKTREE'), env.get('AB_WORKTREE_REPO')] if r]
 
     def is_code(p):
@@ -258,26 +250,13 @@ def unauthorized_rules(allowed, env, repos=()):
         m = _GIT_RULE.match(t) if isinstance(t, str) else None
         if not m or m.group(2) in GIT_READ or not is_code(m.group(1)):
             out.append(t)
-    # R3994: every git verb that changes a checkout's files, branch or history (not only add/commit), for the
-    # PowerShell tool as well as Bash
-    deny = [f'{tool}(git {v}*)' for tool in SHELLS for v in GIT_WRITE]
-    seen = set()
-    for r in known:
-        key = os.path.normcase(os.path.abspath(r))
-        if key in seen or any(_under(r, d) for d in own):
-            continue
-        seen.add(key)
-        deny += [f'{tool}(git -C {_posix(r)} {v}*)' for tool in SHELLS for v in GIT_WRITE]
-    return out, deny
+    return out
 
 
 def reference_rules(allowed, refs):
     """R4096 (user answer R4099=A): a Reference checkout is kept whole, as upstream has it, for every instance,
-    authorized or not. -> (allowed without git-write rules into a Reference, deny rules `git -C <ref> <GIT_WRITE>`
-    for Bash and PowerShell). Not denied: clone, fetch, pull (updating it) and deleting the whole folder."""
-    if not refs:
-        return list(allowed), []
-
+    authorized or not: `allowed` without git-write rules into one. Refused by the hook (see unauthorized_rules). Not
+    refused: clone, fetch, pull (updating it) and deleting the whole folder."""
     def is_ref(p):
         return any(_under(p, r) for r in refs)
 
@@ -286,14 +265,7 @@ def reference_rules(allowed, refs):
         m = _GIT_RULE.match(t) if isinstance(t, str) else None
         if not m or m.group(2) not in GIT_WRITE or not is_ref(m.group(1)):
             out.append(t)
-    deny, seen = [], set()
-    for r in refs:
-        key = os.path.normcase(os.path.abspath(r))
-        if key in seen:
-            continue
-        seen.add(key)
-        deny += [f'{tool}(git -C {_posix(r)} {v}*)' for tool in SHELLS for v in GIT_WRITE]
-    return out, deny
+    return out
 
 
 def _q(p):
@@ -769,10 +741,8 @@ class ClaudeRuntime(Runtime):
         allowed += [t for t in b_allow if t not in allowed]
         disallowed = list(self.disallowed) + [t for t in b_deny if t not in self.disallowed]
         if self.unauthorized(env):   # R3580: its item may not modify what the family maintains
-            allowed, u_deny = unauthorized_rules(allowed, env, self.code_repos(env))
-            disallowed += [t for t in u_deny if t not in disallowed]
-        allowed, r_deny = reference_rules(allowed, self.reference_repos(env))   # R4096: whatever the item says
-        disallowed += [t for t in r_deny if t not in disallowed]
+            allowed = unauthorized_rules(allowed, env, self.code_repos(env))
+        allowed = reference_rules(allowed, self.reference_repos(env))   # R4096: whatever the item says
         # R6160: built-in sub-agents a worker never uses, off the Agent tool's list (~90 tokens each per call)
         disallowed += [t for t in UNUSED_SUBAGENTS if t not in disallowed]
         if allowed:
@@ -907,7 +877,8 @@ class ClaudeRuntime(Runtime):
           or knowledge/* file is refused, Edit instead).
         - PreToolUse Write|Edit|MultiEdit|NotebookEdit, when the instance has a board: the modify guard (R3580:
           file writes of an instance whose item is not authorized to modify are refused outside the family's
-          data folders, knowledge/, _scratch/ and the board). Its board and instance come from the command line
+          data folders, knowledge/, _scratch/ and the board; R17510: on Bash|PowerShell, git commands that change
+          a code repo or a Reference). Its board and instance come from the command line
           or the supervisor's environment, never from the hook process's: a project settings file's `env`
           reaches hook processes. `disableAllHooks` is stated so that such a file cannot switch the hooks off
           (a key left out of --settings keeps the value of the files under it).
@@ -930,7 +901,8 @@ class ClaudeRuntime(Runtime):
                     cmd += f' --board {_q(_posix(env["AB_BOARD"]))}'
                 cmd += f' --instance {_q(env["AB_INSTANCE"])}'
                 for flag, k in (('--remote', 'AB_REMOTE'), ('--family-dir', 'AB_FAMILY_DIR'),
-                                ('--plan-dir', 'AB_PLAN_DIR')):
+                                ('--plan-dir', 'AB_PLAN_DIR'), ('--worktree', 'AB_WORKTREE'),
+                                ('--worktree-repo', 'AB_WORKTREE_REPO')):
                     if env.get(k):
                         cmd += f' {flag} {_q(_posix(env[k]))}'
             hook = {'type': 'command', 'command': cmd}

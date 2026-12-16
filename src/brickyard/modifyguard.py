@@ -26,12 +26,20 @@ R16901 (R16888-7): an item with `modify: prompts` (promptscope: a review of the 
 is in between: its instance may write this plan's `skills/` and, in the engine's code repo, the prompts and tests; the
 rest of every code repo, other families' skills, the policy file, the two configs and the user's preferences stay
 closed (prompt_refusal).
+
+R17510: the git commands that change a repo are judged here too, at the call (git_refusal): in a Reference for every
+instance, in the code repos for an unauthorized one. Before, the adapter spelled them out as deny rules, one per repo,
+verb and shell, and the agent CLI began to copy that list into every instance's context. Unlike a file write, a git
+write whose answer cannot be had (the board does not answer, the policy cannot be read) is refused: the list it
+replaces did not depend on either at the call.
 """
 import os
+import re
 
 from . import promptscope
 from .board import Board
 from .board_base import may_modify
+from .gitcmd import git_writes
 from .prompttext import texts
 
 TEXT = texts(__file__)
@@ -55,21 +63,25 @@ def limits(board_dir, instance, remote=None):
     `remote` = an AB_REMOTE file (a member's instance): the board is the host's, asked over its API (the host runs
     board_limits on its board for the file's instance); a host that cannot answer lets the write through,
     as a board that cannot be read does."""
+    from . import boardclient, remote as rm
+    try:
+        return _ask_limits(board_dir, instance, remote)
+    except (rm.RemoteError, boardclient.BoardError):   # it cannot answer: let the write through (as for no board)
+        return {}
+
+
+def _ask_limits(board_dir, instance, remote=None):
+    """limits, but a board that cannot answer raises RemoteError / BoardError."""
     if remote:
         from . import remote as rm
         cfg = rm.load(remote)
-        if cfg:
-            try:
-                return rm.guard_facts(cfg)
-            except rm.RemoteError:
-                return {}
+        if not cfg:
+            raise rm.RemoteError(f'cannot read {remote}', 2)
+        return rm.guard_facts(cfg)
     if not board_dir or not instance:
         return {}
     from . import boardclient     # R14784: the owner's board too is asked through its board service
-    try:
-        return boardclient.guard(board_dir, instance)
-    except boardclient.BoardError:    # no service, or it cannot answer: let the write through (as for no board)
-        return {}
+    return boardclient.guard(board_dir, instance)
 
 
 def unauthorized_items(board_dir, instance, remote=None):
@@ -313,6 +325,66 @@ def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None,
             return ''
         where = TEXT('refusal.where-code', repo=repo.replace(chr(92), "/"))
     return TEXT('refusal', ids=", ".join(ids), path=path, where=where)
+
+
+def _git_dir(parts, cwd):
+    """-> the folder `git -C <part> -C <part>` acts on, `_norm`ed ([]: the current folder)."""
+    out = cwd or os.getcwd()
+    for p in parts:
+        if os.name == 'nt':     # Git Bash's spelling of a drive: /c/Users
+            p = re.sub(r'^/([A-Za-z])(?=/|$)', r'\1:', p)
+            p = p + '/' if p.endswith(':') else p
+        out = os.path.join(out, os.path.expanduser(p))
+    return _norm(out)
+
+
+def git_refusal(command, powershell, board_dir, instance, family_dir=None, plan_dir=None, cwd=None, remote=None,
+                worktrees=()):
+    """R17510: -> why a shell command is refused because a git call in it (gitcmd.git_writes) changes a repo this
+    instance may not change, or ''.
+    - Every instance: a Reference checkout (R4096).
+    - An instance that claimed an unauthorized item (R3580, R3994): every family's code repos and their worktrees,
+      and the instance's own (`worktrees`: its checkout and the repo it came from); and git that names no repo.
+      The plan and family folders and the knowledge repositories stay open.
+    Cannot be told (board, policy): refused, the text says to try again."""
+    if 'git' not in (command or '').lower():
+        return ''
+    try:
+        calls = git_writes(command, powershell)
+        if not calls:
+            return ''
+        if family_dir:
+            from .daemon.policy import read_policy_raw
+            read_policy_raw(family_dir)     # raises when the file is broken; the lists below would be empty
+        refs = [(r, _norm(r)) for r in reference_repos(family_dir)]
+        own = [_norm(d) for d in _homes([plan_dir, family_dir])]
+        code = None
+        closed = None
+        for verb, dirs in calls:
+            targets = [_git_dir(d, cwd) for d in dirs or [[]]]
+            ref = next((r for r, k in refs if any(inside(t, k) for t in targets)), None)
+            if ref:
+                return TEXT('git.reference', verb=verb, ref=ref.replace(chr(92), "/"))
+            if closed:
+                continue
+            if not dirs:
+                closed = (verb, TEXT('git.no-repo'))
+                continue
+            if code is None:
+                code = [(r, _norm(r)) for r in all_code_repos(family_dir) + [w for w in worktrees if w]]
+            for t in targets:
+                if any(inside(t, d) for d in own):
+                    continue
+                repo = next((r for r, k in code if inside(t, k)), None) or worktree_checkout(t, family_dir)
+                if repo:
+                    closed = (verb, TEXT('refusal.where-code', repo=repo.replace(chr(92), "/")))
+                    break
+        if not closed:
+            return ''
+        ids = list(_ask_limits(board_dir, instance, remote).get('unauthorized') or [])
+    except Exception as e:
+        return TEXT('git.unknown', error=f'{type(e).__name__}: {e}'[:200])
+    return ids and TEXT('git.refusal', ids=", ".join(ids), verb=closed[0], where=closed[1]) or ''
 
 
 def same_repo_warnings(family_dir, plan_dir=None):

@@ -200,14 +200,68 @@ class ModifyGuard(unittest.TestCase):
         r = self.ref.replace('\\', '/')
         allowed = [f'Bash(git -C {r} status*)', f'Bash(git -C {r} commit *)', f'Bash(git -C {r} pull*)',
                    'Bash(git -C /elsewhere commit *)', 'Read']
-        kept, deny = rc.reference_rules(allowed, [self.ref])
-        self.assertEqual(kept, [allowed[0], allowed[2], allowed[3], 'Read'])
+        self.assertEqual(rc.reference_rules(allowed, [self.ref]), [allowed[0], allowed[2], allowed[3], 'Read'])
+        self.assertEqual(rc.reference_rules(allowed, []), allowed)
+
+    # ---- R17510: git commands
+    def git(self, command, tool='Bash', inst=INST, cwd=None, worktrees=()):
+        out = g.decide({'tool_name': tool, 'tool_input': {'command': command}, 'cwd': cwd or self.tmp.name},
+                       self.b.root, inst, self.fam, self.fam, None, worktrees)
+        return out and out['hookSpecificOutput']['permissionDecisionReason']
+
+    def test_git_refuses_every_spelling_the_deny_rules_named(self):
+        """The list the hook replaced: `<shell>(git <verb>*)` and `<shell>(git -C <repo> <verb>*)` for each code repo,
+        the worktree and its repo (unauthorized), and for each Reference (everyone)."""
+        i = self.item(False)
+        self.item(True, inst='auth')
+        wt, src = (os.path.join(self.tmp.name, x).replace(chr(92), '/') for x in ('my-tree', 'src-repo'))
+        verbs = ('add', 'commit', 'checkout', 'restore', 'apply', 'stash', 'reset', 'switch', 'merge', 'rebase',
+                 'cherry-pick', 'revert', 'am', 'rm', 'mv')
+        repo, ref = self.repo.replace(chr(92), '/'), self.ref.replace(chr(92), '/')
         for tool in ('Bash', 'PowerShell'):
-            for v in ('add', 'commit', 'checkout', 'reset', 'stash', 'merge', 'rebase', 'rm', 'mv'):
-                self.assertIn(f'{tool}(git -C {r} {v}*)', deny)
-        self.assertFalse([d for d in deny if any(f' {v}' in d for v in ('clone', 'fetch', 'pull'))])
-        self.assertEqual(rc.reference_rules(allowed, []), (allowed, []))
-        self.assertEqual(len(rc.reference_rules([], [self.ref, self.ref + '/'])[1]), len(deny))   # no duplicates
+            for v in verbs:
+                for tail in ('', ' x', ' -q -- a.py', '-more x'):        # `*` is any ending, `merge-base` too
+                    for at in ('', f' -C {repo}', f' -C {wt}', f' -C {src}'):
+                        cmd = f'git{at} {v}{tail}'
+                        self.assertIn(i, self.git(cmd, tool, worktrees=(wt, src)) or '', cmd)
+                        self.assertIsNone(self.git(cmd, tool, inst='auth', worktrees=(wt, src)), cmd)
+                    for inst in (INST, 'auth', 'holds-nothing'):
+                        self.assertIn('Reference', self.git(f'git -C {ref} {v}{tail}', tool, inst=inst) or '')
+
+    def test_git_is_judged_by_the_repo_it_acts_on(self):
+        i = self.item(False)
+        repo, data, fam = (p.replace(chr(92), '/') for p in (self.repo, self.data, self.fam))
+        for cmd in (f'cd {data} && git -C {repo} commit -m x', f'git -C "{repo}" commit', f"git -C '{repo}' add .",
+                    f'git -c user.name=x -C {repo} commit', f'git -C {repo}/radar commit', 'git -C proj commit',
+                    'git -C proj -C radar commit', f'git --git-dir={repo}/.git commit', f'X=1 timeout 30 git -C {repo} rm a',
+                    f'echo "$(git -C {repo} stash)"', f'(git -C {repo} add a; ls)', f'git -C {repo} status | git -C {repo} apply',
+                    f'git -C {data} commit -F - <<EOF\ndon\'t\nEOF\ngit -C {repo} commit', f'ls # don\'t\ngit -C {repo} add a',
+                    f'git.exe -C {repo} \\\n commit', f'git -C {repo}-wt-abcd1234 commit', f'git -C {data} add a && git commit'):
+            self.assertIn(i, self.git(cmd) or '', cmd)
+        if os.name == 'nt':
+            self.assertIsNotNone(self.git(f'git -C /{repo[0].lower()}{repo[2:]} commit'))
+            self.assertIsNotNone(self.git(f'& "C:\\Program Files\\Git\\cmd\\git.exe" -C {self.repo} commit', 'PowerShell'))
+        self.assertIsNotNone(self.git(f"git -C {repo} commit -m @'\nit's\n'@", 'PowerShell'))
+        self.assertIsNotNone(self.git(f"$m = @'\nit's\n'@\nif ($m) {{ git -C {repo} commit -m $m }}", 'PowerShell'))
+        for cmd in (f'git -C {repo} status', f'git -C {repo} log --grep commit', f'git -C {data} commit -m "git add"',
+                    f'git -C {repo} fetch', f'git -C {fam} commit -- knowledge/k.md', 'grep -r "git commit" .',
+                    f'echo git commit', f"cat > x <<'EOF'\ngit commit\nEOF", 'python -m pytest', '',
+                    f'git -C {data} commit -m "$(cat <<\'EOF\'\nsay \\"x\\"; git add\nEOF\n)"'):
+            self.assertIsNone(self.git(cmd), cmd)
+        self.assertIn('Reference', self.git('git commit', inst='auth', cwd=self.ref))
+
+    def test_git_into_a_closed_repo_is_refused_when_it_cannot_be_told(self):
+        from brickyard import boardclient
+        repo, data = self.repo.replace(chr(92), '/'), self.data.replace(chr(92), '/')
+        with mock.patch.object(boardclient, 'guard', side_effect=boardclient.BoardError('no service')):
+            self.assertIn('run it again', self.git(f'git -C {repo} commit'))
+            self.assertIn('run it again', self.git('git commit'))
+            for ok in (f'git -C {data} commit', f'git -C {repo} status', 'ls'):      # no need to ask the board
+                self.assertIsNone(self.git(ok), ok)
+            self.assertIsNone(self.call(self.code()))        # a file write still goes through
+        with mock.patch('brickyard.daemon.policy.read_policy_raw', side_effect=ValueError('broken')):
+            self.assertIn('run it again', self.git(f'git -C {data} commit'))
+            self.assertIsNone(self.git('ls'))
 
     def test_letting_go_of_the_item_does_not_lift_it_but_the_users_grant_does(self):
         i = self.item(False)

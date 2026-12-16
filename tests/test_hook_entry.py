@@ -31,7 +31,7 @@ class DispatchTests(unittest.TestCase):
         self.cp = ''
         rec = self.calls.append
         ps = [mock.patch('plan_write_guard.decide', lambda d, e: rec('pwg') or self.pwg),
-              mock.patch('modify_guard.decide', lambda d, b, i, f, p, r=None: rec(('mg', b, i, f, p)) or self.mg),
+              mock.patch('modify_guard.decide', lambda d, b, i, f, p, r=None, w=(): rec(('mg', b, i, f, p)) or self.mg),
               mock.patch('brickyard.causegate.decide', lambda d, g: rec('cg') or None),
               mock.patch('action_rules_hook.decide', lambda d, e: rec('ar') or self.ar),
               mock.patch('handoff_hook.checkpoint_text', lambda tp, ids, lim, env: rec(('cp', lim)) or self.cp)]
@@ -50,8 +50,9 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(self.calls, [('mg', 'B', 'I', 'F', 'P'), 'cg', 'ar'])
         self.run_('PreToolUse', 'Edit', guard=None)            # no board: no modify guard
         self.assertEqual(self.calls, ['ar'])
-        self.run_('PreToolUse', 'Bash')
-        self.assertEqual(self.calls, ['ar'])
+        for shell in ('Bash', 'PowerShell'):                   # R17510: its git commands
+            self.run_('PreToolUse', shell)
+            self.assertEqual(self.calls, [('mg', 'B', 'I', 'F', 'P'), 'ar'])
         self.run_('PostToolUse', 'Edit')
         self.assertEqual(self.calls, ['ar'])
         self.run_('PostToolUse', 'Grep', {'AB_ROTATE_TOKENS': '150000'})
@@ -78,7 +79,8 @@ class DispatchTests(unittest.TestCase):
     def test_guard_from_env(self):
         self.assertIsNone(hook_entry.guard_from_env({'AB_BOARD': 'B'}))
         self.assertEqual(hook_entry.guard_from_env({'AB_BOARD': 'B', 'AB_INSTANCE': 'I', 'AB_PLAN_DIR': 'P'}),
-                         {'board': 'B', 'instance': 'I', 'family_dir': None, 'plan_dir': 'P', 'remote': None})
+                         {'board': 'B', 'instance': 'I', 'family_dir': None, 'plan_dir': 'P', 'remote': None,
+                          'worktrees': (None, None)})
         # R14520: a member's instance has no board folder of the cards, only its AB_REMOTE file
         self.assertEqual(hook_entry.guard_from_env({'AB_REMOTE': 'R', 'AB_INSTANCE': 'I'})['remote'], 'R')
         self.assertIsNone(hook_entry.guard_from_env({'AB_REMOTE': 'R'}))

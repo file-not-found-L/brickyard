@@ -1,8 +1,9 @@
 """R9589: the one entry for every Claude Code hook of a daemon instance. It dispatches by event and tool to
 the hooks that used to be separate processes, and merges their answers:
 
-  PreToolUse   plan_write_guard (Write), modify_guard and brickyard.causegate (Write/Edit/MultiEdit/NotebookEdit,
-               when the instance has a board), action_rules_hook (the moments said before a call)
+  PreToolUse   plan_write_guard (Write), modify_guard (Write/Edit/MultiEdit/NotebookEdit and, for git, Bash/
+               PowerShell) and brickyard.causegate (the file tools), both when the instance has a board;
+               action_rules_hook (the moments said before a call)
   PostToolUse  action_rules_hook (the moments after a call + file_knowledge), handoff_hook's checkpoint (every
                tool, when $AB_ROTATE_TOKENS is set)
 
@@ -19,10 +20,10 @@ about 8 s per Edit. Two ways in, chosen by runtime_claude.instance_settings:
   set by the daemon, which a project settings file cannot change. If it cannot be reached Claude Code counts it
   a non-blocking error and lets the call through, as a broken command hook did.
 - per_turn mode: one command hook per event, `python hook_entry.py [--board B --instance I --family-dir F
-  --plan-dir P --remote R]` (hook JSON on stdin; prints the merged answer or nothing; exit 0): one process, not
+  --plan-dir P --remote R --worktree W --worktree-repo C]` (hook JSON on stdin; prints the merged answer or nothing; exit 0): one process, not
   two or three.
 
-Guard arguments: `guard` = {'board', 'instance', 'family_dir', 'plan_dir', 'remote'}; from the command line
+Guard arguments: `guard` = {'board', 'instance', 'family_dir', 'plan_dir', 'remote', 'worktrees'}; from the command line
 (per_turn) or from the supervisor's environment (resident, guard_from_env). No board (nor remote) or instance: no
 modify guard. R14520: `remote` = the AB_REMOTE file of a member's instance: the same guards, the cards read from
 the host (memberwork.guard), so owner and member run one copy of this code.
@@ -39,6 +40,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 GUARD_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')     # = modify_guard.TOOLS (not imported for it)
+SHELL_TOOLS = ('Bash', 'PowerShell')                              # = modify_guard.SHELLS
 
 
 def guard_from_env(env):
@@ -47,7 +49,8 @@ def guard_from_env(env):
     if not ((env.get('AB_BOARD') or env.get('AB_REMOTE')) and env.get('AB_INSTANCE')):
         return None
     return {'board': env.get('AB_BOARD'), 'instance': env['AB_INSTANCE'], 'family_dir': env.get('AB_FAMILY_DIR'),
-            'plan_dir': env.get('AB_PLAN_DIR'), 'remote': env.get('AB_REMOTE')}
+            'plan_dir': env.get('AB_PLAN_DIR'), 'remote': env.get('AB_REMOTE'),
+            'worktrees': (env.get('AB_WORKTREE'), env.get('AB_WORKTREE_REPO'))}
 
 
 def _parts(data, env, guard):
@@ -61,13 +64,13 @@ def _parts(data, env, guard):
                 import plan_write_guard
                 return plan_write_guard.decide(data, env)
             jobs.append(pwg)
-        if guard and tool in GUARD_TOOLS:
+        if guard and tool in GUARD_TOOLS + SHELL_TOOLS:
             def mg():
                 import modify_guard
                 return modify_guard.decide(data, guard.get('board'), guard['instance'], guard.get('family_dir'),
-                                           guard.get('plan_dir'), guard.get('remote'))
+                                           guard.get('plan_dir'), guard.get('remote'), guard.get('worktrees') or ())
             jobs.append(mg)
-
+        if guard and tool in GUARD_TOOLS:
             def cg():    # R12158: a card's first code edit waits for its cause (brickyard.causegate)
                 from brickyard import causegate
                 return causegate.decide(data, guard)
@@ -122,11 +125,11 @@ if __name__ == '__main__':
     try:
         import argparse
         ap = argparse.ArgumentParser()
-        for k in ('--board', '--instance', '--family-dir', '--plan-dir', '--remote'):
+        for k in ('--board', '--instance', '--family-dir', '--plan-dir', '--remote', '--worktree', '--worktree-repo'):
             ap.add_argument(k)
         a = ap.parse_args()
         g = ({'board': a.board, 'instance': a.instance, 'family_dir': a.family_dir, 'plan_dir': a.plan_dir,
-              'remote': a.remote} if (a.board or a.remote) and a.instance else None)
+              'remote': a.remote, 'worktrees': (a.worktree, a.worktree_repo)} if (a.board or a.remote) and a.instance else None)
         res = dispatch(json.loads(sys.stdin.buffer.read().decode('utf-8')), guard=g)
         if res:
             print(json.dumps(res, ensure_ascii=False))

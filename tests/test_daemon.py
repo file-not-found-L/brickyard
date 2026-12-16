@@ -3164,7 +3164,6 @@ class ClaudeAdapterTests(unittest.TestCase):
         b.claim(ok, 'w', inst)
         before = rules('--allowedTools')
         self.assertIn(f'Bash(git -C {repo} commit *)', before)
-        self.assertNotIn('Bash(git commit*)', rules('--disallowedTools'))
         b.claim(no, 'w', inst)
         allow, deny = rules('--allowedTools'), rules('--disallowedTools')
         for t in before:
@@ -3173,17 +3172,15 @@ class ClaudeAdapterTests(unittest.TestCase):
             self.assertEqual(t not in allow, changes, t)
         self.assertIn(f'Bash(git -C {fam} commit *)', allow)        # knowledge is still committed
         self.assertIn(f'Bash(git -C {repo} status*)', allow)
-        for t in ('Bash(git add*)', 'Bash(git commit*)', f'Bash(git -C {repo} commit*)', f'Bash(git -C {wt} add*)',
-                  'Bash(git checkout*)', 'Bash(git stash*)', f'Bash(git -C {repo} restore*)',   # R3994
-                  'PowerShell(git commit*)', f'PowerShell(git -C {repo} apply*)'):
-            self.assertIn(t, deny)
-        self.assertFalse(any(t.startswith(f'Bash(git -C {fam} ') for t in deny))
+        # R17510: no deny rule per repo or verb (Claude Code copies them into the context); the hook refuses them
+        # (test_modify_guard.GitGuard), knowing the worktree from its command line
+        self.assertFalse([t for t in deny if '(git ' in t])
+        cmd = self.hooks_of(env)['PreToolUse'][0]['hooks'][0]['command']
+        self.assertIn(f'--worktree {wt} --worktree-repo {repo}', cmd)
         # R3905: Code blocklist only: git in a repo that is no code repo (an output repo) keeps its rules
         out_repo = root + '/proj-data'
         self.rt.allowed = list(self.rt.allowed) + [f'Bash(git -C {out_repo} commit *)']
-        allow, deny = rules('--allowedTools'), rules('--disallowedTools')
-        self.assertIn(f'Bash(git -C {out_repo} commit *)', allow)
-        self.assertFalse(any(t.startswith(f'Bash(git -C {out_repo} ') for t in deny))
+        self.assertIn(f'Bash(git -C {out_repo} commit *)', rules('--allowedTools'))
 
     def test_auto_memory_off_for_every_instance(self):   # R1853
         for env in (self.env, dict(self.env, AB_ROTATE_TOKENS='150000')):

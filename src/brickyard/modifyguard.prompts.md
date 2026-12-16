@@ -1,4 +1,4 @@
-The words modifyguard.py refuses a file write with. How this file is written: prompttext.py.
+The words modifyguard.py refuses a file write or a git command with. How this file is written: prompttext.py.
 
 @@ reference
 class:
@@ -58,3 +58,33 @@ class:
 watch: [#refusal, "brickyard:src/brickyard/promptscope.py", "brickyard:src/brickyard/board.py#Board.grant"]
 
 [brickyard modify guard] {ids} is not authorized to modify what this family maintains (its code, runbooks, skills, policy), so this write to {path} is refused: {where}. Outside the families' code repos, skills and policy files you may write. Do not get around it with a shell command or a script. Put the change you would make (file, what, why) in your explain or in a question to the user; the user authorizes it by ticking Allow changes with the answer (or on a Quote), and an authorized worker then makes it.
+
+@@ git.reference
+class:
+  - wish: a Reference repo stays whole as upstream has it, nobody writes into it
+  - habit: Do not get around it with another spelling or a script
+  - interface: the rest
+watch: [#git_refusal, #reference_repos, "brickyard:src/brickyard/gitcmd.py"]
+
+[brickyard modify guard] this `git {verb}` is refused: it changes the Reference repo {ref}, which is kept whole as upstream has it, read-only for every instance (authorized or not); clone, fetch and pull are open. Do not get around it with another spelling or a script. Nothing of this command line has run.
+
+@@ git.no-repo
+class: interface
+watch: [#git_refusal]
+
+it names no repo (in a repo that is not code, and for knowledge/, write `git -C <repo> …`)
+
+@@ git.refusal
+class:
+  - wish: what a family maintains changes only with the user's authorization
+  - habit: Do not get around it with another spelling or a script
+  - interface: the rest
+watch: [#git_refusal, "brickyard:src/brickyard/gitcmd.py", "brickyard:src/brickyard/board.py#Board.grant"]
+
+[brickyard modify guard] {ids} is not authorized to modify what this family maintains, so this `git {verb}` is refused: {where}. Nothing of this command line has run. Do not get around it with another spelling or a script. Put the change you would make (file, what, why) in your explain or in a question to the user; the user authorizes it by ticking Allow changes.
+
+@@ git.unknown
+class: interface
+watch: [#git_refusal]
+
+[brickyard modify guard] this command changes a git repo, and whether you may do that cannot be read now ({error}). Nothing of it has run; run it again in a moment.
