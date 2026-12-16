@@ -53,7 +53,7 @@ The user {verb} {id} ({title}), {which}, with:
 
 {ans}
 
-Continue this item from that answer (do not ask it again); `ab read {id}` and name {id} in your explain.{if hint} Note (R2904/R2994): {hint}.{end}
+Continue this item from that answer{if no hint} (do not ask it again){end}; `ab read {id}` and name {id} in your explain.{if hint} Note (R2904/R2994): {hint}.{end}
 
 @@ answer.also
 class: interface
@@ -80,7 +80,7 @@ watch: [#WakeSteps._orphan_replies]
 @@ answer.card
 class:
   - habit: if it is a question/pushback, answer it
-  - wish: explain and say what you changed; write the answer itself in explain
+  - wish: say what you changed
   - interface: the rest
 watch: [#WakeSteps._orphan_replies, brickyard:src/brickyard/daemon/core_lib.py#_reply_hint]
 
@@ -88,7 +88,7 @@ The user {verb} {id} ({title}) with:
 
 {ans}
 
-Read {id} (`ab show {id}`) for what was asked. {if plan}It was a question reconcile asked about the whole plan. {end}Act on the answer (or, if it is a question/pushback, answer it: explain and say what you changed). Then `ab read {id}` and name {id} in your explain; this card is the user's, so write the answer itself in explain.{if hint}
+Read {id} (`ab show {id}`) for what was asked. {if plan}It was a question reconcile asked about the whole plan. {end}Act on the answer (or, if it is a question/pushback, answer it and say what you changed). Then `ab read {id}` and name {id} in your explain.{if hint}
 
 Note (R2904/R2994): {hint}.{end}
 
@@ -150,12 +150,10 @@ watch: [#WakeSteps.kept_scan]
 running `{cmd}` failed: {error}
 
 @@ proc.not-restarted
-class:
-  - habit: Fix the cause, then start it yourself
-  - interface: the rest
+class: interface
 watch: [#WakeSteps.kept_scan]
 
-{nl}{nl}It was registered with `--on-exit restart`, but the daemon did not restart it: {why}. Fix the cause, then start it yourself and register it again.
+{nl}{nl}It was registered with `--on-exit restart`, but the daemon did not restart it: {why}.
 
 @@ proc.card.title
 class: interface

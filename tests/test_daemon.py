@@ -1457,6 +1457,15 @@ class PeerTests(Base):   # R345: every instance is a peer; instances follow the 
         self.assertEqual(_reply_hint(plain, '都不好', True, {})[0], 'discuss')
         self.assertEqual(_reply_hint(plain, 'no longer needed', False, {})[0], '')   # a cancel is not an answer
 
+    def test_answer_note_does_not_contradict_its_hint(self):
+        """R17536: the discuss hint says to ask again with new options, so the note says `do not ask it again` only
+        for a decision."""
+        from brickyard.daemon.core_wakes import TEXT
+        for ans, again in (('A: go', True), ('都不好', False)):
+            hint = _reply_hint({'options': self.AB}, ans, True, {})[1]
+            note = TEXT('answer.note', verb='answered', id='R1', title='t', which='w', ans=ans, hint=hint)
+            self.assertIs('do not ask it again' in note, again, note)
+
     def test_unpicked(self):
         q = {'options': self.AB}
         self.assertTrue(_unpicked(q, '都不好'))
