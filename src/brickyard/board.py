@@ -681,7 +681,7 @@ class Board:
         `asks` (R16744): who a question to the user is for: a member's name, or members.OWNER (only the owner may
         answer). Written by hostrun for the cards this machine works for a member.
         `touches` (R13205): the repo paths this card will change (`ab post --touches`); [] = no code; None =
-        not given, read from the code paths its title and body name. See board_overlap and place() below.
+        not given: the `files` its plan's list records for it, else the code paths its title and body name. See board_overlap and place() below.
         `modify` (R3556, board_base.may_modify): True / False = the user's own choice for this item, kept only
         when a person posts it (`frm` in HUMAN: the console); None = not stated. Whatever a non-person passes is
         dropped, and the item inherits instead (_inherit_modify): a worker cannot authorize its own cards.
@@ -802,8 +802,12 @@ class Board:
             if barred:
                 ev['modify'] = False
             if parent and kind in CLAIMABLE and to not in HUMAN:    # R16513: a plan's to-do brings its acceptance
-                from .causegate import frame_text
-                frame = frame_text({'title': title, 'body': body, 'parent': parent}, items)
+                from .causegate import frame_text, planned_files
+                new = {'title': title, 'body': body, 'parent': parent}
+                files = planned_files(new, items) if touches is None else None
+                if files is not None:         # R17100-6: where it changes, as its plan's list recorded it
+                    ev['touches'] = files
+                frame = frame_text(new, items)
                 if frame:
                     ev['body'] = (body or title).rstrip() + frame
                     ev.setdefault('touches', [])     # the files are the poster's words' (above), not the frame's

@@ -748,7 +748,8 @@ def split_details(text):
 # the conclusion. A round stored before (text + [details] block, conclusion / basis / checklist on the event) is
 # turned into the same shape when read (legacy_fields: the one place the old text is split), the log unchanged.
 #   conclusion str | explain str (shown as 阐述) | basis [{fact, from, overturns?}] |
-#   checklist [{id, kind, what, decided?, open?} of the frame, {id, kind: todo, what, under, also?, after, cause}]
+#   checklist [{id, kind, what, decided?, open?} of the frame, {id, kind: todo, what, under, also?, after, cause, files}]
+#   (`files`, R17100-6: the paths it changes, for the programs and instances, in no text the user reads)
 #   (R16513; before it flat {id, what, after, decided?}, older ones where / why / done too) | dropped [{id, why}] | changes | recheck | knowledge str
 # R9109-2: result_schema.json defines them (keys, order, checks); a test keeps this tuple equal to its keys.
 #   acceptance [{id, kind, what, state, evidence}] (R16517: the plan's acceptance and limits checked one by one when

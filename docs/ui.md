@@ -306,7 +306,10 @@ set: the click authorizes it, R3556); while one is open it posts no second. `POS
     `acceptance` and `limit` items, each with `decided` (the user's words and their card) or an `open` question, and
     `todo` items hung `under` one acceptance or `shared`, with `also`, `after`, `cause`; `result_schema._tree` checks
     the links, `thread_context.early_todos` refuses new to-dos while a question is open; a card posted for a to-do
-    gets its acceptance and the limits added to its body, `causegate.frame_text`. A flat list from before has no
+    gets its acceptance and the limits added to its body, `causegate.frame_text`. A to-do's `files` (R17100-6) are the paths it changes: two to-dos that share one are
+    refused (`result_schema._one_todo_per_file`), unless a limit in the user's words names both; a new to-do without
+    the key too (`thread_context.files_missing`); its card takes them as `touches` (`causegate.planned_files`). They
+    are never drawn. A flat list from before has no
     `kind` and is still shown and carried on), `dropped` (`{id, why}`), `changes`, `recheck`, `knowledge`. A `|` inside a cell is plain text. The old
     one-option-per-field form is still taken until R9299 removes it.
   - Stored: the round's fields dict on the done / wait event (`board_text.RESULT_FIELDS` = the schema's keys); the

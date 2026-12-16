@@ -27,7 +27,8 @@ from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError,
                     is_discuss, waiting_on)
 from .board_waits import _holds_card
 from .plans import plan_id
-from .thread_context import acceptance_problem, checked_frame, checklist_missing, early_todos, plan_frame
+from .thread_context import (acceptance_problem, checked_frame, checklist_missing, early_todos, files_missing,
+                             plan_frame)
 
 REWRITE_HELP = ('R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); '
                 'the fields file then holds only what is new and the board puts the given text in front. Pass '
@@ -128,7 +129,8 @@ def _read_fields_file(b, a):
                            **({'decided': [x.strip() for x in c['decided']]} if c.get('decided') else {}),
                            **({'also': list(c['also'])} if c.get('also') else {}),
                            **({'after': list(c.get('after') or []),       # R12148-3 (validate checked the cause)
-                               'cause': causegate.clean(c['cause'], names=False)} if c['kind'] == 'todo' else {}))
+                               'cause': causegate.clean(c['cause'], names=False)} if c['kind'] == 'todo' else {}),
+                           **({'files': [x.strip() for x in c['files']]} if 'files' in c else {}))     # R17100-6
                       for c in f['checklist']]
     f['dropped'] = [{'id': d['id'].strip(), 'why': d['why'].strip()} for d in f['dropped']]
     a.fields, a.conclusion, a.has_checklist = f, f['conclusion'], 'checklist' in data
@@ -592,6 +594,9 @@ def main(argv=None):
                     bad = early_todos(folded[a.id], folded, a.fields)
                     if bad:
                         raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R16513).')
+                    bad = files_missing(folded[a.id], folded, a.fields)
+                    if bad:
+                        raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R17100).')
                     # R16517: a wait on cards, the user or a process, or one with --resume, comes back: not the end
                     closes = a.cmd == 'done' or not (a.resume or any(
                         _holds_card(x.strip()) for v in a.on for x in v.split(',')))

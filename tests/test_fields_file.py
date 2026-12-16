@@ -22,9 +22,9 @@ def good():
     return {'conclusion': '计划如此', 'explain': '这是阐述',
             'basis': [{'fact': '实测 30 分钟', 'from': 'R12'}, {'fact': '两处读同一份', 'from': 'R13'}],
             'checklist': [{'id': 'R9-1', 'kind': 'todo', 'under': 'R9-3', 'what': '把 a|b 两栏合并',
-                           'cause': {'not_a_fix': '用户要的版面'}},
+                           'cause': {'not_a_fix': '用户要的版面'}, 'files': ['src/page.py']},
                           {'id': 'R9-2', 'kind': 'todo', 'under': 'R9-3', 'what': '左上角加按钮，点了出申请',
-                           'after': ['R9-1'], 'cause': {'not_a_fix': '新功能'}},
+                           'after': ['R9-1'], 'cause': {'not_a_fix': '新功能'}, 'files': ['src/button.js']},
                           {'id': 'R9-3', 'kind': 'acceptance', 'what': '能在一页里看完并申请',
                            'decided': ['一页看完（R439）']}],
             'dropped': [{'id': 'R8-3', 'why': '已做完'}],
@@ -163,6 +163,55 @@ class FieldsFileTests(unittest.TestCase):
         self.assertIn('decided', why({'id': 'R9-1', 'kind': 'acceptance', 'what': 'mine'})['checklist[0]'])
         self.assertEqual(list(why(dict(acc, decided=['我觉得']))), ['checklist[0].decided[0]'])
         self.assertEqual(list(why(dict(acc, cause=nf))), ['checklist[0].cause'])
+
+    def test_two_todos_on_one_file_are_one(self):
+        """R17100-6: R16888's two to-dos both changed memreview.py and were taken; now such a list is refused, unless
+        the user's own limit names both (they go live apart)."""
+        acc = {'id': 'R9-1', 'kind': 'acceptance', 'what': 'a', 'decided': ['说过（R5）']}
+        lim = {'id': 'R9-2', 'kind': 'limit', 'what': 'R9-3 先上线，R9-4 一周后再上线', 'decided': ['分开上线（R5）']}
+
+        def why(a, b, *frame):
+            t = {'kind': 'todo', 'what': 't', 'under': 'R9-1', 'cause': {'not_a_fix': 'n'}}
+            return result_schema.validate(dict(good(), checklist=[
+                acc, dict(t, id='R9-3', files=a), dict(t, id='R9-4', files=b), *frame]))
+        both = ['src/brickyard/control/memreview.py', 'src/brickyard/control/knowstale.py']
+        [(path, text)] = why(both, both[::-1])
+        self.assertEqual(path, 'checklist[2].files')
+        self.assertIn('R9-4 changes the same file as R9-3', text)
+        self.assertIn('memreview.py', text)
+        self.assertTrue(why(both, ['Brickyard\\control\\MemReview.py']))        # the same file, written another way
+        self.assertTrue(why(['src/a.py'], ['repo:src/a.py']))
+        for a, b in ((both[:1], both[1:]), ([], []), (['one:src/a.py'], ['two:src/a.py'])):
+            self.assertEqual(why(a, b), [])
+        self.assertEqual(why(both, both, lim), [])
+        self.assertTrue(why(both, both, dict(lim, what='分两次上线')))
+        for bad in ('src/', 'src/*.py', 'a.py, b.py'):
+            self.assertEqual([p for p, _ in why([bad], [])], ['checklist[1].files[0]'], bad)
+        self.assertEqual([p for p, _ in result_schema.validate(dict(good(), checklist=[dict(acc, files=[])]))],
+                         ['checklist[0].files'])
+
+    def test_a_new_todo_names_its_files_an_old_one_need_not(self):
+        """R17100-6: the key is asked for on `ab done`, not for a to-do carried on from a list without it; the files
+        reach the next instance and no text the user reads."""
+        a, d = self.card(), good()
+        for c in d['checklist'][:2]:
+            del c['files']
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', a, '--fields-file', self.file(d))
+        self.assertNotEqual(rc, 0)
+        self.assertIn('does not say in `files` which files R9-1, R9-2 will change', out)
+        old = dict(good(), checklist=d['checklist'])
+        Board(self.dir).done(a, 's1', 'x', extra={'fields': old})          # a list from before the field
+        b = Board(self.dir).post('request', 'scripts', 'user', 'more', instance='ui', discuss=True, refs=[a])['id']
+        ab(self.dir, 'scripts', 's1', 'claim', b)
+        d['checklist'][1]['files'] = ['src/button.js']
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', b, '--fields-file', self.file(d))
+        self.assertEqual(rc, 0, out)
+        it = Board(self.dir).fold()[b]
+        self.assertNotIn('files', it['fields']['checklist'][0])
+        self.assertNotIn('button.js', it['result'])
+        c = Board(self.dir).post('request', 'scripts', 'user', 'go', instance='ui', refs=[b], modify=True)['id']
+        rc, out = ab(self.dir, 'scripts', 's1', 'claim', c)
+        self.assertIn('R9-2: src/button.js', out)
 
     def test_tree_text_shows_gaps_shared_and_open(self):
         from brickyard.board_text import checklist_text

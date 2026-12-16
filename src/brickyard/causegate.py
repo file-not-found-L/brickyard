@@ -97,6 +97,20 @@ def frame_text(it, items):
     return '\n\n这张卡为下面的验收而做，做法不能违背它们和限制（用户定的）：\n' + '\n'.join(rows)
 
 
+def planned_files(it, items):
+    """R17100-6: -> the `files` the plan's list records for the to-dos card `it` is posted for, as Board.post takes them
+    for its `touches` (board_overlap); None when it names no to-do, or one whose list has none recorded."""
+    from .board_overlap import norm
+    from .board_text import asked_items
+    out, asked = [], asked_items(it)
+    for ask in asked:
+        c = next((c for _, c, _m in plan_lists(it, items, ask['id'])), {})
+        if 'files' not in c:
+            return None
+        out += [norm(p) for p in c['files']]
+    return list(dict.fromkeys(out)) if asked else None
+
+
 def planned_cause(it, items):
     """-> (item id, cause) of the checklist item card `it` was posted for (board_text.asked_item), as the
     nearest list that has it holds it: its parent's Quote chain (the authorized round that split the list, then

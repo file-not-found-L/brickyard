@@ -6,7 +6,7 @@ one definition of it: the keys and their order, what is checked, and what the br
 It understands the part of JSON Schema the file uses (type, required, properties, additionalProperties false,
 items, minItems / maxItems, minLength / maxLength, pattern); the package has no dependencies, and the common
 `jsonschema` library would be the only one. What a schema cannot say (an item id used twice, an `after` naming
-no item of the list) is checked here too, still by path.
+no item of the list, two to-dos changing one file) is checked here too, still by path.
 
 `brief_lines` is the field list of the brief's "Handing in the result" (the start skill `start-fields`, its
 value `{result-fields}`), one line per key from the schema's `x-brief`, so the words are the schema's own.
@@ -100,7 +100,7 @@ def validate(data):
             causegate.clean(c.get('cause'), names=False)
         except ValueError as e:
             out.append((f'checklist[{i}].cause', str(e)))
-    return out + _tree(data.get('checklist') or ())
+    return out + _tree(data.get('checklist') or ()) + _one_todo_per_file(data.get('checklist') or ())
 
 
 # R16513 (plan items R16381-1 / R16355-1, the user's R16472 / R16491 / R16500): a checklist is a tree. The frame on
@@ -117,7 +117,7 @@ def _tree(items):
     for i, c in enumerate(items):
         at = f'checklist[{i}]'
         if c['kind'] != 'todo':
-            for k in ('under', 'also', 'after', 'cause'):
+            for k in ('under', 'also', 'after', 'cause', 'files'):
                 if k in c:
                     out.append((f'{at}.{k}', f'goes only on a to-do; {c["id"]} is of kind {c["kind"]}'))
             if not c.get('decided') and not c.get('open'):
@@ -143,6 +143,38 @@ def _tree(items):
             if x not in acc or x == under or under == SHARED:
                 out.append((f'{at}.also[{j}]', f'{x} is not another acceptance of this checklist' if under != SHARED
                             else 'a shared to-do serves every acceptance already'))
+    return out
+
+
+# R17100-6 (the user, R17100 / R17089 / R13176: what changes the same place is one task, changed and tested once):
+# R16888 split one change of two files into two to-dos by function, and the board could only queue their cards. Each
+# to-do names the `files` it changes, and two to-dos of one list never share one. The files are for the programs
+# (this check, the card's `touches`: causegate.planned_files) and the instances; no text for the user shows them.
+# Only the user can want it otherwise: a limit (their words) that names both to-dos, e.g. parts that go live apart.
+_REPO = re.compile(r'^([\w.-]{2,}):')
+
+
+def _one_todo_per_file(items):
+    from .board_overlap import norm, same_file
+    apart = [set(re.findall(r'R\d+-\d+', ' '.join([c['what'], *(c.get('decided') or ())])))
+             for c in items if c['kind'] == 'limit' and c.get('decided')]
+    out, seen = [], []              # seen: (to-do id, its repo prefix or None, the path as compared)
+    for i, c in enumerate(items):
+        if c['kind'] != 'todo':
+            continue
+        mine = []
+        for p in c.get('files') or ():
+            m = _REPO.match(p.strip())
+            mine.append((c['id'], m and m.group(1).lower(), norm(p)))
+        hit = {}
+        for _, repo, path in mine:
+            for other, r, q in seen:
+                if same_file(path, q) and (repo == r or not (repo and r)) and not any({c['id'], other} <= a for a in apart):
+                    hit.setdefault(other, []).append(path)
+        for other, paths in hit.items():
+            out.append((f'checklist[{i}].files', f'{c["id"]} changes the same file as {other} '
+                        f'({", ".join(dict.fromkeys(paths))}): make them one to-do'))
+        seen += mine
     return out
 
 

@@ -22,8 +22,8 @@ LIST = ('R9-1 | 改缓存\n'
         'dropped: R8-3: 已做完')
 NF = {'not_a_fix': '新功能'}          # R12148-3: every handed-in item carries a cause
 ACC = {'id': 'R9-3', 'kind': 'acceptance', 'what': '页面秒开', 'decided': ['一秒内（R9）']}      # R16513: the tree
-ITEMS = [ACC, {'id': 'R9-1', 'kind': 'todo', 'what': '改缓存', 'under': 'R9-3', 'cause': NF},
-         {'id': 'R9-2', 'kind': 'todo', 'what': '加按钮', 'under': 'R9-3', 'after': ['R9-1'], 'cause': NF}]
+ITEMS = [ACC, {'id': 'R9-1', 'kind': 'todo', 'what': '改缓存', 'under': 'R9-3', 'cause': NF, 'files': ['src/cache.py']},
+         {'id': 'R9-2', 'kind': 'todo', 'what': '加按钮', 'under': 'R9-3', 'after': ['R9-1'], 'cause': NF, 'files': []}]
 DROPPED = [{'id': 'R8-3', 'why': '已做完'}]
 
 

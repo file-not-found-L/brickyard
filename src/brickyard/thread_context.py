@@ -294,7 +294,7 @@ def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
     if checklist:
         clist = [f'=== The latest checklist on the Quote chain (R8587): {src["id"]}\'s, handed in with its '
                  'result. Items carried on from earlier lists keep their ids; `dropped:` says what was left out. ===',
-                 mark(checklist, next(m for f, m in reversed(authored_rounds(src)) if f['checklist']), viewer)]
+                 mark('\n'.join(x for x in (checklist, files_text(list_round(src))) if x), next(m for f, m in reversed(authored_rounds(src)) if f['checklist']), viewer)]
     budget -= sum(tokens(x) for x in clist)
 
     def total():
@@ -351,8 +351,9 @@ SPLIT_NOTE_LIST = ('=== Making the plan (R8385): this card is authorized and Quo
                    'to the checklist above ({src}\'s); a question still open there (还没定) that they do not answer: ask the '
                    'user first. Then post each to-do left (待办; in an old flat list every item) as a card of its '
                    'own, never an acceptance or limit (`ab post --to '
-                   '<workload> --parent <id> --title … --body … --touches <files it changes>`, the body the item '
-                   'as written with its id; the board adds its acceptance and the limits; one '
+                   '<workload> --parent <id> --title … --body …`, the body the item '
+                   'as written with its id; the board adds its acceptance, the limits and its `files`; '
+                   '`--touches <files it changes>` only when the list names none for it; one '
                    'with `after <id>`: `--after <that item\'s card>` only if it cannot start without that card\'s '
                    'output, else post it now (R8929)); not the `dropped:` ones; do at most one '
                    'yourself, then `ab wait <id> --on children` and sum them up.')
@@ -446,6 +447,23 @@ def early_todos(it, items, f):
     return (f'has new to-dos ({", ".join(new)}) while {", ".join(asks)} still has an open question: the frame '
             '(acceptance and limits) is settled with the user first. Leave the new to-dos out of this round, or, when '
             'the user has already answered, replace `open` with their words in `decided`')
+
+
+def files_missing(it, items, f):
+    """R17100-6: '' or why the checklist of fields `f` that `it` hands in is refused: a to-do does not name the `files`
+    it changes, so the list cannot be checked for two to-dos on one file (result_schema._one_todo_per_file). One
+    carried on from a nearest list that has none for it either (from before the field) passes."""
+    _, prev = _nearest_list(it, items)
+    old = {x.get('id') for x in (prev or {}).get('checklist') or () if 'files' not in x}
+    lost = [c['id'] for c in f['checklist'] if c.get('kind') == 'todo' and 'files' not in c and c['id'] not in old]
+    return f'does not say in `files` which files {", ".join(lost)} will change (`[]`: none)' if lost else ''
+
+
+def files_text(f):
+    """R17100-6: the files the to-dos of fields `f` change, for an instance that carries the list on or posts its
+    cards ('' when none are recorded). Never part of checklist_text: the user reads that one."""
+    rows = [f'{c["id"]}: {", ".join(c["files"]) or "none"}' for c in f.get('checklist') or () if 'files' in c]
+    return '`files` of the to-dos (for you; the user is not shown them): ' + '; '.join(rows) if rows else ''
 
 
 def plan_frame(it, items, f=None):

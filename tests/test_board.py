@@ -30,7 +30,7 @@ NF = {'not_a_fix': 'a test item'}      # R12148-3: the cause every handed-in che
 
 def tree(*todos):
     """R16513: these to-dos under one acceptance, as a Plan card hands them in."""
-    return [dict(t, kind='todo', under='R9-9', cause=NF) for t in todos] + [
+    return [dict(t, kind='todo', under='R9-9', cause=NF, files=[]) for t in todos] + [
         {'id': 'R9-9', 'kind': 'acceptance', 'what': 'works', 'decided': ['it works (R1)']}]
 
 

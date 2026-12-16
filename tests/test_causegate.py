@@ -189,7 +189,8 @@ class CauseGate(unittest.TestCase):
             acc, dict(acc, id=f'{p}-2', what='stops when stuck'),
             {'id': f'{p}-3', 'kind': 'limit', 'what': 'no true poses, see src/brickyard/board.py', 'decided': [f'camera only ({p})']},
             {'id': f'{p}-4', 'kind': 'todo', 'what': 'find the box', 'under': f'{p}-1', 'after': [], 'cause': {'not_a_fix': 'new'}},
-            {'id': f'{p}-5', 'kind': 'todo', 'what': 'set up', 'under': 'shared', 'after': [], 'cause': {'not_a_fix': 'new'}}]
+            {'id': f'{p}-5', 'kind': 'todo', 'what': 'set up', 'under': 'shared', 'after': [], 'cause': {'not_a_fix': 'new'},
+             'files': ['src\\Setup.py']}]
         self.b.done(p, 'planner', 'plan', extra={'fields': f})
         a = self.b.post('request', 'w', 'user', 'go', f'Authorized.\n\nQuoting {p} (plan): …', refs=[p], modify=True)['id']
         self.b.claim(a, 'w', 'splitter')
@@ -206,6 +207,10 @@ class CauseGate(unittest.TestCase):
         self.assertEqual(causegate.planned_cause(items[c], items), (f'{p}-4', {'not_a_fix': 'new'}))
         self.assertIn(f'验收 {p}-2', items[s]['body'])          # shared: every acceptance
         self.assertEqual(asked_item(items[s])['id'], f'{p}-5')
+        self.assertEqual(items[s]['touches'], ['src/setup.py'])     # R17100-6: the files its list recorded
+        self.assertNotIn('etup.py', items[s]['body'])
+        own = self.b.post('request', 'w', 'w', f'{p}-5 | set up', '', parent=a, modify=True, touches=['b.py'])['id']
+        self.assertEqual(self.b.fold()[own]['touches'], ['b.py'])   # the poster's own word wins
 
     def test_checklist_item_needs_a_cause_of_one_form(self):
         from brickyard import result_schema
