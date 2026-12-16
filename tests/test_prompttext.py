@@ -1,6 +1,7 @@
 """R17242 (R17209-8): the text files that hold the words the program gives an instance (prompttext.py), and the
 comparison that shows a move changed no word (moved_text.py)."""
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -53,6 +54,24 @@ class Reader(unittest.TestCase):
         self.assertEqual(f('{if a}x{if no b}y{end}z{end}{if no a}-{end}', a=0, b=0), '-')
         self.assertEqual(f('{nl}a{_}'), '\na ')
         self.assertRaises(KeyError, f, '{gone}')
+
+    def test_shell_words(self):
+        """Any wording stays words in a hook script (gitserve.HOOK, memberhome.PRE_PUSH); only the named variable is
+        one."""
+        self.assertEqual(pt.shell_words('not $ref, or ab/<id> (x)', 'ref'), 'not $ref, or ab/<id> (x)')
+        self.assertEqual(pt.shell_words('$refs ${ref} $(a) `b` "c" \\', 'ref'),
+                         '\\$refs \\${ref} \\$(a) \\`b\\` \\"c\\" \\\\')
+        self.assertEqual(pt.shell_words('$ref'), '\\$ref')
+        with tempfile.TemporaryDirectory() as tmp:
+            text = '''it's "; touch a; echo " $(touch b) `touch c` $HOME ${ref} $refs & | > d; $ref'''
+            hook = os.path.join(tmp, 'hook')
+            with open(hook, 'w', encoding='utf-8', newline='\n') as fh:
+                fh.write(f'ref=\'$(touch e)"\'\nprintf %s "{pt.shell_words(text, "ref")}"\n')
+            # git runs a hook with its own sh, on Windows too: `git -c alias` finds that one
+            p = subprocess.run(['git', '-c', 'alias.run=!sh ./hook', 'run'], cwd=tmp, capture_output=True, text=True,
+                               env=dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(tmp)))
+            self.assertEqual((p.stdout, p.stderr), (text[:-4] + '$(touch e)"', ''))
+            self.assertEqual(os.listdir(tmp), ['hook'])
 
     def test_units(self):
         """The review of the prompts sees each section, with its class, its function and the rest it depends on."""

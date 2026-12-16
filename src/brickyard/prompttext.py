@@ -26,6 +26,8 @@ The text file: anything before the first section is for whoever edits it, then o
     {{name}}                  the literal `{name}`; any other brace is itself (`{"a": 1}`)
     {_}  {nl}                 a space, a line break, where one would be lost at an end of the body
 
+Words a shell script echoes go into it as "{shell_words(TEXT('name'), 'ref')}": see there.
+
 What checks it: tests/test_promptscan.py (each section has a class, its watch names code that is there, the program
 gives every value the text names, no section is unused, and no text for an instance is written in the program).
 Read once, at import: a running process keeps the words its code was written for (daemon/loaded.py counts the file as
@@ -94,3 +96,10 @@ def texts(program):
         return fill(sections[_name].body, values)
     text.sections = sections
     return text
+
+
+def shell_words(text, *names):
+    """`text` as it stands between double quotes in a shell script: `$<name>` of `names` is that variable of the script;
+    any other `$`, a quote, a backtick or a backslash is itself, so no wording can become a command."""
+    var = r'\$(?:%s)(?![A-Za-z0-9_])' % '|'.join(names) if names else r'(?!)'
+    return re.sub(var + r'|["`$\\]', lambda m: m.group() if len(m.group()) > 1 else '\\' + m.group(), text)

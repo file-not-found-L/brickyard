@@ -68,6 +68,8 @@ class _Text:
             if n.func.id == 'TEXT':
                 return prompttext.fill(self.sections[n.args[0].value].body, {k.arg: self.of(k.value)
                                                                             for k in n.keywords})
+            if n.func.id == 'shell_words':
+                return prompttext.shell_words(*(str.__str__(self.of(a)) for a in n.args))
             if n.func.id in ('str', 'bool') and len(n.args) == 1 and not n.keywords:
                 return self.of(n.args[0])
             if n.func.id == 'repr' and len(n.args) == 1 and not n.keywords:
