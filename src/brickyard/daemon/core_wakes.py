@@ -2,7 +2,7 @@
 A mixin of core.Tick sharing its state; helpers and constants from core_lib, never from core."""
 import os
 
-from ..board import (CLAIMABLE, HUMAN, Conflict, answer_taken, delivered_to, deps_done, event_text, is_discuss,
+from ..board import (CLAIMABLE, HUMAN, PROMPTS, Conflict, answer_taken, delivered_to, deps_done, event_text, is_discuss,
                      late_user_notes, question_owner, round_questions, round_unanswered)
 from ..board_text import AnswerIndex
 from ..board_base import host_member, runner_of
@@ -383,7 +383,7 @@ class WakeSteps:
                     # R7096 A: an answer sent with Allow changes authorizes the card it was asked for; actions.answer
                     # cannot grant a card that was done at the time, so the daemon applies it once the card is live
                     # (R7652: Board.grant passes a Discuss only card by)
-                    if q['state'] == 'done' and q.get('allow') and card.get('modify') is False:
+                    if q['state'] == 'done' and q.get('allow') and card.get('modify') in (False, PROMPTS):
                         self.board.grant(card['id'], 'daemon', via=q['id'])
                     handled[q['id']] = 'reopened ' + card['id']
                     self.log('orphan_reply', workload=wl, id=q['id'], reason=f'reopened {card["id"]} with the answer')

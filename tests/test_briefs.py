@@ -193,6 +193,15 @@ class HeadlessMustTests(unittest.TestCase):
         self.assertIn('`"checklist"', self.item_brief('modify: discuss (talk it through)'))
         self.assertNotIn('--checklist', self.item_brief('modify: yes (the user authorized it)'))
 
+    def test_a_prompts_card_is_told_to_correct_the_prompt_itself(self):   # R16901 (R16888-3)
+        b = self.item_brief('modify: prompts (you may change the prompts instances read)')
+        self.assertIn("Your item's `modify:` line is `prompts`", b)
+        self.assertIn('never hand in with "needs Allow changes"', b)
+        self.assertNotIn('you may change what this family maintains', b)
+        self.assertIn('`done` means live', b)
+        self.assertIn('--kind request', b)
+        self.assertNotIn('line is `prompts`', self.item_brief('modify: yes (the user authorized it)'))
+
     def test_plan_step_asks_root_cause_before_items(self):
         # R12698-1: a Plan round answered the four questions only at hand-in, after the items were set, and marked a
         # rule rewrite for an instance's wrong choice `not_a_fix` (R12670 item 3): the step names them up front

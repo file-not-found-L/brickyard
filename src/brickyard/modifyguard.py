@@ -21,9 +21,15 @@ Code repos: that breaks the rule, and the console's Code section shows it.
 Which item: read from the board, never from anything the worker sets. Every item this instance ever claimed
 counts (the claim events in board.jsonl), not only the one it holds now, so releasing or parking the item does
 not lift the restriction; the user's grant (Board.grant: `modify` becomes True) does.
+
+R16901 (R16888-7): an item with `modify: prompts` (promptscope: a review of the prompts, and the fixes it sets off)
+is in between: its instance may write this plan's `skills/` and, in the engine's code repo, the prompts and tests; the
+rest of every code repo, other families' skills, the policy file, the two configs and the user's preferences stay
+closed (prompt_refusal).
 """
 import os
 
+from . import promptscope
 from .board import Board
 from .board_base import may_modify
 
@@ -41,35 +47,42 @@ def inside(path, root):
     return path == root or path.startswith(root.rstrip('\\/') + os.sep)
 
 
-def unauthorized_items(board_dir, instance, remote=None):
-    """-> ids of the items this instance claimed (now or earlier) that may not modify, oldest first. R14520:
+def limits(board_dir, instance, remote=None):
+    """-> {'unauthorized': ids of the items this instance claimed (now or earlier) that may not modify, 'prompts':
+    those that may change only prompts (R16901)}, oldest first; {} when neither or unknown. R14520:
     `remote` = an AB_REMOTE file (a member's instance): the board is the host's, asked over its API (the host runs
-    this same function on its board for the file's instance); a host that cannot answer lets the write through,
+    board_limits on its board for the file's instance); a host that cannot answer lets the write through,
     as a board that cannot be read does."""
     if remote:
         from . import remote as rm
         cfg = rm.load(remote)
         if cfg:
             try:
-                return list(rm.guard_facts(cfg).get('unauthorized') or [])
+                return rm.guard_facts(cfg)
             except rm.RemoteError:
-                return []
+                return {}
     if not board_dir or not instance:
-        return []
+        return {}
     from . import boardclient     # R14784: the owner's board too is asked through its board service
     try:
-        return list(boardclient.guard(board_dir, instance).get('unauthorized') or [])
+        return boardclient.guard(board_dir, instance)
     except boardclient.BoardError:    # no service, or it cannot answer: let the write through (as for no board)
-        return []
+        return {}
 
 
-def board_unauthorized(board_dir, instance):
-    """unauthorized_items read from the board files themselves (the board service's side: memberwork.guard_rows)."""
+def unauthorized_items(board_dir, instance, remote=None):
+    """-> limits' 'unauthorized' ids."""
+    return list(limits(board_dir, instance, remote).get('unauthorized') or [])
+
+
+def board_limits(board_dir, instance):
+    """limits read from the board files themselves (the board service's side: memberwork.guard_rows)."""
+    none = {'unauthorized': [], 'prompts': []}
     if not board_dir or not instance:
-        return []
+        return none
     b = Board(board_dir)
     if not b.exists():
-        return []
+        return none
     events = b.events()
     items = b.fold(events)
     mine = []
@@ -80,7 +93,9 @@ def board_unauthorized(board_dir, instance):
         if it['id'] not in mine and instance in (it.get('instance'), it.get('done_instance'),
                                                  (it.get('waiting') or {}).get('instance')):
             mine.append(it['id'])
-    return [i for i in mine if i in items and not may_modify(items[i])]
+    mine = [i for i in mine if i in items]
+    return {'unauthorized': [i for i in mine if not may_modify(items[i])],
+            'prompts': [i for i in mine if items[i].get('modify') == promptscope.PROMPTS]}
 
 
 def code_repos(family_dir):
@@ -183,15 +198,44 @@ def all_code_repos(family_dir):
 def maintained_paths(family_dir, plan_dir=None):
     """R3994: what a family maintains outside its code repos, closed like code: each family folder's (and the plan
     folder's) `skills/`, plus the policy file."""
-    from . import knowledge as kn
     from .daemon.policy import global_policy_path
-    dirs = list(dict.fromkeys(x for x in [plan_dir] + family_dirs(family_dir) if x))
-    # R11131-1: the knowledge repository's main checkout as well as the
-    # card's knowledge worktree (home() under AB_KNOWLEDGE_HOME)
-    homes = list(dict.fromkeys(dirs + [h for d in dirs for h in (kn.home(d), kn.knowledge_repo(d)) if h]))
-    out = [os.path.join(d, m) for d in homes for m in MAINTAINED]
+    out = [os.path.join(d, m) for d in _homes([plan_dir] + family_dirs(family_dir)) for m in MAINTAINED]
     g = global_policy_path()
     return out + ([g] if g else [])
+
+
+def _homes(dirs):
+    """-> `dirs` (family / plan folders; None left out) and where each keeps its knowledge/ and skills/: the
+    knowledge repository's main checkout as well as the card's knowledge worktree (R11131-1: home() under
+    AB_KNOWLEDGE_HOME)."""
+    from . import knowledge as kn
+    dirs = [d for d in dirs if d]
+    return list(dict.fromkeys(dirs + [h for d in dirs for h in (kn.home(d), kn.knowledge_repo(d)) if h]))
+
+
+def prompt_refusal(full, family_dir, plan_dir=None, board_dir=None):
+    """R16901: -> where `full` (`_norm`ed) is when an instance held to the prompts (`modify: prompts`) may not write
+    there, or ''."""
+    from . import userprefs
+    from .daemon.policy import APPROVAL_FILE
+    from .guardrails import SPEC_FILE
+    from .knowledge import HOME_DIR
+    own = _homes([plan_dir, family_dir])
+    if any(inside(full, _norm(os.path.join(h, m))) for h in own for m in MAINTAINED):
+        return ''
+    users = [os.path.join(h, *sub, f) for h in own for sub in ((), (HOME_DIR,)) for f in (SPEC_FILE, APPROVAL_FILE)]
+    if any(full == _norm(p) for p in users + [userprefs.path()]):
+        return 'it is a config or the preferences only the user decides on (propose the change in a question card)'
+    kept = next((m for m in maintained_paths(family_dir, plan_dir) if inside(full, _norm(m))), None)
+    if kept:
+        return f'it is {kept.replace(chr(92), "/")}: another family\'s skills, or the policy file'
+    root = next((r for r in all_code_repos(family_dir) if inside(full, _norm(r))), None) \
+        or worktree_checkout(full, family_dir)
+    if root is None or any(inside(full, _norm(r)) for r in open_roots(board_dir, family_dir, plan_dir)):
+        return ''
+    if not promptscope.outside(root, [os.path.relpath(full, _norm(root))]):
+        return ''
+    return f'it is other code in {root.replace(chr(92), "/")}'
 
 
 def worktree_checkout(full, family_dir):
@@ -248,12 +292,21 @@ def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None,
     ref = reference_refusal(path, family_dir, cwd)
     if ref:
         return ref
-    ids = unauthorized_items(board_dir, instance, remote)
-    if not ids:
+    held = limits(board_dir, instance, remote)
+    ids, prompts = list(held.get('unauthorized') or []), list(held.get('prompts') or [])
+    if not ids and not prompts:
         return ''
     if not os.path.isabs(path):
         path = os.path.join(cwd or os.getcwd(), path)
     full = _norm(path)
+    if not ids:
+        where = prompt_refusal(full, family_dir, plan_dir, board_dir)
+        return where and (
+            f'[brickyard modify guard] {", ".join(prompts)} may change only prompts (`modify: prompts`: this plan\'s '
+            f'skills/; in the brickyard code {", ".join(promptscope.PROMPT_FILES + promptscope.TEST_FILES)}), so this '
+            f'write to {path} is refused: {where}. Do not get around it with a shell command or a script. If the '
+            f'prompt cannot be right without it, ask the user (`ab post --to user --kind request --needs-changes …`: '
+            f'the file, what, why); an answer with Allow changes lifts this limit.')
     kept = next((m for m in maintained_paths(family_dir, plan_dir) if inside(full, _norm(m))), None)
     if kept:
         where = f'it is {kept.replace(chr(92), "/")}, which a family maintains (skills, policy)'

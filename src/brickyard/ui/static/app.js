@@ -1455,6 +1455,7 @@ function qReplies(q, k) {
 function modifyBadge(t) {
   if (t.discuss) return badge('plan', 'nomodify');   // R7652; R8385: "Discuss only" is named Plan
   if (t.modify === true) return badge('changes allowed', 'modify');
+  if (t.modify === 'prompts') return badge('prompt changes only', 'modify');   // R16901: a review and its fixes
   if (t.modify === false) return badge('no changes', 'nomodify');
   return '';
 }

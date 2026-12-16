@@ -365,8 +365,8 @@ class OwnerAbTest(ServerBase):
         self.board.claim(a, 'scripts', 'scripts-1')
         with unittest.mock.patch.dict(os.environ, {'AB_BOARD_TRANSPORT': ''}):
             boardclient._GUARD_MEMO.clear()
-            self.assertEqual(modifyguard.unauthorized_items(self.bdir, 'scripts-1'),
-                             modifyguard.board_unauthorized(self.bdir, 'scripts-1'))
+            got, own = modifyguard.limits(self.bdir, 'scripts-1'), modifyguard.board_limits(self.bdir, 'scripts-1')
+            self.assertEqual({k: got[k] for k in own}, own)
             self.assertEqual(causegate.held_facts(self.bdir, 'scripts-1'),
                              causegate.board_held_facts(self.bdir, 'scripts-1'))
             self.assertEqual([h['id'] for h in causegate.held_facts(self.bdir, 'scripts-1')], [a])
@@ -839,7 +839,7 @@ class GlobalModulesTest(unittest.TestCase):
             'memberwork.py': 'the board service\'s own Board',
             'boardview.py': 'R14993: the board service\'s views, built in its process',
             'causegate.py': 'board_held_facts, run on the service\'s side',
-            'modifyguard.py': 'board_unauthorized, run on the service\'s side',
+            'modifyguard.py': 'board_limits, run on the service\'s side',
             'cli.py': '`ab init` makes a board before a service can serve it',
             'planinit.py': '`ab plan init|adopt` makes a board',
             # R14985: the daemon's tick, its notices, loaded and selfrestart go through the service (owner_port)

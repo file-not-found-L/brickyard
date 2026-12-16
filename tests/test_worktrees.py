@@ -520,6 +520,13 @@ class UnauthorizedTest(Base):
         self.assertNotIn('worktree', rec)           # so merge_candidate passes it by
         self.assertEqual(rec['unauthorized'], x)
 
+    def test_a_review_gets_a_worktree(self):   # R16901: `modify: prompts` is worked like an authorized card
+        self.board.post('request', 'scripts', 'reconcile', 'knowledge: x', modify='prompts')
+        self.tick()
+        (s,) = self.rt.started()
+        self.assertIn('AB_WORKTREE', s['env'])
+        self.assertIn("Your item's `modify:` line is `prompts`", s['brief'])
+
     def test_stated_or_authorized_items_get_a_worktree(self):
         for m in (None, True):
             self.board.post('request', 'scripts', 'user', f'task {m}', modify=m)

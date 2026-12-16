@@ -202,6 +202,16 @@ def merge_record(commits, env=None, repair=False):
     return dict(rec, landed=landed) if landed else rec
 
 
+def merge_files(merge):
+    """R16901 -> the files a `merge` record's own commits change (repo-relative, sorted): those its commits touch
+    that the branch still has different from base (one put back by a later commit is none)."""
+    if not (merge or {}).get('shas'):
+        return []
+    names = lambda *a: set(_git(merge['path'], '-c', 'core.quotepath=off', *a).splitlines()) - {''}   # noqa: E731
+    touched = names('show', '--no-renames', '--name-only', '--format=', *merge['shas'])
+    return sorted(touched & names('diff', '--no-renames', '--name-only', f'{merge["base"]}...HEAD'))
+
+
 def describe(commits):
     """Lines for humans / the rewind brief."""
     lines = []

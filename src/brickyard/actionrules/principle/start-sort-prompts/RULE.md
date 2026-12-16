@@ -1,0 +1,11 @@
+---
+order: 192
+brief: a review of the prompts, or a fix it set off (modify prompts): correct prompts without the user's tick, nothing else
+stale_if: reviews stop being posted with `modify: prompts` (R16901), or their fixes again close with "needs Allow changes"
+part: step
+trigger: start
+if:
+  - no handoff
+  - modify prompts
+---
+Your item's `modify:` line is `prompts` (R16901): the user leaves it to you whether a prompt stays, is reworded or goes (R13323). Change the files that line names yourself, the trigger and the test with the text; never hand in with "needs Allow changes" for one of them. Only these go to the user, as a question with options: a change to other code a prompt cannot be right without, and what that line says is not yours; {needs-user}.

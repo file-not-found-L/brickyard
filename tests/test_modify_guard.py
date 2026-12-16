@@ -119,6 +119,37 @@ class ModifyGuard(unittest.TestCase):
             self.assertEqual(sorted(os.path.basename(d) for d in modifyguard.family_dirs(self.fam)),
                              ['fam', 'other', 'third'])
 
+    def test_a_prompts_item_writes_prompts_and_tests_only(self):   # R16901 (R16888-4, R16888-7)
+        other = os.path.join(self.tmp.name, 'plans', 'other')
+        os.makedirs(os.path.join(other, '_board'))
+        wt = os.path.join(self.tmp.name, 'proj-wt-abcd1234')
+        rule = ('src', 'brickyard', 'actionrules', 'jit', 'ask', 'RULE.md')
+        from brickyard.daemon.policy import global_policy_path
+        cfg, glob = os.path.join(self.tmp.name, 'config.toml'), global_policy_path()
+        i = self.b.post('request', 'w', 'reconcile', 'review', '', modify='prompts')['id']
+        self.b.claim(i, 'w', INST)
+        with mock.patch.dict(os.environ, {'AB_USER_CONFIG': cfg}):
+            # a family's code that is not the engine has no prompts in it: its tests are code
+            self.assertIsNotNone(self.call(os.path.join(wt, 'tests', 'test_x.py')))
+            for root in (self.repo, wt):
+                os.makedirs(os.path.join(root, *rule[:-1]))
+            for ok in (os.path.join(wt, *rule), os.path.join(wt, 'tests', 'test_x.py'),
+                       os.path.join(wt, 'tests', 'data', 'b.txt'), os.path.join(self.fam, 'knowledge', 'k.md'),
+                       os.path.join(self.fam, 'skills', 'jit', 'x', 'RULE.md'),
+                       os.path.join(self.fam, '.brickyard', 'skills', 'jit', 'x', 'RULE.md'),
+                       os.path.join(self.data, 'a.md')):
+                self.assertIsNone(self.call(ok), ok)
+            for bad in (os.path.join(wt, 'src', 'brickyard', 'board.py'), os.path.join(self.repo, 'README.md'),
+                        os.path.join(wt, 'src', 'brickyard', 'actionrules', '__init__.py'),
+                        os.path.join(other, 'skills', 'jit', 'x', 'RULE.md'), cfg, glob,
+                        os.path.join(self.fam, '.brickyard', 'guardrails.json'),
+                        os.path.join(self.fam, '.brickyard', 'approval.json')):
+                out = self.call(bad)
+                self.assertIsNotNone(out, bad)
+                self.assertIn(i, out['hookSpecificOutput']['permissionDecisionReason'])
+            self.b.grant(i, 'ui')
+            self.assertIsNone(self.call(os.path.join(wt, 'src', 'brickyard', 'board.py')))
+
     def test_same_repo_warnings(self):
         write_policy(self.fam, {'worktrees': {'w': {'repo': self.repo}}, 'workdirs': {'w': os.path.join(self.repo, 'out')},
                                 'repos': {'w': [os.path.join(self.repo, 'radar'), self.data]}})

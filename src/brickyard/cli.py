@@ -17,7 +17,7 @@ import os
 import re
 import sys
 
-from . import gittrack, identity
+from . import gittrack, identity, promptscope
 from .boardclient import open_board
 from .board_overlap import overlap_hint, parse_touches
 from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError, answer_left_in_note, delete_words, knowledge_missing, late_user_notes,
@@ -685,6 +685,7 @@ def main(argv=None):
             handed = not it0.get('repairs') or any(x.startswith(('restart:', 'merges:', 'count:')) for x in on)
             merge = gittrack.merge_record(extra.get('commits'),      # R8198: shown once the card closes
                                           repair=bool(mine and it0.get('repairs'))) if handed else None
+            _prompts_only(it0, merge)
             if merge:
                 extra = dict(extra, merge=merge)
             if a.rewrite:          # R6617
@@ -731,6 +732,7 @@ def main(argv=None):
             extra = gittrack.at_done(it, autocommit_left=not a.no_autocommit,
                                      shared=gittrack.shared_repos(items, it)) if mine else {}
             merge = gittrack.merge_record(extra.get('commits'), repair=bool(mine and it.get('repairs')))     # R8198
+            _prompts_only(it, merge)
             if merge:
                 extra = dict(extra, merge=merge)
             step = (a.after_merge or '').strip()
@@ -893,6 +895,20 @@ def dependency_waits(on):
     --resume or --settle; --settle is now ignored.) restart: / merges: / user waits keep their defaults (done
     means live; a `user` wait is released back to open once answered)."""
     return [x for x in on if x == 'children' or x.startswith(('child:', 'after:'))]
+
+
+def _prompts_only(it, merge):
+    """R16901 (R16888-7): a card with `modify: prompts` hands in a branch that changes prompts and tests only. The
+    file-write hook refuses the rest as it is written; this sees what a shell command wrote."""
+    if it.get('modify') != promptscope.PROMPTS or not merge:
+        return
+    bad = promptscope.outside(merge['path'], gittrack.merge_files(merge))
+    if bad:
+        raise BoardError(f'{it["id"]} may change only prompts and the tests about them (`modify: prompts`), and its '
+                         f'commits change {", ".join(bad)}. Put those back (`git -C <worktree> checkout '
+                         f'{merge["base"]} -- <file>`, commit) and hand in again. If the prompt cannot be right '
+                         'without them: ask the user with a question card that says what and why (`ab post --to '
+                         'user --kind request --needs-changes …`); an answer with Allow changes lifts this limit.')
 
 
 def _done_gate(b, a, inst, delivers):

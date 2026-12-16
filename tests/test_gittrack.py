@@ -158,6 +158,30 @@ class GitTrackTests(unittest.TestCase):
         code, out = self.ab('done', rid2, *fields(self.board), '--qa')
         self.assertEqual(code, 0, out)
 
+    def test_a_prompts_card_hands_in_prompts_and_tests_only(self):
+        """R16901: the file-write hook does not see a shell write; `ab done` reads the branch's own commits. A file
+        put back by a later commit is no change, and the user's grant lifts the limit."""
+        rules = os.path.join('src', 'brickyard', 'actionrules', 'jit', 'x')
+        for d in (rules, 'tests'):
+            os.makedirs(os.path.join(self.repo, d))
+        base = self.git('rev-parse', '--abbrev-ref', 'HEAD')
+        self.git('checkout', '-q', '-b', 'w/1')
+        self.env.update(AB_WORKTREE=self.repo, AB_WORKTREE_BASE=base, AB_WORKTREE_BRANCH='w/1')
+        b = Board(self.board)
+        rid = b.post('request', 'w', 'reconcile', 'review', modify='prompts')['id']
+        self.assertEqual(self.ab('claim', rid)[0], 0)
+        self.write(os.path.join(rules, 'RULE.md'), 'text\n')
+        self.write(os.path.join('tests', 'test_x.py'), 'x = 1\n')
+        self.write('a.txt', 'two\n')
+        code, out = self.ab('done', rid, *fields(self.board))
+        self.assertNotEqual(code, 0)
+        self.assertIn('its commits change a.txt.', out)
+        self.assertEqual(self.item(rid)['state'], 'claimed')
+        self.git('checkout', base, '--', 'a.txt')
+        code, out = self.ab('done', rid, *fields(self.board))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.item(rid)['merge']['branch'], 'w/1')
+
     def test_no_autocommit_and_no_repos(self):
         rid = Board(self.board).post('request', 'w', 'user', 'a')['id']
         self.ab('claim', rid)

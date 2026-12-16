@@ -3,7 +3,7 @@ model and effort, worktree and authorization of a start, preclaim, brief, send. 
 its state; helpers and constants from core_lib, never from core."""
 import os
 
-from ..board import AUTO, is_discuss, may_modify
+from ..board import AUTO, is_discuss, join_modify, may_modify
 from ..board_base import host_member
 from ..control.common import iso
 from ..control.reconcile import decide
@@ -325,10 +325,8 @@ class StartSteps:
 
     @staticmethod
     def modify_of(items):
-        """R3556: the `modify` of a card the daemon posts to continue `items`: False when one of them is not
-        authorized, True when all that say anything are, None when none says."""
-        said = [i.get('modify') for i in items if i.get('modify') is not None]
-        return all(said) if said else None
+        """R3556: the `modify` of a card the daemon posts to continue `items` (board_base.join_modify)."""
+        return join_modify(i.get('modify') for i in items)
 
     @staticmethod
     def discuss_of(items):

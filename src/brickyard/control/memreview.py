@@ -17,7 +17,8 @@ as seen once that review is over, so its own change calls up no new one.
 Who decides (the review's text, section): rules by misfiring, duplication and whether there is a clear moment that
 calls on them; a misfiring or duplicate rule (or sentence of one) is deleted by the reviewer without asking
 (R13323, R13340 as changed in R13373), no record of a rule's effect is kept; a plan rule is changed in place (same
-repository as knowledge/), a shared rule through a card to the brickyard workload (engine code, merge queue). The
+repository as knowledge/), a shared rule through a card to the brickyard workload (engine code, merge queue); both
+without the user's tick: the review and its cards carry `modify: prompts` (R16901, promptscope.py). The
 goal, the direction and the preferences only the user decides (R13315); the two configs too (dropping an approval
 class widens permissions, R1446; a guardrail is a number the user watches): the reviewer asks the user in one
 question card. A goal/direction line is listed by its text, not its line number (lines move)."""
@@ -25,6 +26,7 @@ import hashlib
 import os
 import re
 
+from ..promptscope import RULES_DIR, is_engine
 from .common import paths
 
 SECTIONS = ('goal', 'direction')
@@ -58,7 +60,7 @@ def engine_repo(repo_map):
     """-> the mapped repo that holds brickyard's shared rules (src/brickyard/actionrules), or ''."""
     for k in sorted(repo_map or {}):
         root = repo_map[k]
-        if root and os.path.isdir(os.path.join(root, 'src', 'brickyard', 'actionrules')):
+        if is_engine(root):
             return root
     return ''
 
@@ -94,7 +96,7 @@ def files(family, repo_map):
     if eng:
         from .. import userprefs
         out.update({f'actionrules/{n}': p
-                    for n, p in _rule_dirs(os.path.join(eng, 'src', 'brickyard', 'actionrules'))})
+                    for n, p in _rule_dirs(os.path.join(eng, *RULES_DIR.split('/')))})
         out[PREFS] = userprefs.path()
     return out
 
@@ -177,8 +179,10 @@ def section(mem_rows):
             'R13340); a rule with no clear moment that calls on it -> rewrite it to name that moment, or ask the '
             'user with delete as your pick. No record of how often a rule fired or was followed. A plan rule: '
             'change skills/ and commit it with `ab plan knowledge commit`; a shared rule (actionrules/, brickyard '
-            'code): this card changes no code, post the change as a card: `ab post --to brickyard --parent <id> '
-            '--title ... --body ...`.\n'
+            'code): post one card per rule, `ab post --to brickyard --parent <id> --title ... --body ...` (what is '
+            'wrong, the new text or trigger, the test): it carries this card\'s `modify: prompts`, so its worker '
+            'changes the rule, its trigger and the tests itself and the merge queue lands it. Never close with "needs '
+            'Allow changes" for a prompt (R16888-3); only a change to other code is asked of the user.\n'
             '- a goal / direction line, the preferences, guardrails.json or approval.json: only the user decides '
             '(R13315; dropping an approval class widens permissions): out of date or of no use -> one question card '
             'to the user (`ab post --to user --kind request`) with each line and the rewrite or delete you propose; '

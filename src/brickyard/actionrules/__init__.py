@@ -143,7 +143,8 @@ FACTS = {
     'preclaim': 'the daemon already claimed the item for the worker',
     'modify': 'the item\'s `modify:` line (R3556, board.may_modify): `yes` (the user authorized changing what '
               'the family maintains), `no` (not authorized: the worker has no worktree), `discuss` (R7652: the '
-              'user set the item to Plan (R8385, was Discuss only): settle its acceptance and limits, then the to-dos under them, no worktree, ask for no permission) or `none` '
+              'user set the item to Plan (R8385, was Discuss only): settle its acceptance and limits, then the to-dos under them, no worktree, ask for no permission), `prompts` '
+              '(R16901: a review reconcile posted, or a card it set off: prompts and their tests only) or `none` '
               '(no such line, or no item was given: the worker sorts the item itself)',
     'answer': 'the item leans on an answer of the user, or that cannot be told',
     'plan': 'the workload has a plan folder',

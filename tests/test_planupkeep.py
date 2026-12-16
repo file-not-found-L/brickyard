@@ -638,7 +638,7 @@ class KnowledgeStaleTests(Base):
         self.assertNotIn('archive', body)
         self.assertEqual(knowstale.listed_entries(body), ['a.md', 'c.md'])
         self.assertIn('knowledge: 2 entries to keep / rewrite / delete', rs[0]['title'])
-        self.assertIs(rs[0]['modify'], False)           # R8894: a review changes only knowledge/
+        self.assertEqual(rs[0]['modify'], 'prompts')    # R16901: it and its fixes may correct a wrong rule
         self.assertIn('move candidate', body)
         extra = knowstale.unused_extra({'c.md': k, 'a.md': k}, [], {'unused_seen': {'c.md': T0}}, T0 + 86400)
         self.assertEqual(extra, [('a.md', k)])          # c.md was listed a day ago: not again within 30 days
@@ -725,6 +725,7 @@ class KnowledgeStaleTests(Base):
         self.assertIn('review posted', self.run_(far + 600))
         body = [r for r in self.reviews() if r['state'] == 'open'][0]['body']
         self.assertIn('- memory: actionrules/jit/bar: a rule every family shares', body)
+        self.assertIn("it carries this card's `modify: prompts`", body)      # R16901: no "needs Allow changes"
         self.assertIn('- memory: user-prefs: ', body)
 
     def test_head_move_recomputes_only_entries_whose_paths_it_touched(self):

@@ -4,6 +4,7 @@ import os
 import re
 import time
 
+from .promptscope import PROMPTS
 
 KINDS = {'request': 'R', 'decision': 'D', 'changed': 'C', 'report': 'P', 'notice': 'N', 'incident': 'I'}
 CLAIMABLE = {'request', 'incident'}
@@ -75,20 +76,37 @@ def may_modify(it):
     console's switch, an option picked on its question (R3663), or inherited from the authorized item it was split from),
     False = not allowed (answer, use the project, write its data; propose the change and let the user
     authorize it), None = an item from before the field or one nobody stated it for: allowed, as before.
-    Only the console writes True on its own (Board.post from a person, Board.grant); a worker's post inherits."""
+    Only the console writes True on its own (Board.post from a person, Board.grant); a worker's post inherits.
+    PROMPTS (R16901, promptscope.py: a review reconcile posts, and the cards it sets off) = the prompts and their
+    tests only: it gets a worktree like True; the modify guard and `ab done` keep it to those files. Code that
+    asks "everything allowed?" tests `is True`."""
     return (it or {}).get('modify') is not False
 
 
+def join_modify(values):
+    """The `modify` of a card that goes on from cards with these values: the least of them (False, PROMPTS, True);
+    None when none of them states one."""
+    said = [m for m in values if m is not None]
+    if not said:
+        return None
+    return False if False in said else PROMPTS if PROMPTS in said else True
+
+
+def carried_modify(it):
+    """R8894: the `modify` of a card the board posts to go on with card `it` (after its merge, its recheck): its
+    own, always a value (none stated = True)."""
+    return PROMPTS if it.get('modify') == PROMPTS else may_modify(it)
+
+
 def _inherit_modify(items, instance, parent):
-    """R3556: the `modify` a card posted by a worker or the daemon gets -> True / False / None (none stated).
-    The items the posting instance holds decide (any of them not allowed -> False): a card it opens or splits
+    """R3556: the `modify` a card posted by a worker or the daemon gets -> True / PROMPTS / False / None (none
+    stated). The items the posting instance holds decide (the least of them, join_modify): a card it opens or splits
     off has what it has, whatever `--parent` names. A poster that holds nothing (the daemon's own cards, an
     instance whose item is parked) takes the parent's."""
-    held = [it.get('modify') for it in items.values()
-            if instance and it.get('state') == 'claimed' and it.get('instance') == instance]
-    held = [m for m in held if m is not None]
-    if held:
-        return all(held)
+    held = join_modify(it.get('modify') for it in items.values()
+                       if instance and it.get('state') == 'claimed' and it.get('instance') == instance)
+    if held is not None:
+        return held
     return (items.get(parent) or {}).get('modify') if parent else None
 
 

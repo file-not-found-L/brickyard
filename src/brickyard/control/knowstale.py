@@ -89,6 +89,7 @@ from datetime import datetime
 
 from .. import knowledge as kn
 from ..boardclient import open_board
+from ..promptscope import PROMPTS
 
 REVIEW_TYPE = 'knowledge-review'
 GIT_TIMEOUT = 20
@@ -1153,8 +1154,10 @@ def review_body(family, rows, pairs=(), mem=()):
             f'3) delete: nothing in it passes, or nobody will read it again: `git -C "{kh}" rm -q knowledge/<file>` '
             '(git log brings it back); not kept "just in case".\n'
             'A stable rule ("always/never do X") is best enforced in code or a test, or said in the worker rules / an '
-            'area\'s docs/*.md: this card changes only knowledge/ (modify: no, R8894), so keep it and name it in the '
-            'result as a move candidate, with where it would go; anything in the user\'s home config: ask the user.\n'
+            'area\'s docs/*.md: this card adds no rule, so keep it and name it in the '
+            'result as a move candidate, with where it would go; anything in the user\'s home config: ask the user. A '
+            'rule you find wrong on the way (skills/, actionrules/: the text or its trigger) is corrected, not only '
+            'named: `modify: prompts` lets you and the cards you post do it without the user\'s tick (R16901).\n'
             f'Run `ab plan lint "{fam}"`, then `ab plan knowledge commit "{fam}" -m "R<id>: review knowledge" '
             'knowledge/<files>`. In the result write one line per listed entry, its file name first: '
             '`<file>: keep | rewrite | delete — <reason>` (a delete says why; a keep of a stale one names the file or '
@@ -1232,9 +1235,10 @@ def request_review(family, name, board_root, view, policy, now, stale, wl_for=No
         if n:
             body = (f'Part {k + 1} of {len(groups)} of one review (R6536): the other parts, posted with it, list the '
                     'other entries for other workers; go through only the entries below.\n\n' + body)
-        # R8894: a review changes only the plan's knowledge/ (open to an unauthorized card): modify False
+        # R16901 (R13323: whether a rule stays is the instance's to judge): it, and the cards it posts, may correct
+        # prompts; every part, for a knowledge entry too shows a rule wrong (R14110)
         board.post('request', wl, 'reconcile', 'knowledge: ' + '; '.join(what) + n, body, type=REVIEW_TYPE,
-                   modify=False)
+                   modify=PROMPTS)
     return 'posted'
 
 

@@ -11,6 +11,7 @@ from . import knowledge as kn
 from .board import HUMAN, ITEM_ID_RE, conclusions, late_user_notes
 from .board_base import member_of_instance
 from .membertext import authored_rounds, carried_by, inline, mark, posted_by, rec_by, result_marked, task_of_reader
+from .promptscope import PROMPT_FILES, PROMPTS, TEST_FILES
 from .thread_context import old_quote, thread_lines
 
 CTX_CHARS = 400
@@ -74,6 +75,11 @@ def item_lines(it, items=None, viewer=None):
         out.append('modify: discuss (Plan: the user set this card to planning on purpose; talk it through and '
                    'settle the direction; change nothing this family maintains, ask for no permission; write the '
                    'plan as the checklist: the user\'s acceptance and limits, your to-dos under them)')   # R8385: was named Discuss only
+    elif it.get('modify') == PROMPTS:       # R16901 (promptscope)
+        out.append('modify: prompts (you may change the prompts instances read, their triggers and the tests about '
+                   'them, with no tick of the user\'s: this plan\'s skills/, and in the brickyard code '
+                   + ', '.join(f'`{p}`' for p in PROMPT_FILES + TEST_FILES) + '; no other code, not the goal, '
+                   'direction, preferences, guardrails.json or approval.json)')
     elif it.get('modify') is not None:      # R3556 (board.may_modify); no line = not stated (allowed, as before)
         out.append('modify: yes (the user authorized changing what this family maintains)' if it['modify'] else
                    'modify: no (not authorized to change what this family maintains: its code, runbooks, skills; '

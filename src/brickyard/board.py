@@ -43,8 +43,8 @@ from .board_base import (  # noqa: F401
     ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RENAMED, RECHECK_GATES, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
     _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
     _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, has_read, is_discuss,
-    is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX, member_of_instance, member_wait,
-    host_member, runner_of)
+    PROMPTS, carried_modify, join_modify, is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX,
+    member_of_instance, member_wait, host_member, runner_of)
 from . import board_cycle
 from . import board_overlap as overlap
 from . import board_repair as repair
@@ -691,8 +691,8 @@ class Board:
         a family that is not this board's). Its card asks this family to fix or change something, so it is
         written modify=True (questions to the user carry none); the poster's own card's modify does not follow.
         The daemon's and reconcile's own cards (`frm` in SYSTEM_POSTERS, no `instance`: Python callers only, no
-        command has the flag) keep what they state: each call site fixes its value (R8894: knowledge and plan upkeep
-        cards False, the daemon's stuck checks False, the rest from the items the card continues, daemon/core.py).
+        command has the flag) keep what they state: each call site fixes its value (R8894: plan upkeep cards False,
+        knowledge reviews PROMPTS (R16901, promptscope.py: rules and their tests; what they post inherits it),the daemon's stuck checks False, the rest from the items the card continues, daemon/core.py).
         R8894: a request / incident to a worker that still has no value gets True (None always meant allowed).
         `origin` (R3350): {family, id} of the card on another family's board that this cross-family card was
         posted for; when this card is done or cancelled, its result is noted on that card (see _deliver_result).
@@ -826,7 +826,7 @@ class Board:
                 ev.pop('needs_changes')   # R14079: the asker may already change code: no tick to ask for
             if frm not in HUMAN and to not in HUMAN:      # a question to the user carries none
                 if frm in SYSTEM_POSTERS and not instance and modify is not None:
-                    ev['modify'] = bool(modify)
+                    ev['modify'] = PROMPTS if modify == PROMPTS else bool(modify)     # R16901: a review's
                     return
                 if cross_family:
                     ev['modify'] = True
@@ -1538,7 +1538,7 @@ class Board:
             new = self.post('request', it.get('by') or it['to'], 'daemon',
                             f'合并后 {item_id}: {step}'[:200], body, refs=[item_id], parent=item_id,
                             assignee=host_member(it),      # R16744: what a member's card left to do stays theirs
-                            modify=it.get('modify') is not False)['id']    # R8894: a value always
+                            modify=carried_modify(it))['id']
         return new
 
     def land_plan(self, item_id, base, landed=None, reason=None):
@@ -1927,7 +1927,7 @@ def plan_rechecks(items, now, facts, counted=True, default_deadline_s=None, meas
         # noted back on that card (done -> parent note) and, by R3386, makes it unread for the user again
         step = {'id': it['id'], 'why': why,
                 'post': {'to': it.get('by') or it['to'], 'title': f'复查 {it["id"]}: {inline(it.get("title"), posted_by(it)) or ""}'[:200],
-                         'body': body, 'modify': it.get('modify') is not False}}   # R8894: as the card it checks
+                         'body': body, 'modify': carried_modify(it)}}   # R8894: as the card it checks
         if m and m.get('figures'):
             step['figures'] = m['figures']
         plan.append(step)

@@ -6,6 +6,6 @@ part: step
 trigger: start
 if:
   - no handoff
-  - modify yes|none
+  - modify yes|none|prompts
 ---
 `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.

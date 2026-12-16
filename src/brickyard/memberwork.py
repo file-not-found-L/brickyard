@@ -1061,20 +1061,19 @@ def cause(fdir, member, body):
 def guard(fdir, member, body):
     """R14520: what the file-write guards of a member's instance need from the board (the instance's hooks run on
     the member's machine; the board is here): {instance} -> {'unauthorized': ids modifyguard refuses writes for,
-    'held': [{id, modify, cause, plan, planned}] the cards it works on now (causegate.held_items, with whether a
+    'prompts': ids it holds to the prompts (R16901), 'held': [{id, modify, cause, plan, planned}] the cards it works on now (causegate.held_items, with whether a
     cause is on record and the plan item's cause it inherits)}. Paths stay on the member's machine: only these
     facts cross."""
     instance = instance_of(member, body.get('instance'))
     rows = guard_rows(_board(fdir), instance)
-    return {'instance': instance, 'unauthorized': rows['unauthorized'], 'held': _clean(rows['held'])}
+    return dict(rows, instance=instance, held=_clean(rows['held']))
 
 
 def guard_rows(b, instance):
     """The guards' facts of `instance` read from Board `b` itself (the service's side; the hooks call
     modifyguard.unauthorized_items / causegate.held_facts, which ask the service)."""
     from . import causegate, modifyguard
-    return {'unauthorized': modifyguard.board_unauthorized(b.root, instance),
-            'held': causegate.board_held_facts(b.root, instance)}
+    return dict(modifyguard.board_limits(b.root, instance), held=causegate.board_held_facts(b.root, instance))
 
 
 def resolve_restart(fdir, member, body, run=None):

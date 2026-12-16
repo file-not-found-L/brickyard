@@ -65,14 +65,14 @@ HEADLESS_MUST = ('code map',                   # R2802 code-first step
 
 def _modify_of(preclaim):
     """R3556: the `modify:` line of the preclaimed item, as itemview.item_lines prints it: 'yes' / 'no' /
-    'discuss' (R7652); 'none'
+    'discuss' (R7652) / 'prompts' (R16901); 'none'
     when the item has no such line or cannot be told (the worker then sorts the item itself)."""
     for ln in (preclaim or {}).get('lines') or []:
         if ln.startswith('---'):          # the body: a `modify:` in the user's text is not the field
             break
         if ln.startswith('modify: '):
             word = ln.split()[1]
-            return word if word in ('yes', 'no', 'discuss') else 'none'
+            return word if word in ('yes', 'no', 'discuss', 'prompts') else 'none'
     return 'none'
 
 

@@ -236,6 +236,28 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(items[old['id']]['kind'], 'changed')
         self.assertIn(old['id'], ab(self.dir, 'x', 'x1', 'list', '--state', 'all', '--kind', 'change')[1])
 
+    def test_modify_prompts_goes_to_the_cards_a_review_sets_off(self):
+        """R16901 (R16888-7; R14110, R15980: the fixes of two reviews closed with "needs Allow changes"): what a
+        review posts may correct prompts as it may, never more; the user's answer still lifts it to everything."""
+        b = Board(self.dir)
+        mod = lambda i: b.fold()[i]['modify']   # noqa: E731
+        post = lambda **k: b.post('request', 'scripts', 'scripts', 'fix the rule', **k)['id']   # noqa: E731
+        review = b.post('request', 'scripts', 'reconcile', 'knowledge: x', type='knowledge-review',
+                        modify='prompts')['id']
+        b.claim(review, 'scripts', 's1')
+        fix = post(instance='s1', parent=review, modify=True)
+        self.assertEqual((mod(review), mod(fix)), ('prompts', 'prompts'))
+        self.assertIn('modify: prompts (', ab(self.dir, 'scripts', 's1', 'show', fix)[1])
+        self.assertEqual(mod(b.post('request', 'scripts', 'daemon', 'goes on', parent=fix)['id']), 'prompts')
+        # a worker cannot state it, and next to an unauthorized card it is not authorized
+        no = b.post('request', 'scripts', 'user', 'why', instance='ui', modify=False)['id']
+        b.claim(no, 'scripts', 's2')
+        self.assertIs(mod(post(instance='s2', modify='prompts')), False)
+        b.claim(fix, 'scripts', 's2')
+        self.assertIs(mod(post(instance='s2')), False)
+        self.assertIsNotNone(b.grant(fix, 'ui'))
+        self.assertIs(mod(fix), True)
+
     def test_modify_is_inherited_never_self_granted(self):
         """R3556: only a person's post states `modify`; a worker's card takes what the item it holds has."""
         b = Board(self.dir)

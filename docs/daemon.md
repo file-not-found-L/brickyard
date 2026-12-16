@@ -244,6 +244,12 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   not seen by it: for such an instance the adapter drops the allow rules for repo-changing git in the code repos
   and denies `git add|commit` by name (`unauthorized_rules`); under permission mode `auto` any other spelling is
   up to the classifier.
+  `modify: prompts` (R16901; `brickyard/promptscope.py`): a knowledge review reconcile posts, and every card it sets
+  off, may correct prompts without the user's tick. The hook lets it write the plan's own `skills/` and, in the repo
+  that holds `src/brickyard/actionrules`, the files of `PROMPT_FILES` and `TEST_FILES`; other code, other families'
+  skills, the policy file, `guardrails.json`, `approval.json` and the user's preferences are refused. It has a
+  worktree and git rights, so `ab done` / `ab wait` also check the files its commits change (`cli._prompts_only`).
+  Allow changes on its question lifts the limit (`Board.grant`).
   A Reference checkout (policy `code_repos` that is not also a Code repo) is read-only for every instance,
   authorized or not (R4096): the hook refuses writes into it and the adapter denies `git -C <ref>` add, commit,
   checkout, restore, apply, stash, reset, switch, merge, rebase, cherry-pick, revert, am, rm, mv
@@ -371,8 +377,8 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   a turn in flight ends with the old instance. An item parked on `ab wait --on user` is re-opened by the answer
   (`orphan_replies`) and the fresh instance that takes it gets a worktree on the ordinary path.
   R8894: every request / incident to a worker carries a value, so no worker sorts its item by itself. The
-  daemon's and reconcile's own cards state it: knowledge review / trim and plan-budget cards False
-  (they change only plan files and knowledge/), eta checks False (read-only), a kept process that stopped
+  daemon's and reconcile's own cards state it: knowledge reviews `prompts` (see the modify guard),
+  plan-budget cards False (they change only plan files), eta checks False (read-only), a kept process that stopped
   True, a `[merge]` card True, a recheck or after-merge card as the card it continues, the new card for an
   answer True with Allow changes, else from the items it names (none named or none says: False). A worker's card inherits (`_inherit_modify`);
   anything still without a value gets True, which is what no value always meant.

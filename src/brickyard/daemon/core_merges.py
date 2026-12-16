@@ -7,7 +7,7 @@ self.pol, self.git, self.merge_runner ...), set up in Tick.__init__ / Tick.run. 
 import functools
 import os
 
-from ..board import AUTO, Conflict, merge_tracked
+from ..board import AUTO, PROMPTS, Conflict, join_modify, merge_tracked
 from .. import board_repair, knowledge as kn, release
 from ..procs import proc_ctime, proc_exe, same_process
 from . import console, headclock, mergequeue, worktrees
@@ -585,8 +585,10 @@ class MergeSteps:
             on = [i['id'] for i in items.values() if merge_tracked(i) and i['merge'].get('branch') == info.get('branch')
                   and i['merge'].get('state') in ('pending', 'failed')]
             # R3556: repairing a branch is work its owner was allowed (only an instance that may modify has one)
+            # (R16901: a branch held to the prompts stays so in its repair)
             # R16253: a branch that goes into a plan's branch: its repair is a card of that plan (it lands there too)
-            ev = self.board.post('request', to, 'daemon', title, body, modify=True, parent=self.plan_parent(info),
+            allowed = PROMPTS if join_modify(items[i].get('modify') for i in on) == PROMPTS else True
+            ev = self.board.post('request', to, 'daemon', title, body, modify=allowed, parent=self.plan_parent(info),
                                  **({'repairs': board_repair.origins_of(items, on)} if on and to != 'user' else {}))
             m['item'] = ev['id']
             self.log('merge_failed', item=ev['id'], files=res.get('files'), failed=res.get('failed_names'),
