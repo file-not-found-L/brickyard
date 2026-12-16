@@ -338,6 +338,10 @@ process.stdout.write(JSON.stringify({
   task: composerBox(Object.assign({ key: 'nt-x', send: 'task', rows: 3, born: 5, modify: 'allow', model: 'm-b',
     effort: 'high', discard: true }, p)),
   quote: composerBox(Object.assign({ key: 'fu-R1', send: 'quote', qid: 'R1', rows: 2, small: true, modify: 'discuss' }, p)),
+  member: [false, true].map(can_code => {
+    S.state = Object.assign({}, S.state, { member: 'alice', can_code });
+    return composerBox(Object.assign({ key: 'nt-y', send: 'task', rows: 3 }, p));
+  }),
 }));`);
 """
 
@@ -370,6 +374,8 @@ class ComposerBoxTests(unittest.TestCase):
         self.assertIn('data-rmimg="fu-R1" data-i="0"', q)               # images drawn from boxImages, by box key
         self.assertIn('<div class="imgchips">', q)
         self.assertIn('<div class="imgchips" hidden>', t)
+        # R16744: a member is offered Allow changes only while the owner takes their code
+        self.assertEqual(['value="allow"' in h for h in out['member']], [False, True])
 
 
 EFFORT = r"""

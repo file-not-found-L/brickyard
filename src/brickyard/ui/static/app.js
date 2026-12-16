@@ -1357,8 +1357,6 @@ function optionButtons(q, k) {
     `<span class="okey">${esc(o.key)}</span><span class="olabel">${esc(o.label)}${o.key === q.recommend ? ' <em>recommended</em>' : ''}</span>` +
     (o.desc ? `<span class="odesc">${esc(o.desc)}</span>` : '') + `</button>`).join('')}</div>`;
 }
-// R16744: no Allow changes for a member whose code the owner does not take (the host refuses it anyway, actions._allowed)
-function noCode() { return !!(S.state && S.state.member && !S.state.can_code); }
 // R16744: a question asked for a member's card this computer works names who answers it: that member, or the owner
 function askedOf(q) {
   if (!q.asks) return '';
@@ -1422,6 +1420,8 @@ function modifyBadge(t) {
 // R8385: was named "Discuss only", the value stays 'discuss') and Allow changes ('allow': may change the code
 // repos). The API gets false / "discuss" / true (actions._modify).
 const MODIFY_TITLE = 'Default: no changes; the task may ask you for permission. Plan: it talks it over with you and writes a numbered plan, changes nothing, asks for no permission; Quote it with Allow changes to have the plan made, item by item. Allow changes: it may change the code repos.';
+// R16744: no Allow changes for a member whose code the owner does not take (the host refuses it anyway, actions._allowed)
+function noCode() { return !!(S.state && S.state.member && !S.state.can_code); }
 function modifySelect(attr, cur) {
   const o = (v, l) => `<option value="${v}"${(cur || '') === v ? ' selected' : ''}>${l}</option>`;
   return `<select class="modify small" ${attr} aria-label="Changes" title="${MODIFY_TITLE}">${o('', 'Default')}${o('discuss', 'Plan')}${noCode() ? '' : o('allow', 'Allow changes')}</select>`;
