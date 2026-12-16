@@ -572,18 +572,6 @@ def _retire_manual_note(family_dir):
         pass
 
 
-def _install_spechooks(family_dir, log):
-    """R17650: the commit check on Goal / Direction / Workloads goes into this family's plan folder and the ones
-    beside it whenever it is missing or differs. Never lets the tick fail over it."""
-    try:
-        from ..control import spechook
-        done = spechook.install_all(family_dir)
-        if done:
-            log('spechook_installed', dirs=done)
-    except Exception:
-        pass
-
-
 LAST_PHASES = {}   # R3342: {'phases': {step: seconds}} of the last tick() in this process
 
 
@@ -628,8 +616,6 @@ def tick(family_dir, runtime, now=None, dry_run=False, policy=None, lock_timeout
             if startup and not executor:
                 _retire_manual_note(family_dir)
             t.reg = Registry(family_dir, dry_run)
-            if startup and not executor:
-                _install_spechooks(family_dir, t.log)
             return t.run()
     except LockTimeout:
         raise Busy(f'another tick of the same half is running for {family_dir}') from None

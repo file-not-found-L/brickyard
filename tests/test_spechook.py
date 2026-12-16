@@ -217,14 +217,29 @@ def test_program_edit_passes_but_carries_no_one_elses_spec_edit(repo):
     assert not ok
 
 
-def test_a_starting_daemon_installs_it(repo):
-    """R17650: the first tick of a daemon run, once; a later one finds it as it should be and logs nothing."""
-    from brickyard.daemon import core
+@pytest.mark.parametrize('took_over', [None, '7'])
+def test_a_starting_daemon_installs_it(repo, monkeypatch, took_over):
+    """R17541: every start of the daemon, also the usual one on new code, which takes over from the process before
+    it and so has no cold `startup` tick; a later start finds it as it should be and logs nothing."""
+    import argparse
+    from brickyard import launcher
+    from brickyard.daemon import cli, selfrestart
     r, _, _ = repo
     hook = r / '.git' / 'hooks' / 'commit-msg'
     hook.unlink()
-    seen = []
-    core._install_spechooks(str(r), lambda what, **kw: seen.append((what, kw)))
-    assert hook.is_file() and [w for w, _ in seen] == ['spechook_installed']
-    core._install_spechooks(str(r), lambda what, **kw: seen.append((what, kw)))
-    assert len(seen) == 1
+    monkeypatch.setattr(launcher, 'child_of', lambda: 1)
+
+    def stop(*a, **kw):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(cli, 'tick', stop)
+    a = argparse.Namespace(once=False, cmd='run', dry_run=False, interval=1, runtime='fake', runtime_opt=None,
+                           raw_argv=['run'], json=False)
+
+    def logged():
+        p = r / '_runtime' / 'actions.jsonl'
+        return p.read_text(encoding='utf-8').count('spechook_installed') if p.is_file() else 0
+    for _ in range(2):
+        if took_over:
+            monkeypatch.setenv(selfrestart.TAKEOVER_ENV, took_over)
+        assert cli.cmd_run(a, str(r)) == 0
+        assert hook.is_file() and logged() == 1

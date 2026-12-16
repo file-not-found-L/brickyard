@@ -160,6 +160,19 @@ def launch(fdir, raw_argv, call=None):
                               out=lambda m: print(f'{iso(_now())} {m}', flush=True), **kw)
 
 
+def install_spechooks(fdir, log):
+    """R17650: the commit check on Goal / Direction / Workloads goes into this family's plan folder and the ones
+    beside it whenever it is missing or differs. Once per daemon process (R17541: a restart on new code is no
+    `startup`, so it does not hang on that flag). Never fails the start."""
+    try:
+        from ..control import spechook
+        done = spechook.install_all(fdir)
+        if done:
+            log({'action': 'spechook_installed', 'dirs': done})
+    except Exception as e:
+        print(f'daemon: could not install the plan commit check ({e!r})', file=sys.stderr, flush=True)
+
+
 def cmd_run(a, fdir):
     from .. import launcher
     under = launcher.child_of()                 # the launcher's pid, None when this process is not its child
@@ -229,6 +242,7 @@ def cmd_run(a, fdir):
     turn_poke = os.path.join(runtime_dir(fdir), TURN_POKE_FILE)
     chained = False
     if not a.dry_run:
+        install_spechooks(fdir, log)
         progress.enable(fdir)     # R10370-1: each step's name and start, for the watchdog and the console
     try:
         while True:
