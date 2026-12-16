@@ -20,6 +20,9 @@ import os
 
 from .. import confdir
 from ..control.common import UsageError, dur, read_json
+from ..prompttext import texts
+
+TEXT = texts(__file__)
 
 # Action classes. A proposal or daemon action maps to one class; violations add more.
 CLASS_OF_KIND = {
@@ -35,11 +38,10 @@ CLASS_OF_KIND = {
 }
 # Classes the daemon never performs itself; listed in every brief so agents ask the user first.
 AGENT_CLASSES = {
-    'irreversible': 'irreversible actions (merging to a shared main branch, and what your system prompt calls '
-                    'hard to reverse)',
-    'direction': 'changes of direction (goals, scope, the spec, cancelling a branch of work)',
-    'install': 'installing or reconfiguring tools, hooks, permissions or anything under the user\'s home config',
-    'spend_over_budget': 'paid runs or purchases (API/GPU/cloud spend) beyond what the task states',
+    'irreversible': TEXT('agent.irreversible'),
+    'direction': TEXT('agent.direction'),
+    'install': TEXT('agent.install'),
+    'spend_over_budget': TEXT('agent.spend'),
 }
 
 DEFAULT_POLICY = {
