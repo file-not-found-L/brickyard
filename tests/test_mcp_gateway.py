@@ -72,7 +72,7 @@ class GatewayAcceptance(unittest.TestCase):
         env.pop("MCP_GATEWAY_EXPOSE", None)
         env.pop("MCP_GATEWAY_STATE", None)
         self.proc = subprocess.Popen(
-            [REAL_PY, GATEWAY, "--config", self.config] + list(extra),
+            [REAL_PY, "-I", GATEWAY, "--config", self.config] + list(extra),     # -I: as the instances' config
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, cwd=GW_DIR, env=env, bufsize=0)
         self.q = queue.Queue()

@@ -76,9 +76,12 @@ def guarded(path, cwd=None, env=None):
         return actionrules.render('hook-plan-guard', {'plan-rules': bool(rules)},
                                   {'file': kind, 'plan-rules': rules})[0]
     except Exception:   # the skill cannot be read: the Write is refused all the same, in these few words
-        from brickyard.prompttext import texts
-        TEXT = texts(__file__)
-        return TEXT('exists', kind=kind)
+        try:
+            from brickyard.prompttext import texts
+            TEXT = texts(__file__)
+            return TEXT('exists', kind=kind)
+        except Exception:   # R17289: the text file cannot be read either: refused still, with the file's name only
+            return f'[brickyard plan guard] {kind}'
 
 
 def decide(data, env=None):

@@ -5,9 +5,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ADAPTER = os.path.join(os.path.dirname(HERE), 'adapters', 'claude_code')
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, ADAPTER)
 
 import plan_write_guard as g  # noqa: E402
@@ -51,6 +53,18 @@ class PlanWriteGuard(unittest.TestCase):
             f.write('x')
         self.assertIsNone(self.call(other))                                            # not under .planning
         self.assertIsNone(self.call(self.touch('findings.md'), tool='Edit'))           # Edit is the way
+
+    def test_refused_when_its_words_cannot_be_read(self):
+        """R17289: no rule: the guard's own text file; not that either: the refusal stands."""
+        from brickyard import actionrules, prompttext
+        p = self.touch('findings.md')
+        with mock.patch.object(actionrules, 'render', side_effect=OSError('x')):
+            self.assertEqual(self.call(p)['hookSpecificOutput']['permissionDecisionReason'],
+                             '[brickyard plan guard] findings.md already exists: change it with Edit, not Write.')
+            with mock.patch.object(prompttext, 'texts', side_effect=OSError('x')):
+                hso = self.call(p)['hookSpecificOutput']
+        self.assertEqual((hso['permissionDecision'], hso['permissionDecisionReason']),
+                         ('deny', '[brickyard plan guard] findings.md'))
 
     def test_relative_path_and_case(self):
         self.touch('findings.md')
