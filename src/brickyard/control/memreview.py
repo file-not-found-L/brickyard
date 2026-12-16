@@ -24,7 +24,8 @@ change of it counts only when the changed lines touch a name the prompt mentions
 the last pass are kept (state 'mem_heads'), and what waits for a review ('mem_moved').
 
 R17239 (R17209-7): a model runs that has not run before (look_models, model_new): neither text nor code changed, but
-what a prompt makes up for may be gone. The models are those the boards' `ran` events name in the last MODEL_DAYS days:
+what a prompt makes up for may be gone. The models are those the boards' `ran` events name in the last MODEL_DAYS days
+(runs from before there were such events: the saved turn results, famcount.turn_models, R17235):
 this family's own for its own rules, every family's for the shared rules and the program's prompts. Every rule and
 program prompt then goes into the next review but those whose `class:` (promptclass.py) is `interface` alone; what
 the review asks is by class (section). The models already gone through are kept (state 'models'); with none kept yet
@@ -292,10 +293,16 @@ def look_models(family, repo_map, items, now, st):
     No 'all' while a family has not answered yet, for PEERS_WAIT at most: after an update the board services come up
     one by one, and each family heard later would call the same rules up again for its models.
     -> the models not gone through yet, as one string for knowstale.gate_key ('' for none)."""
-    from ..famcount import models_run, peer_models
+    from ..famcount import family_dirs, models_run, peer_models, turn_models
     since = now - MODEL_DAYS * 86400
     m = st.setdefault('models', {})
-    own = models_run(items, since)
+    # R17235: the runs before the cards named their model, read once per family (`turns`: {family: turn_models})
+    turns = m.setdefault('turns', {})
+    dirs = family_dirs(family)
+    for n, d in dirs if engine_repo(repo_map) else dirs[:1]:
+        if n not in turns:
+            turns[n] = turn_models(d)
+    own = {*models_run(items, since), *(x for x, t in turns[dirs[0][0]].items() if t >= since)}
     m['use'] = {'own': sorted(own)}
     if engine_repo(repo_map):
         if now - float(m.get('t') or 0) >= MODELS_EVERY:
@@ -303,7 +310,8 @@ def look_models(family, repo_map, items, now, st):
             m['peers'] = {**{n: p for n, p in (m.get('peers') or {}).items() if n in m['unread']}, **got}
             m['t'] = now
         if now - m.setdefault('asked', now) >= PEERS_WAIT or all(n in m['peers'] for n in m['unread']):
-            m['use']['all'] = sorted({*own, *(x for p in m['peers'].values() for x, t in p.items() if t >= since)})
+            m['use']['all'] = sorted({*own, *(x for p in (*m['peers'].values(), *turns.values())
+                                              for x, t in p.items() if t >= since)})
     return ''.join(f'|{k}:{x}' for k, new in sorted(_new_models(st).items()) for x in new)
 
 

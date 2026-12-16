@@ -114,6 +114,33 @@ class FamCountTests(unittest.TestCase):
         with mock.patch.object(boardclient, 'call', down):
             self.assertEqual(famcount.peer_models(self.a, BASE), ({}, ['b']))
 
+    def turn(self, family, inst, n, **rec):
+        p = os.path.join(family, '_runtime', 'claude', inst, f'turn-{n}.result.json')
+        write(p, [{'ended': True, 'ok': True, **rec}])
+
+    def test_the_runs_before_the_cards_named_them_count_as_models_in_use(self):
+        """R17235: cards name the model a run was on only since 2026-12-12; a run before that is known from its
+        turn's saved result. Without it a model in use within the 30 days was missing from what a review asks about."""
+        from unittest import mock
+        from brickyard.control import memreview
+        day = 86400
+        self.turn(self.a, 'i1', 1, model='claude-x-4', ended_t=BASE - 10 * day)
+        self.turn(self.a, 'i1', 2, model='claude-x-4[1m]', ended_t=BASE - 9 * day)
+        self.turn(self.a, 'i2', 1, model='<synthetic>', ended_t=BASE)
+        self.turn(self.a, 'i3', 1, model='claude-bad-1', ended_t=BASE, ok=False)     # refused: it never ran
+        self.turn(self.b, 'i4', 1, model='claude-y-6', ended_t=BASE - 5 * day)
+        self.assertEqual(famcount.turn_models(self.a), {'claude-x-4': BASE - 9 * day})
+        items = {'R1': {'runs': [{'model': 'claude-x-5', 't': BASE}]}}
+        st = {}
+        with mock.patch.object(memreview, 'engine_repo', lambda m: True), \
+                mock.patch.object(famcount, 'peer_models', lambda d, since: ({'b': {}}, [])):
+            memreview.look_models(self.a, {}, items, BASE, st)
+            self.assertEqual(st['models']['use'], {'own': ['claude-x-4', 'claude-x-5'],
+                                                   'all': ['claude-x-4', 'claude-x-5', 'claude-y-6']})
+            with mock.patch.object(famcount, 'turn_models', side_effect=AssertionError('read once')):
+                memreview.look_models(self.a, {}, items, BASE + 22 * day, st)      # x-4 is out of the 30 days
+            self.assertEqual(st['models']['use'], {'own': ['claude-x-5'], 'all': ['claude-x-5', 'claude-y-6']})
+
     def test_kept_records_and_counts_are_used_again_until_keep_s_passes(self):
         """R15722: the daemon's run loop runs gate_waits on every board event; with keep_s a later Families of the
         process reads no family again (nor counts a gate again) until keep_s has passed, then reads afresh."""
