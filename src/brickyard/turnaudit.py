@@ -18,6 +18,9 @@ must be named in the result and pass in a later run of the same turn (the "it's 
 """
 import re
 
+from .prompttext import texts
+
+TEXT = texts(__file__)
 DENIED_RE = re.compile(r'permission\b[^\n]{0,80}\bdenied|denied by (?:the )?(?:auto|classifier|hook|policy)|'
                        r'blocked by (?:the )?(?:auto|classifier|hook|permission)', re.I)
 # R9565: pytest >= 9 adds `15 subtests passed` to the line once a test uses subTest; without `subtests? ` the
@@ -205,8 +208,7 @@ def gate(runs, result_text=''):
     if bad == []:
         return None
     if bad is None:
-        return (f'the full test run ({full["failed"] + full["errors"]} failed) printed no test names; rerun it '
-                'without cutting its output and fix or explain each failure')
+        return TEXT('gate.no-names', failed=full["failed"] + full["errors"])
     missing = [b for b in bad if b not in (result_text or '') and b.split('::', 1)[-1] not in (result_text or '')]
     later = runs[i + 1:]
     unproven = [b for b in bad if not any(b.split('::')[-1] in r['cmd'] or b in r['cmd'] for r in later
@@ -215,11 +217,10 @@ def gate(runs, result_text=''):
         return None
     why = []
     if unproven:
-        why.append('no later passing rerun for: ' + ', '.join(unproven[:8]))
+        why.append(TEXT('gate.no-rerun', tests=', '.join(unproven[:8])))
     if missing:
-        why.append('not named in the result: ' + ', '.join(missing[:8]))
-    return (f'the full test run had {len(bad)} failing test(s); ' + '; '.join(why) +
-            '. Fix them, or (if one is really environmental) rerun each by itself, name it in explain and say why.')
+        why.append(TEXT('gate.not-named', tests=', '.join(missing[:8])))
+    return TEXT('gate.refusal', n=len(bad), why='; '.join(why))
 
 
 def audit_file(path, protocol):
@@ -356,23 +357,23 @@ def main(argv=None):
             return datetime.fromisoformat(s).timestamp()
     ap = argparse.ArgumentParser(prog='python -m brickyard.turnaudit')
     sub = ap.add_subparsers(dest='cmd', required=True)
-    p = sub.add_parser('parallel', help='tool calls per assistant message, per instance and in total')
+    p = sub.add_parser('parallel', help=TEXT('main.parallel'))
     p.add_argument('--board', required=True)
     p.add_argument('--instance')
-    p.add_argument('--hours', type=float, help='only turn files written in the last N hours')
-    p.add_argument('--since', type=when, help='only turn files written at or after this time (epoch or ISO)')
-    p.add_argument('--until', type=when, help='only turn files written before this time (epoch or ISO)')
-    p.add_argument('--by', default='instance',
-                   help="rows per 'instance', 'model', or 'prompt:<text>' (first turn prompt has / lacks <text>)")
+    p.add_argument('--hours', type=float, help=TEXT('main.hours'))
+    p.add_argument('--since', type=when, help=TEXT('main.since'))
+    p.add_argument('--until', type=when, help=TEXT('main.until'))
+    p.add_argument('--by', default='instance', help=TEXT('main.by'))
     a = ap.parse_args(argv)
     since = time.time() - a.hours * 3600 if a.hours else a.since
     r = parallel_report(a.board, a.instance, since, a.until, a.by)
     width = max([8] + [len(x['instance']) for x in r['instances']]) if a.by != 'instance' else 8
     for row in r['instances'] + [dict(r['total'], instance='TOTAL')]:
         serial = f"{row['serial']} ({round(100 * row['serial'] / row['messages'])}%)" if row['messages'] else '-'
-        print(f"{row['instance'][:width]:<{width}}  turns {row['turns']:>3}  calls {row['calls']:>5}  messages "
-              f"{row['messages']:>5}  per message {row['per_message'] if row['per_message'] is not None else '-'}"
-              f"  max {row['max']}  serial lookups {serial}")
+        print(TEXT('main.row', name=f"{row['instance'][:width]:<{width}}", turns=f"{row['turns']:>3}",
+                   calls=f"{row['calls']:>5}", messages=f"{row['messages']:>5}",
+                   per=row['per_message'] if row['per_message'] is not None else '-',
+                   most=row['max'], serial=serial))
     return 0
 
 
