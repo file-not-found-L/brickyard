@@ -137,12 +137,11 @@ watch: [#refusal]
 
 @@ refusal
 class:
-  - habit: find it first, do not guess and try
   - wish: the cause is written before the code changes
   - interface: the rest
 watch: [#refusal, #clean, brickyard:src/brickyard/board.py#Board.record_cause]
 
-[brickyard cause gate]{hint} {i} has no cause on record, so this first code edit ({path}) is refused (R12148: the cause is written before the code changes, not after). Find it first; do not guess and try. Then record it, in the card's language, with your `ab` command form:
+[brickyard cause gate]{hint} {i} has no cause on record, so this first code edit ({path}) is refused (R12148: the cause is written before the code changes). Record it, in the card's language, with your `ab` command form:
   ab cause {i} --wrong "<which judgment gives the wrong answer, for what input>" --first "<who first knows the right answer for sure, at which moment>" --lost "<why that answer does not reach the judgment: never kept, deleted, replaced by a guess>" --delete "<what this change removes: the guess, special case or fallback it makes unneeded>" --repro "<a test or command that fails now, and its failing output>"
 A card that fixes nothing (a new feature, a wording change the user asked for):
   ab cause {i} --not-a-fix "<why>"

@@ -21,11 +21,11 @@ is {size} characters long (at most {most})
 
 @@ repeats.paragraph
 class:
-  - wish: the user reads the conclusion right above it; delete that paragraph or write what the conclusion does not say
+  - wish: the user reads the conclusion right above it; write only what it does not say
   - interface: the rest
 watch: [#body_repeats_problem]
 
-opens with a paragraph that has {percent}% of its words in the conclusion ("{start}"): the user reads the conclusion right above it; delete that paragraph or write what the conclusion does not say
+opens with a paragraph that has {percent}% of its words in the conclusion ("{start}"): the user reads the conclusion right above it; write only what it does not say
 
 @@ repeats.verdict
 class:
@@ -37,11 +37,11 @@ opens with the conclusion's verdict again ("{verdict}"): the user reads the conc
 
 @@ repeats.checklist
 class:
-  - wish: drop them from explain and say only what the list does not
+  - wish: the user reads checklist too; say in explain only what it does not
   - interface: the rest
 watch: [#body_repeats_problem]
 
-lists the to-do items again ({lines} line(s), e.g. "{example}"): they are in checklist, which the user reads too; drop them from explain and say only what the list does not
+lists the to-do items again ({lines} line(s), e.g. "{example}"): the user reads checklist too; say in explain only what it does not
 
 @@ basis.empty
 class: interface
