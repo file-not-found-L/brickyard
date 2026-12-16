@@ -48,7 +48,9 @@ import time
 
 from .board import Board
 from .board_base import BoardError, Conflict
+from .prompttext import texts
 
+TEXT = texts(__file__)
 TRANSPORT_ENV = 'AB_BOARD_TRANSPORT'
 TIMEOUT_S = 120
 READS = frozenset(('fold', 'view', 'select', 'last_seq', 'exists', 'guard', 'scan'))   # the rest may write: drop the memo
@@ -92,8 +94,7 @@ def find_service(fdir):
 
 
 def _start_hint(fdir):
-    return ('start it: `python -m brickyard.boardsvc --family-dir <the family whose console serves this one>` '
-            '(the daemon\'s tick and watchdog start it while the console runs)')
+    return TEXT('service.start')
 
 
 def post(fdir, path, body, timeout=TIMEOUT_S):
@@ -107,9 +108,7 @@ def post(fdir, path, body, timeout=TIMEOUT_S):
     found = find_service(fdir)
     name = paths(fdir)['name']
     if not found:
-        raise ServiceError(f'no board service recorded for family {name} (no _runtime/boardsvc.json in it or '
-                             f'beside it): `ab` on this machine goes through it and does not read the board '
-                             f'files itself (R14784); {_start_hint(fdir)}')
+        raise ServiceError(TEXT('service.none', family=name, start=_start_hint(fdir)))
     rec, home = found
     data = json.dumps(dict(body, api=API_VERSION, family=name), ensure_ascii=False).encode('utf-8')
     headers = {'Content-Type': 'application/json', 'X-AB-UI': '1',
@@ -120,9 +119,8 @@ def post(fdir, path, body, timeout=TIMEOUT_S):
         r = conn.getresponse()
         status, raw = r.status, r.read()
     except (OSError, http.client.HTTPException) as e:
-        raise ServiceError(f'the board service of {os.path.basename(home)} (port {rec["port"]}, pid {rec.get("pid")}) '
-                             f'does not answer ({e}): `ab` on this machine goes through it and does not read the '
-                             f'board files itself (R14784); {_start_hint(fdir)}') from None
+        raise ServiceError(TEXT('service.silent', home=os.path.basename(home), port=rec["port"], pid=rec.get("pid"),
+                                error=e, start=_start_hint(fdir))) from None
     finally:
         conn.close()
     try:
@@ -134,8 +132,8 @@ def post(fdir, path, body, timeout=TIMEOUT_S):
     msg = reply.get('error') or f'http {status}'
     if status == 400 and msg.startswith('method: one of'):
         # R14986: a service still on older code (its launcher restarts it on the new code by itself): not answered
-        raise ServiceError(f'the board service of {os.path.basename(home)} (pid {rec.get("pid")}) does not know '
-                           f'{body.get("method")!r} yet (older code; it restarts on new code by itself): {msg}')
+        raise ServiceError(TEXT('service.older', home=os.path.basename(home), pid=rec.get("pid"),
+                                method=f'{body.get("method")!r}', msg=msg))
     if status == 409:
         raise Conflict(msg)
     e = BoardError(msg)
