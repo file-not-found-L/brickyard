@@ -296,8 +296,8 @@ class HeadlessMustTests(unittest.TestCase):
     def test_unauthorized_item_gets_its_own_step(self):
         # R3556 / R3578: `modify: no` = no worktree: answer or propose, never change
         b = self.item_brief('id: R1', 'modify: no (not authorized …)', answers=False)
-        for want in (self.UNAUTH, 'change no code, process files, family skills', 'done <id> --qa',
-                     'write what you would change and how in `explain`', 'ticking Allow changes with the answer',
+        for want in (self.UNAUTH, 'change no code, process files, family skills',
+                     'answer it in `explain`, `ab done <id>`', 'write what you would change and how in `explain`', 'ticking Allow changes with the answer',
                      self.NEEDS,
                      # R12642: a proposal is a change too, and the root-cause hook never fires without an edit
                      '`ab rules root-cause`'):
@@ -317,7 +317,7 @@ class HeadlessMustTests(unittest.TestCase):
         # R8892: the user's preference sentence says "decide technical details, write why"; not repeated here
         self.assertNotIn('technical choices included', b)
         self.assertNotIn('restart:daemon', b)    # R6275 (#5): the skill of that moment names the condition
-        for gone in (self.SELF_SORT, self.UNAUTH, 'intent', 'done <id> --qa', '(a) a question',
+        for gone in (self.SELF_SORT, self.UNAUTH, 'intent', 'answer it in `explain`', '(a) a question',
                      briefs.ANSWER_RULE):
             self.assertNotIn(gone, b)
 
