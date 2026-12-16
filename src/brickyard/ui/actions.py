@@ -44,10 +44,12 @@ from ..control.reconcile import read_decisions, reconcile as _reconcile
 from ..lock import LockTimeout
 from ..daemon.registry import runtime_dir
 from ..membertext import foreign, posted_by
+from ..prompttext import texts
 from . import router
 from ..thread_context import LINK_NOTE, cut as _cut
 from .views import UI_INSTANCE, USER, Snapshot, full_text, question_options, turn_file
 
+TEXT = texts(__file__)
 TITLE_MAX = 90
 _print_lock = threading.Lock()
 
@@ -103,8 +105,7 @@ def _save_images(fdir, images):
 
 def _image_ref(saved):
     """The body block that points a worker at saved image files (R2820). `saved` = absolute paths."""
-    return ('Attached images (view each with the Read tool at its absolute path below):\n'
-            + '\n'.join('- ' + p for p in saved))
+    return TEXT('image-ref', paths='\n'.join('- ' + p for p in saved))
 
 
 class Busy(BoardError):
@@ -681,12 +682,11 @@ def _follow_up(fdir, snap, it, title, body, type=None, model=None, trigger=None,
     return {'id': ev['id'], 'to': to, 'from_item': it['id'], 'modify': modify, 'effort': effort}
 
 
-GRANT_TEXT = 'Authorized: make the change proposed in the quoted result.'
-IMAGE_TEXT = 'See the attached image(s).'   # R7440: the words of a New task / Quote sent with images and no text
+GRANT_TEXT = TEXT('grant')
+IMAGE_TEXT = TEXT('images-only')   # R7440: the words of a New task / Quote sent with images and no text
 # R16196-1: an empty Quote sent with Plan = "go with what you recommend" (Default still refuses an empty Quote, R16208);
 # English only (R16215); no extra rule on the answer's language, as GRANT_TEXT has none (R16234).
-PLAN_TEXT = ('Go with your recommendation: settle each open question in the quoted result as it recommends '
-             '(if it asked nothing and only advised, take the next step it suggests) and plan on from there.')
+PLAN_TEXT = TEXT('plan')
 
 
 def _askers(snap, q):
@@ -727,7 +727,7 @@ def quote(fdir, item_id, text, now=None, images=None, model=None, trigger=None, 
         elif images:
             text = IMAGE_TEXT   # R7440: images alone are what to do next
         else:
-            raise UsageError('write what you want done with it')
+            raise UsageError('write what you want done with it')     # not-prompt: the user reads it (console)
     snap = _snap(fdir, now)
     model = _task_model(snap, model)     # R883: the Quote box's own pick, never inherited from the quoted task
     effort = _task_effort(snap, effort, model)   # R4221: likewise the Quote box's own
@@ -735,17 +735,16 @@ def quote(fdir, item_id, text, now=None, images=None, model=None, trigger=None, 
     it = _finished_task(snap, item_id)
     waiting = it['state'] == 'claimed' and it.get('waiting')
     if it['state'] not in ('done', 'cancelled') and not waiting:
-        raise UsageError(f'{item_id} is {it["state"]}; quote a finished task')
+        raise UsageError(f'{item_id} is {it["state"]}; quote a finished task')     # not-prompt: the user (console)
     title, _ = split_title(text)
-    what = ' (its result is not live yet: waiting on ' + ', '.join(waiting['on']) + ')' if waiting else ''
+    what = TEXT('quote.not-live', on=', '.join(waiting['on'])) if waiting else ''
     # R4233/R4282: the body keeps only the user's words and the link; the rounds themselves (each one's ask +
     # result in full, ~40k-token budget) are laid out from the board when the card is claimed
     # (thread_context.thread_lines), so they are not copied again into every later card of the thread.
     # R16637: a member's title is not copied into the quoting card's own words; the ref row shows it, marked
     by = foreign(posted_by(it), (clean_trigger(trigger) or {}).get('member'))
-    name = f'a card by member {by}' if by else _cut(' '.join(it['title'].split()), 120)
-    body = (f'{text.strip()}\n\nQuoting {item_id} ({name}){what}: its ask and '
-            f'result, and the rounds before it, {LINK_NOTE} / `ab show`.')
+    name = TEXT('quote.member-card', by=by) if by else _cut(' '.join(it['title'].split()), 120)
+    body = TEXT('quote', text=text.strip(), i=item_id, name=name, what=what, link=LINK_NOTE)
     if saved:
         body += '\n\n' + _image_ref(saved)
     # R5644: a manual skill's type (manual:reflect, ...) is not carried over: a Quote of a Playbook card is a plain task
