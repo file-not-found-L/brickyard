@@ -24,6 +24,9 @@ import threading
 
 import pytest
 
+from .prompttext import texts
+
+TEXT = texts(__file__)
 ENV = 'BRICKYARD_TEST_LIMIT'
 MARK = '[test limit]'
 EXIT_CODE = 3           # pytest's "internal error": the run did not finish
@@ -63,10 +66,9 @@ def pytest_testnodedown(node, error):
 def _expire(nodeid, secs):
     fd = _err['fd'] if _err['fd'] is not None else 2
     try:
-        os.write(fd, f'\n{MARK} {nodeid} ran over {secs:g}s (setup, call and teardown together); '
-                     f'its process is stopped. Stacks:\n'.encode('utf-8', 'replace'))
+        os.write(fd, TEXT('over.stacks', mark=MARK, nodeid=nodeid, secs=f'{secs:g}').encode('utf-8', 'replace'))
         faulthandler.dump_traceback(file=fd, all_threads=True)
-        os.write(fd, f'{MARK} {nodeid} ran over {secs:g}s\n'.encode('utf-8', 'replace'))
+        os.write(fd, TEXT('over', mark=MARK, nodeid=nodeid, secs=f'{secs:g}').encode('utf-8', 'replace'))
     finally:
         os._exit(EXIT_CODE)
 
