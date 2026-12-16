@@ -1826,7 +1826,7 @@ A decision later rounds must follow goes into the checklist item it binds or the
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== note fix
 Your own git worktree for /code/repo: /code/repo-wt-1 (branch fam/1, from master). Make every code change and commit there, never in /code/repo or another worktree. Use `git -C /code/repo-wt-1 …`. Do not merge: the daemon's merge queue does.
-This worktree has the commits of the branch whose merge failed (R77). Fix them here: `git -C /code/repo-wt-1 rebase master`; for each conflict edit the files, `git -C /code/repo-wt-1 add <file>`, `git -C /code/repo-wt-1 rebase --continue` (`--abort` starts over; git rerere replays resolutions it has seen); failed tests: fix and commit. Run the affected test files, then `ab done` (the queue lands this branch again).
+This worktree has the commits of the branch whose merge failed (R77). Fix them here, by the steps at the end of the card (`rebase --abort` starts over; git rerere replays resolutions it has seen).
 ========== worktree item=yes note=fix
 You are an instance of the workload `wl` (plan family `fam`), started by the <NAME> daemon for one card. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `python /code/abx.py ab --board "/b" --as wl`: always type that full form.
 
@@ -1854,7 +1854,7 @@ modify: yes (the user authorized …)
 Body that names {plan}, {item}, {ab} and {if plan}x{end}: none of it is a value to fill in.
 
 Your own git worktree for /code/repo: /code/repo-wt-1 (branch fam/1, from master). Make every code change and commit there, never in /code/repo or another worktree. Use `git -C /code/repo-wt-1 …`. Do not merge: the daemon's merge queue does.
-This worktree has the commits of the branch whose merge failed (R77). Fix them here: `git -C /code/repo-wt-1 rebase master`; for each conflict edit the files, `git -C /code/repo-wt-1 add <file>`, `git -C /code/repo-wt-1 rebase --continue` (`--abort` starts over; git rerere replays resolutions it has seen); failed tests: fix and commit. Run the affected test files, then `ab done` (the queue lands this branch again).
+This worktree has the commits of the branch whose merge failed (R77). Fix them here, by the steps at the end of the card (`rebase --abort` starts over; git rerere replays resolutions it has seen).
 
 ## Handing in the result
 Write it as one JSON object to a file in `_scratch` with your file-writing tool (no shell quoting), then `ab done <id> --fields-file <path>` (`wait` too). Keys, in this order:
@@ -1867,7 +1867,7 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== worktree successor note=fix
-sha256:111dc605d8e317aff1d32f8d310b1d94aa2376cb3e736a6bf2129ba3c9f0d525
+sha256:d598a6a23e7f84d355db05aefd802eab119cf54ae03fcf69654503046aa8ce48
 ========== note own
 Your own git worktree for /code/repo: /code/repo-wt-1 (branch fam/1, from master). Make every code change and commit there, never in /code/repo or another worktree. Use `git -C /code/repo-wt-1 …`. To land work: commit, `git -C /code/repo-wt-1 rebase master`, then `git -C /code/repo merge --ff-only fam/1` (if your rights allow it, else ask on the board). The daemon removes the worktree after you stop only if it is clean and merged.
 ========== worktree item=yes note=own

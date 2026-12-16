@@ -1974,7 +1974,7 @@ def base_item_text(info, res, branch):
             + _output_text(res, True) +
             f'怎么处理：在你自己的 worktree 里查原因。代码问题：修好、提交、ab done，修复分支合入后其余分支自动重排；'
             f'环境问题（如解释器缺包，实例里 pip install 会被拒）：用 ab post --to user --type unblock --parent <本卡> 把要装什么交给用户，'
-            f'再 ab wait <本卡> --on children（R14066-1：不发卡的 --on user 会被拒）；'
+            f'再 ab wait <本卡> --on children；'
             f'环境修好后 ab done 这张卡，队列就重试。仓库：{info["repo"]}，基线：{base}。')
     return title[:200], body
 

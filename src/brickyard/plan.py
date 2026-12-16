@@ -368,7 +368,7 @@ def warnings(plan_dir, p, budgets=True):
         if pr is not None:
             live, undated = pr
             if live > PROGRESS_BUDGET:
-                w.append(f'progress.md live {live // 1024}KB > {PROGRESS_BUDGET // 1024}KB: run `ab plan archive` (or /pln-end)')
+                w.append(f'progress.md live {live // 1024}KB > {PROGRESS_BUDGET // 1024}KB: run `ab plan archive`')
             if undated:
                 w.append(f'progress.md heading without a date: "## {undated[0][:40]}": add YYYY-MM-DD')
     return w

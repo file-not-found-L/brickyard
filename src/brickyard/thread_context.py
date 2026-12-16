@@ -342,7 +342,7 @@ SPLIT_NOTE = ('=== Making the plan (R8385): this card is authorized and Quotes {
               'result ends in numbered items to do and this card has no children for them yet, first apply what this card\'s own words add, drop or change, '
               'then post each item left as a card of its own (`ab post --to <workload> --parent <id> --title … '
               '--body … --touches <files it changes>`, the body the item as written; one that needs another '
-              'first: `--after <that card>`; items that change the same file are merged by the board); do '
+              'first: `--after <that card>`); do '
               'at most one yourself, then `ab wait <id> --on children` and sum them up. No numbered items: do it '
               'as the brief says.')
 # R8587 (R8573-3): the same, reading the checklist above (R8584's field) instead of the end of the result
@@ -352,8 +352,7 @@ SPLIT_NOTE_LIST = ('=== Making the plan (R8385): this card is authorized and Quo
                    'user first. Then post each to-do left (待办; in an old flat list every item) as a card of its '
                    'own, never an acceptance or limit (`ab post --to '
                    '<workload> --parent <id> --title … --body … --touches <files it changes>`, the body the item '
-                   'as written with its id; the board adds its acceptance and the limits (items that change the same file '
-                   'are merged by the board); one '
+                   'as written with its id; the board adds its acceptance and the limits; one '
                    'with `after <id>`: `--after <that item\'s card>` only if it cannot start without that card\'s '
                    'output, else post it now (R8929)); not the `dropped:` ones; do at most one '
                    'yourself, then `ab wait <id> --on children` and sum them up.')
@@ -382,10 +381,7 @@ PART_NOTE = ('=== One of several plans (R16623): the round the user authorized t
 ACCEPT_NOTE = ('=== When all its to-dos are done (R16517): before this card closes, check the plan against the user\'s '
                'acceptance and limits; the user judges after you. If this card\'s own words changed an acceptance or a '
                'limit, hand the changed list in as `checklist` + `dropped` with your first `ab wait`: that list is '
-               'then checked. One `unmet`: the card may not close; post what is still to do under it as a card (the '
-               'body starts `<acceptance id> | <what to do>`) and wait on children again; ask the user only when the '
-               'acceptance itself cannot be met and they would have to change it. What shows only once the plan is '
-               'live: `ab wait <id> --on restart:<proc> --resume --commit <sha>`, and check it then. ')
+               'then checked. What shows only once the plan is live: `ab wait <id> --on restart:<proc> --resume --commit <sha>`, and check it then. ')
 PART_ACCEPT = ('This card is one of several plans: check what its own to-dos serve and every limit its changes touch; '
                'one that needs the to-dos of another part is `unverified`, its evidence naming them; the authorized '
                'card checks the whole once every part is live. ')
@@ -431,7 +427,7 @@ def checklist_missing(it, items, text):
     if not lost:
         return ''
     return (f'leaves out {", ".join(lost)} of {src}\'s list (the nearest one this card builds on): list each '
-            'item still to do with its own id, or name it on the `dropped:` line with why (done by which card, '
+            'item still to do with its own id, or name it in `dropped` with why (done by which card, '
             'overturned by what)')
 
 

@@ -161,7 +161,9 @@ def _parser():
                         'or of another plan)')
     s.add_argument('--ref', action='append', default=[])
     s.add_argument('--urgent', action='store_true', help=argparse.SUPPRESS)   # R885: accepted, ignored (old briefs)
-    s.add_argument('--wait', action='store_true', help='you need the result to continue: the done wakes you (if the setup allows)')
+    s.add_argument('--wait', action='store_true',
+                   help='its done is told to you if you still run then; to pause your card until it is done: '
+                        '`ab wait <your card> --on after:<its id>`')
     s.add_argument('--type', help='item type, used by the router to pick a handler script')
     s.add_argument('--option', action='append', default=[], metavar='KEY|label|description',
                    help='an answer choice for a question to the user (repeat; the console shows buttons)')
@@ -209,7 +211,7 @@ def _parser():
     s.add_argument('id')
     s.add_argument('--on', action='append', required=True, metavar='WHAT',
                    help='restart:daemon | restart:console | child:<id> | after:<id> | merges:<n> | '
-                        'count:board|actions:<n> | children | user (repeatable, or comma-separated). merges:<n> '
+                        'count:board|actions:<n> | proc:<pid> | children | user (repeatable, or comma-separated). merges:<n> '
                         'is a recheck: it counts from your own branch\'s merge when it has one still to land '
                         '(R2577); a step after the merge is `ab done --after-merge` (R8198)')
     s.add_argument('--count-pattern', metavar='REGEX',
@@ -229,9 +231,7 @@ def _parser():
                    help='work is left to do once the conditions are met (e.g. re-measure after the restart): put '
                    'the item back to open with the result as the next step, instead of settling it done. With '
                    'restart:<proc> it needs --commit. A children / child: / after: wait always resumes (R601)')
-    s.add_argument('--settle', action='store_true',
-                   help='gone (R601), accepted and ignored: a children / child: / after: wait always comes back '
-                   'to a fresh instance, which writes the user the final answer')
+    s.add_argument('--settle', action='store_true', help=argparse.SUPPRESS)   # gone (R601), accepted, ignored
     s = sub.add_parser('wait-deadline', help='set the deadline of a card already waiting (R2353), counted from '
                        'when its wait began, e.g. 3d: past it, still unmet, the card goes back to open')
     s.add_argument('id')
@@ -317,7 +317,7 @@ def _parser():
     x.add_argument('--repo', help='the brickyard repo whose adapters/ to copy into (default: this install)')
     x.add_argument('--force', action='store_true', help='overwrite an existing adapter of that name')
     s = sub.add_parser('plan', help='plan files (R1519, R1521, R1536): '
-                       '`ab plan lint|archive|show|run|reflect|knowledge|init|adopt <plan_dir>` (docs/plan.md)', add_help=False)
+                       '`ab plan lint|archive|show|run|reflect|knowledge|prompts|init|adopt <plan_dir>` (docs/plan.md)', add_help=False)
     s.add_argument('rest', nargs=argparse.REMAINDER)
     s = sub.add_parser('precheck', help='R2222: a few-second check of your worktree before `ab done` / `ab wait`: '
                        'repo-wide guard tests, the tests for what changed, node --check on changed .js '
@@ -880,7 +880,7 @@ def _proc(a, who):
 
 _USER_WAIT_NO_CARD = (
     'not waiting: {id} posted no card to the user in this claim, so a `user` wait has nothing the user can see, '
-    'answer or end (R14066-1: such a card sat claimed for good, cse R1853). Post the card first, then wait on it: a '
+    'answer or end (R14066-1). Post the card first, then wait on it: a '
     'question (`ab post --to user --kind request --ref {id} --title "<one question>" --option …`, then `ab wait {id} '
     '--on after:<its id>`), or a step only the user can run (`ab post --to user --type unblock --parent {id} …`, '
     'then `ab wait {id} --on children`); then end your turn.')

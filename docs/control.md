@@ -166,9 +166,6 @@ console (R2668): there is no Queue section.
 5. **Cost & health**: board events, posts, and completions in the last 24h; lease expiries;
    live / ending / stale instances; tokens and $ summed from live statuses; open work addressed
    outside the spec; the cap and anything held back (no per-item-type count, R3026).
-   Wakes vs baseline, plan drop-outs, over-budget files, and tokens per type are
-   placeholders until runtime telemetry exists.
-
 ## Typical loop
 
 1. The user writes the Workloads table.

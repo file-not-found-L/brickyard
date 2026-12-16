@@ -10,4 +10,4 @@ if:
   - merge-queue
   - merge-fix
 ---
-This worktree has the commits of the branch whose merge failed ({fix-id}). Fix them here: `git -C {worktree} rebase {base}`; for each conflict edit the files, `git -C {worktree} add <file>`, `git -C {worktree} rebase --continue` (`--abort` starts over; git rerere replays resolutions it has seen); failed tests: fix and commit. Run the affected test files, then `ab done` (the queue lands this branch again).
+This worktree has the commits of the branch whose merge failed ({fix-id}). Fix them here, by the steps at the end of the card (`rebase --abort` starts over; git rerere replays resolutions it has seen).

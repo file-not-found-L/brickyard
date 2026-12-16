@@ -303,9 +303,7 @@ def nearest_text(plan_dir, it=None, text='', items=None):
             'one entry per anchor):' if rows else 'No existing entry is close: a new entry is the choice, if any.')
     lines = [head] + [f'  knowledge/{r["name"]}\t{r["title"]}\t[{r["score"]:.2f}: {" ".join(r["shared"][:5])}]'
                       for r in rows]
-    lines.append('Choose one: merge into an entry above / add a new entry / `--knowledge none`. Write only what a '
-                 'later worker will need that the code, its comments and the docs do not already say; none is a '
-                 'normal answer.')
+    lines.append('Choose one: merge into an entry above / add a new entry / no entry (`"knowledge": "none"`).')
     return '\n'.join(lines)
 
 

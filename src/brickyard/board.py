@@ -1108,7 +1108,7 @@ class Board:
             # R8198 (user, R8191): "wait for one merge, then go on" was a merges: gate, which is a recheck and
             # closes the card at once, so the next step was lost (R8181: R1489). A merge is not waited for any
             # more: done hands it to the merge queue, and a step for after the merge goes with the done.
-            raise BoardError('--resume with --on merges:<n> is gone (R8198): merges: only counts merges for a '
+            raise BoardError('--resume does not go with --on merges:<n> (R8198): merges: only counts merges for a '
                              'recheck. For a step that can run only once your branch is merged: `ab done <id> '
                              '--after-merge "<the step>" …`; the board posts it as a new card under this one when '
                              'the branch lands')

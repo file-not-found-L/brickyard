@@ -272,7 +272,7 @@ def test_nearest_shows_merge_candidates_by_what_was_learned(tmp_path, capsys):
     assert rows and rows[0]['name'] == 'brief-composition.md' and len(rows) <= knowhints.NEAR_TOP
     assert all(r['score'] >= knowhints.NEAR_MIN for r in rows)
     t = knowhints.nearest_text(plan, None, '开工说明 peer_brief 在 daemon/briefs.py 里拼出来')
-    assert 'knowledge/brief-composition.md' in t and '`--knowledge none`' in t and 'normal answer' in t
+    assert 'knowledge/brief-composition.md' in t and '`"knowledge": "none"`' in t
     assert 'No existing entry is close' in knowhints.nearest_text(plan, None, 'zebra quokka xylophone')
     assert knowhints.nearest_text(str(tmp_path / 'none'), None, 'x') == ''
     assert pl.knowledge_main(['near', plan, '--text', '开工说明 peer_brief 在 daemon/briefs.py 里拼出来']) == 0

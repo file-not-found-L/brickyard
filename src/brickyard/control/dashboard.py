@@ -216,9 +216,6 @@ def render(doc, view):
                                                    f' / {sum(1 for s in st if s["stale"])}'],
         ['tokens / $ reported by live instances (cumulative)', ', '.join(tele) or 'not reported'],
         ['open work addressed to workloads not in spec', cell(', '.join(stray), 80) if stray and view['spec']['found'] else '0'],
-        ['wakes per day vs baseline', '— (needs runtime telemetry)'],
-        ['plan drop-outs', '— (not tracked yet)'],
-        ['over-budget files', '— (not tracked yet)'],
     ]
     if view['policy']['max_total'] is not None:
         health.append(['AI instance cap', f'{sum(len(w["live"]) for w in view["workloads"] if (w["executor"] or "ai") == "ai")}'
