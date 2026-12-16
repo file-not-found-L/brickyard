@@ -185,7 +185,11 @@ def merge_record(commits, env=None, repair=False):
     branch ($AB_WORKTREE*, set by the daemon), which the merge queue lands later: {repo, base, branch, path,
     shas}. None when there is no worktree or no commit on it (the change is live already).
     `repair` (R16438): a repair card with nothing left beyond base (base has the change already) still hands its
-    branch in, with base's tip as the commit it landed as: the card it repairs has landed there."""
+    branch in, with base's tip as the commit it landed as: the card it repairs has landed there.
+    R17142: so does a card on a plan's branch, where nothing of its own does not mean live: what it speaks of is in
+    that branch, and the plan's landing gives the record the commit base has it as (Board.land_plan). Commits on its
+    branch that `commits` leaves out (they name another card, or git failed) are handed in."""
+    from .plans import plan_id
     env = os.environ if env is None else env
     path = (env.get('AB_WORKTREE') or '').strip()
     if not path:
@@ -194,9 +198,17 @@ def merge_record(commits, env=None, repair=False):
     shas = [sha for repo, cs in (commits or {}).items() if _key(repo) == mine for sha, _ in cs]
     landed = None
     if not shas:
-        if not repair or not _on_worktree(path, env) or branch_commits(env):
+        plan = plan_id(env.get('AB_WORKTREE_BASE'))
+        if not (repair or plan) or not _on_worktree(path, env):
             return None
-        landed = _git(path, 'rev-parse', env['AB_WORKTREE_BASE']).strip()
+        landed = _git(path, 'rev-parse', '--verify', '--quiet', env['AB_WORKTREE_BASE'], check=False).strip()
+        if not landed:          # the plan's branch is gone (landed or thrown away): nothing to wait for
+            return None
+        left = [sha for sha, _ in branch_commits(env)]
+        if left and not plan:
+            return None
+        if left:
+            shas, landed = left, None
     rec = {'repo': env.get('AB_WORKTREE_REPO') or path, 'base': env.get('AB_WORKTREE_BASE') or 'HEAD',
            'branch': env.get('AB_WORKTREE_BRANCH'), 'path': path, 'shas': shas}
     return dict(rec, landed=landed) if landed else rec

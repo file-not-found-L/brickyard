@@ -198,6 +198,37 @@ class PlanLandingTest(Base):
         m = self.item(a)['merge']
         self.assertEqual((m['base'], m['landed']), ('master', self.sha('master')))
 
+    def test_a_plan_card_without_commits_comes_back_once_the_landed_plan_is_loaded(self):
+        """R17142 (R16733): it waited on a restart with the plan branch's commit; the train rebased that commit away,
+        and with no merge record of its own the card was never told the new one."""
+        from brickyard.daemon import loaded
+        pid, parts = self.plan()
+        self.in_plan(pid, parts)
+        tip = self.sha(f'plan/{pid}')
+        wt = os.path.join(self.tmp.name, 'sum-up')
+        git('-C', self.repo, 'worktree', 'add', '-q', '-b', 'sum-up', wt, f'plan/{pid}')
+        env = {'AB_WORKTREE': wt, 'AB_WORKTREE_REPO': self.repo, 'AB_WORKTREE_BASE': f'plan/{pid}',
+               'AB_WORKTREE_BRANCH': 'sum-up'}
+        merge = gittrack.merge_record({}, env)
+        self.assertIsNotNone(merge, 'no merge record for a card without commits on a plan branch')
+        self.assertEqual((merge['base'], merge['shas'], merge['landed']), (f'plan/{pid}', [], tip))
+        commit(self.repo, 'other.txt', 'x\n')                           # master moved: the train rebases the plan
+        self.board.wait(pid, 'me', ['restart:daemon'], 'check it live', tip, resume=True, extra={'merge': merge})
+        landed = [e for e in self.acts(6) if e['action'] == 'plan_landed']
+        self.assertEqual([sorted(e['items']) for e in landed], [sorted([pid, *parts])])
+        live = self.sha('master')
+        self.assertNotEqual(live, tip)
+        m = self.item(pid)['merge']
+        self.assertEqual((m['state'], m['base'], m['landed']), ('merged', 'master', live))
+        self.assertEqual(self.item(pid)['state'], 'claimed')            # not before a restart loads it
+
+        def restarted(head):
+            self.board.resolve_restarts('daemon', self.now + 10 ** 6, loaded=lambda it: loaded.card_loaded(
+                it, {'head': head}, repo=self.repo))
+            return self.item(pid)['state']
+        self.assertEqual(restarted(self.master0), 'claimed')
+        self.assertEqual(restarted(live), 'open')
+
     def test_a_conflict_goes_to_one_card_that_lands_the_plan_from_master(self):
         pid, (a,) = self.plan(1)
         self.in_plan(pid, [a])

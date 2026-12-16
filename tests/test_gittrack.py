@@ -193,6 +193,40 @@ class GitTrackTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.item(rid)['merge']['branch'], 'w/1')
 
+    def test_a_card_without_commits_on_a_plan_branch_records_what_it_hands_over(self):
+        """R17142: nothing of its own is not live yet there. The plan card, a card waiting on a restart and one with
+        an --after-merge step wait for the plan's landing; any other card without a change still has no record."""
+        b = Board(self.board)
+        pid = b.post('request', 'w', 'user', 'the plan')['id']
+        parts = [b.post('request', 'w', 'user', f'part {n}', parent=pid)['id'] for n in range(4)]
+        self.git('checkout', '-q', '-b', f'plan/{pid}')
+        self.git('checkout', '-q', '-b', 'w/1')
+        self.env.update(AB_WORKTREE=self.repo, AB_WORKTREE_BASE=f'plan/{pid}', AB_WORKTREE_BRANCH='w/1')
+        tip = self.git('rev-parse', 'HEAD')
+
+        def hand_in(iid, *args):
+            self.assertEqual(self.ab('claim', iid)[0], 0)
+            code, out = self.ab(args[0], iid, *fields(self.board), *args[1:])
+            self.assertEqual(code, 0, out)
+            m = self.item(iid).get('merge')
+            return m and (m['state'], m['base'], m['shas'], m['landed'])
+        want = ('pending', f'plan/{pid}', [], tip)
+        self.assertIsNone(hand_in(parts[0], 'done'))
+        self.assertEqual(hand_in(parts[1], 'done', '--after-merge', 'look at it live'), want)
+        self.assertEqual(hand_in(parts[2], 'wait', '--on', 'restart:daemon', '--commit', tip), want)
+        self.assertEqual(hand_in(pid, 'done', '--force'), want)
+        # commits that name another card (or that git failed to list) are the branch's all the same
+        self.write('a.txt', 'two\n')
+        self.git('commit', '-qam', f'{parts[0]}: more')
+        env = {k: v for k, v in self.env.items() if k.startswith('AB_WORKTREE')}
+        m = gittrack.merge_record({}, env)
+        self.assertEqual((m['shas'], m.get('landed')), ([self.git('rev-parse', 'HEAD')], None))
+        # a plan branch that is gone: nothing left to wait for, and the hand-in does not fail
+        self.assertIsNone(gittrack.merge_record({}, dict(env, AB_WORKTREE_BASE='plan/R999')))
+        # a base that is no plan's: live already, as before
+        self.git('branch', 'trunk')
+        self.assertIsNone(gittrack.merge_record({}, dict(env, AB_WORKTREE_BASE='trunk')))
+
     def test_no_autocommit_and_no_repos(self):
         rid = Board(self.board).post('request', 'w', 'user', 'a')['id']
         self.ab('claim', rid)

@@ -26,6 +26,7 @@ from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError,
                     fields_text,
                     is_discuss, waiting_on)
 from .board_waits import _holds_card
+from .plans import plan_id
 from .thread_context import acceptance_problem, checked_frame, checklist_missing, early_todos, plan_frame
 
 REWRITE_HELP = ('R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); '
@@ -685,6 +686,8 @@ def main(argv=None):
             handed = not it0.get('repairs') or any(x.startswith(('restart:', 'merges:', 'count:')) for x in on)
             merge = gittrack.merge_record(extra.get('commits'),      # R8198: shown once the card closes
                                           repair=bool(mine and it0.get('repairs'))) if handed else None
+            if not (mine and _hands_over(it0, merge, on)):
+                merge = None
             _prompts_only(it0, merge)
             if merge:
                 extra = dict(extra, merge=merge)
@@ -732,10 +735,12 @@ def main(argv=None):
             extra = gittrack.at_done(it, autocommit_left=not a.no_autocommit,
                                      shared=gittrack.shared_repos(items, it)) if mine else {}
             merge = gittrack.merge_record(extra.get('commits'), repair=bool(mine and it.get('repairs')))     # R8198
+            step = (a.after_merge or '').strip()
+            if not (mine and (step or _hands_over(it, merge))):
+                merge = None
             _prompts_only(it, merge)
             if merge:
                 extra = dict(extra, merge=merge)
-            step = (a.after_merge or '').strip()
             if step and not merge:
                 raise BoardError('--after-merge: nothing of this item waits for the merge queue (no commit of it on '
                                  'your worktree branch), so the change is live already: do that step now, then '
@@ -895,6 +900,18 @@ def dependency_waits(on):
     --resume or --settle; --settle is now ignored.) restart: / merges: / user waits keep their defaults (done
     means live; a `user` wait is released back to open once answered)."""
     return [x for x in on if x == 'children' or x.startswith(('child:', 'after:'))]
+
+
+def _hands_over(it, merge, on=()):
+    """R17142: whether card `it`, handed in (waiting on `on`, or done), goes by its `merge` record. Always with
+    commits, and a repair. Without any, on a plan's branch: a card waiting on a restart (it needs the commit the plan
+    lands as), and the plan card once it delivers. Another card without a change (a question answered, a wait for its
+    children) has nothing that goes live with the plan, so nobody waits for the landing because of it."""
+    if not merge or merge['shas'] or it.get('repairs'):
+        return True
+    if any(x.startswith('restart:') for x in on):
+        return True
+    return it['id'] == plan_id(merge['base']) and (not on or any(x.startswith(('merges:', 'count:')) for x in on))
 
 
 def _prompts_only(it, merge):
