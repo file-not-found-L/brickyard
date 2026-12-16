@@ -70,8 +70,10 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from brickyard.procs import proc_ctime, proc_exe, same_process  # noqa: E402
+from brickyard.prompttext import texts  # noqa: E402
 from brickyard.runtime import Runtime, RuntimeError_, editor_env  # noqa: E402
 
+TEXT = texts(__file__)
 ABX = os.path.join(HERE, 'abx.py')
 CONFIG = os.path.join(HERE, 'config.toml')
 # R111 / R1305: there is no rules file. The start brief (briefs.py) is complete for headless instances, and
@@ -81,8 +83,7 @@ CONFIG = os.path.join(HERE, 'config.toml')
 # (brickyard.userprefs), one file for every family.
 def prefs_step():
     from brickyard import userprefs
-    return ("The user's preferences (lessons go into the plan's knowledge/, never ~/.claude memory): "
-            + userprefs.prefs_text())
+    return TEXT('preferences', prefs=userprefs.prefs_text())
 # R1169: where pln_pointer_arm.sh writes pln_registry/<id>. Since R1422 instances no longer arm, but the daemon
 # still clears what older instances (and interactive hand-off successors) armed.
 PLN_HOME = os.path.join(os.path.expanduser('~'), '.claude')
@@ -138,11 +139,8 @@ RESULT_TAIL = 400
 def write_rule(plan_dir=None):
     """The ways of calling tools that pass without an approval prompt (board R423: the user answered 11 repeated
     permission refusals with 'rewrite'). This is the full wording."""
-    scratch = f'`{_posix(os.path.join(plan_dir, "_scratch"))}`' if plan_dir else 'the plan folder\'s `_scratch`'
-    return ('Call tools so no approval is needed (nobody can approve; other forms are refused): each `ab`/`abx.py` '
-            'call is its own Bash command (no `&&`/`;`/`|`, no `cd …` or `VAR=…` in front); git as `git -C <dir> …`; '
-            'tests as `python -m pytest …` in Bash; change plan files with Edit, not a shell or script; temp files '
-            f'in {scratch}; no throw-away scripts or `python -c`.')
+    scratch = f'`{_posix(os.path.join(plan_dir, "_scratch"))}`' if plan_dir else TEXT('write-rule.scratch')
+    return TEXT('write-rule', scratch=scratch)
 
 
 def _posix(p):
