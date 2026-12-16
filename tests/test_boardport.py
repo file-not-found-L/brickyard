@@ -944,6 +944,11 @@ class MemberGapsAcceptanceTest(EndToEndBase):
         self.mrt.finish(inst)
         tick(self.fam, self.mrt, port=self.port, executor=True)
         self.assertTrue(self.items()[cid].get('waiting'))     # still running: the card keeps waiting
+        # R16747: another executor of alice's, on a machine where no such process is: not its wait to meet
+        from brickyard import members
+        two = members.add_machine(self.fdir, 'alice', 'two')
+        port2 = RemoteBoard(dict(self.port.cfg, token=two['token'], machine=two['id']), clock=_now)
+        self.assertEqual((list(self.port.proc_gates()), port2.proc_gates()), ([p.pid], {}))
         p.kill()
         p.wait()
         tick(self.fam, self.mrt, port=self.port, executor=True)

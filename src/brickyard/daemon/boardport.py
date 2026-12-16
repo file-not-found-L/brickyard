@@ -44,6 +44,7 @@ import json
 import os
 
 from ..board import Board, BoardError, Conflict, gates_met, plan_rechecks
+from ..board_base import machine_of
 from ..board_waits import WaitFacts
 from ..boardclient import inproc
 
@@ -191,10 +192,9 @@ class RemoteBoard:
         return out
 
     def here(self, inst):
-        """R16747: is `inst` (an instance in what the host sent, localized) this executor's, not one on another
-        machine of the same member? A host that names no machine has one executor per member."""
-        return not self.machine or inst in self._ours().values() \
-            or str(inst or '').startswith(f'm.{self.member}.{self.machine}-')
+        """R16747: is `inst` (an instance in what the host sent) this executor's, not one on another machine of the
+        same member? One that names no machine is from before executors had tokens, when there was one."""
+        return not self.machine or machine_of(inst) in (None, self.machine)
 
     @staticmethod
     def _loc(name, ours):
