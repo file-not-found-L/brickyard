@@ -3,6 +3,7 @@ anything, it only bounds an owner's token and says whether this computer's token
 import json
 import os
 import re
+import socket
 import sys
 import unittest
 import urllib.error
@@ -221,6 +222,26 @@ class TokenOnlyTest(ServerBase):
         }.items():
             code, res, _ = self.ask(**h)
             self.assertEqual((code, 'token' in res), (403, False), name)
+
+    def test_hand_over_reads_off_a_body(self):
+        """R17078: it replied and closed without waiting for the body: one that came in after that cost the client the
+        reply (WinError 10053), now and then. So at the close nothing of the request may be left unread."""
+        left, close = [], self.srv.shutdown_request
+
+        def shutdown_request(request):
+            left.append(request.recv(1))        # b'': all was read, up to the client's end of sending
+            close(request)
+        self.srv.shutdown_request = shutdown_request
+        body = b'{"x": "' + b'x' * (1 << 18) + b'"}'      # more than the server's read buffer takes in with the head
+        head = (f'POST {server.HAND_OVER} HTTP/1.1\r\nHost: {self.c.base[7:]}\r\nOrigin: {self.c.base}\r\n'
+                f'Sec-Fetch-Site: same-origin\r\nX-AB-UI: 1\r\nContent-Length: {len(body)}\r\n\r\n')
+        with socket.create_connection(self.srv.server_address) as s:
+            s.sendall(head.encode('ascii') + body)
+            s.shutdown(socket.SHUT_WR)
+            with s.makefile('rb') as f:
+                reply = f.read()
+        self.assertEqual(left, [b''])
+        self.assertEqual(json.loads(reply.split(b'\r\n\r\n')[1])['token'], self.tokens['this computer'])
 
     # ---------------------------------------------------------------- a page from before this rule
     def test_an_old_page_is_made_to_reload(self):

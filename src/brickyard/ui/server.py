@@ -871,7 +871,8 @@ def make_handler(fams):
             """POST /api/local_token (module doc)."""
             if not callers.may_hand_over(self.headers, self._peer()):
                 return self._refuse('this computer\'s token goes only to the console\'s own page opened on it')
-            self.close_connection = True          # no body is expected: none is read
+            self._read_off()                      # the page sends no body, another client may
+            self.close_connection = True
             self._send(200, {'ok': True, 'token': members.owner_token(fams.home.fdir)})
 
         def _still(self, who):
@@ -1232,9 +1233,10 @@ def make_handler(fams):
             return {'instance': inst, 'n': int(n), 'steps': steps}
 
         # ---------------------------------------------------------------- POST
-        def _refuse(self, msg, code=403):
-            """403 before the body was read. Read it off first (R1755): Windows resets a connection closed with
-            unread data, and the client gets WinError 10053 instead of this reply. Over MAX_BODY: not read."""
+        def _read_off(self):
+            """Read off a body nobody needs, before the reply (R1755, R17078): Windows resets a connection closed
+            before its whole body came in, and the client gets WinError 10053 instead of the reply. Over MAX_BODY:
+            not read."""
             try:
                 left = int(self.headers.get('Content-Length') or 0)
             except ValueError:
@@ -1244,6 +1246,10 @@ def make_handler(fams):
                 if not chunk:
                     break
                 left -= len(chunk)
+
+        def _refuse(self, msg, code=403):
+            """An error reply (403) before the body was read."""
+            self._read_off()
             self._err(code, msg)
 
         def _join(self, path, body):
