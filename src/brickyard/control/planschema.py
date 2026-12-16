@@ -19,11 +19,13 @@ v1, and an unknown version is reported once and not checked further.
 """
 import re
 
+from ..prompttext import texts
+
+TEXT = texts(__file__)
 VERSION = 'ab/v1'
 PREFIX = f'plan format ({VERSION}): '
 REQUIRED = ('goal',)
-RETIRED = {'next step': 'retired under the daemon: live state is `## Board state` in dashboard.md '
-                        '(`ab inbox --all`); remove the section'}
+RETIRED = {'next step': TEXT('retired.next-step')}
 KNOWN = REQUIRED + ('direction', 'workloads', 'current phase', 'phases', 'archived phases', 'decisions made') + tuple(RETIRED)
 _VER = re.compile(r'<!--\s*plan-format:\s*(\S+?)\s*-->', re.I)
 _H2 = re.compile(r'^##\s+(.+?)\s*#*\s*$')
@@ -113,8 +115,7 @@ def check(text):
     text = text or ''
     m = _VER.search(text)
     if m and m.group(1).lower() != VERSION:
-        return [f'plan format: task_plan.md declares {m.group(1)!r}; this brickyard knows only {VERSION}, '
-                'so the plan format is not checked']
+        return [TEXT('check.version', declared=f'{m.group(1)!r}', version=VERSION)]
     secs = _sections(text)
     errs = []
     seen = {}
@@ -122,15 +123,15 @@ def check(text):
         seen[name] = seen.get(name, 0) + 1
     for name in KNOWN:
         if seen.get(name, 0) > 1:
-            errs.append(f'`## {name.title()}` appears {seen[name]} times (only the first is read)')
+            errs.append(TEXT('check.twice', name=name.title(), n=seen[name]))
     for name in REQUIRED:
         if name not in seen:
-            errs.append(f'no `## {name.title()}` section')
+            errs.append(TEXT('check.missing', name=name.title()))
     first = {}
     for name, head, body in secs:
         first.setdefault(name, (head, body))
     if 'goal' in first and not _content(first['goal'][1]):
-        errs.append('`## Goal` is empty')
+        errs.append(TEXT('check.empty-goal'))
     # R13568: no line cap on `## Direction` (a cap cuts rules still in force; what stays is decided line by line)
     for name, why in RETIRED.items():
         if name in first:
