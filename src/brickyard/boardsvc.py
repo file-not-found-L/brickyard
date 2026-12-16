@@ -46,8 +46,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import board as board_mod, callers, hostrun, members, memberwork, reqroute
 from .board_base import BoardError, Worker
-
 from .boardview import TOOK_HEADER, VIEW_PATH, Views   # noqa: E402  R14993: the console's board views
+from .prompttext import texts
+
+TEXT = texts(__file__)
 
 ROUTES = frozenset(memberwork.ROUTES) | {memberwork.VERSION_PATH, VIEW_PATH}
 FORWARDED = 'X-AB-Forwarded'        # the console's mark: the way the request came in (reqroute.ROUTES)
@@ -127,7 +129,7 @@ def who(fdir, token, route, path=VIEW_PATH, body=None):
         if it['person'] == members.OWNER:
             raise members.MemberError('the owner\'s executor runs on the owner\'s computer, with its token', 403)
         if path not in memberwork.EXECUTOR_CALLS:
-            raise members.MemberError('not open to an executor: it only takes and hands in its member\'s cards', 403)
+            raise members.MemberError(TEXT('executor.not-open'), 403)
         return Worker(it['person'], it['id'])
     if path == '/api/member/call':
         raise members.MemberError('the board call is the owner\'s (owner token on this machine only)', 403)
@@ -202,9 +204,9 @@ class Service:
         """R16744: a call of an instance that works a member's card on this machine: hostrun.call, nothing else."""
         cred = None if route != 'local' else hostrun.identify(fdir, token)
         if not cred:
-            raise members.MemberError('not a live instance of this board', 401)
+            raise members.MemberError(TEXT('hostrun.not-live'), 401)
         if path != '/api/member/call':
-            raise members.MemberError('this token answers only `ab` calls', 403)
+            raise members.MemberError(TEXT('hostrun.only-ab'), 403)
         memberwork.check_api(body)
         with nullcontext() if memberwork.only_reads(path, body) else self.lock(fdir):     # R16669: as answer()
             return hostrun.call(memberwork._board(fdir), cred, body.get('method'), body.get('args') or [],

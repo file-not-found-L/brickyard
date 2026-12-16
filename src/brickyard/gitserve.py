@@ -301,14 +301,12 @@ def serve(h, fdir, family, which, tail, query, member, items_of, cooperate_on, s
             raise GitServeError(memberwork.NO_CODE, 403)
         allow = held_refs(items_of(), member)
         if not allow:
-            raise GitServeError('this executor holds no card on this board: nothing to push' if
-                                getattr(member, 'machine', None) else 'only the executor that holds a card pushes, '
-                                'with its own machine token (this is a device\'s token)', 403)
+            raise GitServeError(TEXT('push.no-card', machine=getattr(member, 'machine', None)), 403)
         hooks = hooks_dir(fdir)
     elif not cooperate_on:
-        raise GitServeError('cooperate is off on this board: the owner has to switch it on', 403)
+        raise GitServeError(TEXT('serve.off'), 403)
     if not slots.acquire(blocking=False):
-        raise GitServeError(f'the host serves {MAX_PROCS} git transfers at once already: try again in a minute', 503)
+        raise GitServeError(TEXT('serve.busy', n=MAX_PROCS), 503)
     try:
         if tail == '/info/refs' or svc == 'git-upload-pack':
             refresh(repo, base, ns)

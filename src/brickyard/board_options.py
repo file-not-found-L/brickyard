@@ -3,6 +3,9 @@ which re-exports every name. (Per-row answers went with the permission-denials c
 import re
 
 from .board_base import BoardError
+from .prompttext import texts
+
+TEXT = texts(__file__)
 
 
 def parse_option(spec):
@@ -11,7 +14,7 @@ def parse_option(spec):
     label, _, desc = rest.partition('|')
     key = key.strip()
     if not key:
-        raise BoardError(f'option {spec!r}: want KEY|label|description')
+        raise BoardError(TEXT('option.form', spec=repr(spec)))
     return {'key': key, 'label': label.strip() or key, 'desc': desc.strip()}
 
 
@@ -51,7 +54,7 @@ def option_answer(item, key, note=''):
     """The result text recorded when the user picks option `key` of `item`: 'KEY: label' (+ newline + note)."""
     opt = next((o for o in item.get('options') or [] if o['key'] == key), None)
     if opt is None:
-        raise BoardError(f'{item["id"]} has no option {key!r}')
+        raise BoardError(TEXT('option.none', id=item['id'], key=repr(key)))
     text = f'{opt["key"]}: {opt["label"]}'
     note = (note or '').strip()
     return text + ('\n' + note if note else '')

@@ -181,3 +181,33 @@ watch: [#item_text]
 怎么处理：简报里给你的工作树（下面写作 <wt>）已经带着这个分支的全部提交，不用再复制。在里面 `git -C <wt> rebase {base}`，冲突就改文件、`git -C <wt> add <文件>`、`git -C <wt> rebase --continue`；测试没过就修好再 commit；跑相关测试文件后 ab done，合并队列会再合并，合进去后工作树自动删掉。
 本卡和原卡共用一份合并记录（R16438）：你的分支合进去，原卡就同时记成已合并；取消本卡，原卡的改动就不合了。
 分支：{br}，worktree：{path}，实例：{name}（{id}）。
+
+@@ queue.waits
+class: interface
+watch: [#test_turn.__enter__]
+
+[test queue] another test run on this machine{if who} ({who}){end} has the cores; this one starts when it ends (R15512)
+
+@@ queue.waited
+class: interface
+watch: [#_waited_line]
+
+{nl}[test queue] waited {s}s for another test run on this machine (R15512)
+
+@@ regen.not-removed
+class: interface
+watch: [#regen_file, brickyard:src/brickyard/precheck.py#regenerate_stale]
+
+could not remove {f}: {why}
+
+@@ regen.not-written
+class: interface
+watch: [#regen_file, brickyard:src/brickyard/precheck.py#regenerate_stale]
+
+{cmd} did not write {f} (exit {rc}): {out}
+
+@@ regen.markers
+class: interface
+watch: [#regen_file, brickyard:src/brickyard/precheck.py#regenerate_stale]
+
+{f} still has conflict markers after {cmd}

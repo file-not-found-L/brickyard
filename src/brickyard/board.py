@@ -1009,7 +1009,7 @@ class Board:
                 fam = os.path.basename(os.path.dirname(self.root))
                 other = os.path.join(os.path.dirname(os.path.dirname(self.root)), org['family'], '_board')
                 if not os.path.isfile(os.path.join(other, 'board.jsonl')):
-                    raise BoardError(f'no board at {other}')
+                    raise BoardError(TEXT('result.no-board', path=other))
                 from .boardclient import peer_board     # R14986: through that family's board service
                 board, label, target, by = peer_board(other, clock=self.clock), f'{fam}:{item_id}', org['id'], fam
                 up_by = fam
@@ -1169,7 +1169,7 @@ class Board:
         def check(items):
             it = _get(items, item_id)
             if not (it['state'] == 'claimed' and it['waiting']):
-                raise BoardError(f'{item_id} is not waiting')
+                raise BoardError(TEXT('wait-deadline.not-waiting', id=item_id))
         return self.append({'op': 'wait_deadline', 'id': item_id, 'deadline_s': _positive(deadline_s), 'by': by},
                            check)
 

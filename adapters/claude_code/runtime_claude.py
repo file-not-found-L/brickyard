@@ -1259,7 +1259,7 @@ class ClaudeProtocol:
             sub = (event.get('request') or {}).get('subtype') or 'control'
             return [json.dumps({'type': 'control_response', 'response': {
                 'subtype': 'error', 'request_id': event['request_id'],
-                'error': f'no host: the brickyard resident supervisor does not answer {sub} requests'}})]
+                'error': TEXT('no-host', sub=sub)}})]
         return []
 
 

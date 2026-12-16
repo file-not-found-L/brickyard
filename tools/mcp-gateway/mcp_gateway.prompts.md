@@ -179,3 +179,15 @@ class: interface
 watch: [#Gateway.handle]
 
 method not found: {method}
+
+@@ backend.closed
+class: interface
+watch: [#Backend._read_until, #Gateway._handle_tools_call]
+
+backend {name} closed its output (dead)
+
+@@ backend.no-list
+class: interface
+watch: [#Backend.list_tools]
+
+tools/list failed: {why}

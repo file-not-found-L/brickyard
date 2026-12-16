@@ -5,6 +5,9 @@ came from gives nobody anything. The way in (reqroute.way_in) is used for two th
 - this computer's own token is handed only to a page opened at this computer (may_hand_over; R16611-11).
 """
 from . import members, reqroute
+from .prompttext import texts
+
+TEXT = texts(__file__)
 
 OWNER_REFUSED = ("the owner's token works at this computer and inside the owner's Tailscale network only, not over "
                  "the public address")
@@ -21,13 +24,13 @@ def identify(fdirs, token, route):
     """-> members.identify's {person, device, role, id, local} of `token` in the first of `fdirs` (an iterable of
     family dirs) that knows it. MemberError 401: no token or not a usable one; 403: refuse_owner_route."""
     if not token:
-        raise members.MemberError('this needs a token (Authorization: Bearer <token>)', 401)
+        raise members.MemberError(TEXT('no-token'), 401)
     refuse_owner_route(token, route)
     for d in fdirs:
         who = members.identify(d, token)
         if who:
             return who
-    raise members.MemberError('not a member of that board (unknown, expired or revoked token)', 401)
+    raise members.MemberError(TEXT('unknown-token'), 401)
 
 
 def may_hand_over(headers, peer):

@@ -18,8 +18,8 @@ from .thread_context import old_quote, thread_lines
 TEXT = texts(__file__)
 CTX_CHARS = 400
 # R10241-4: memberwork.TIMING's keys as `ab show` and the console's task view name them, in that order
-TIMING_LABELS = (('claim_wait_s', 'waited to be claimed'), ('pull_s', 'pull + worktree'),
-                 ('agent_s', 'agent until its ab done'), ('checks_s', 'done checks'), ('push_s', 'push'))
+TIMING_LABELS = (('claim_wait_s', TEXT('timing.claim')), ('pull_s', TEXT('timing.pull')),
+                 ('agent_s', TEXT('timing.agent')), ('checks_s', TEXT('timing.checks')), ('push_s', TEXT('timing.push')))
 
 
 def timing_text(t):

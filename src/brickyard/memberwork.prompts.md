@@ -1,4 +1,5 @@
 The words the host gives a member's instance over its API (memberwork.py). How this file is written: prompttext.py.
+`this host speaks api <n>` in api.other is matched by memberhome.API_REFUSED_RE (R10306-3): keep those words.
 
 @@ item.none
 class: interface
@@ -239,3 +240,9 @@ class: interface
 watch: [#resolve_restart]
 
 {id} is no longer in that wait
+
+@@ api.other
+class: interface
+watch: [#check_api, brickyard:src/brickyard/memberhome.py#API_REFUSED_RE]
+
+client api {got}, this host speaks api {api}: update brickyard on the machine that calls it (server version {version})

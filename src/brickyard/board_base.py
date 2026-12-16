@@ -178,7 +178,7 @@ def _positive(s):
 def _get(items, item_id):
     it = items.get(item_id)
     if it is None:
-        raise BoardError(f'no item {item_id}')
+        raise BoardError(TEXT('no-item', id=item_id))
     return it
 
 

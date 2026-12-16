@@ -21,3 +21,9 @@ class:
 watch: [#write_rule]
 
 Call tools so no approval is needed (nobody can approve; other forms are refused): each `ab`/`abx.py` call is its own Bash command (no `&&`/`;`/`|`, no `cd …` or `VAR=…` in front); git as `git -C <dir> …`; tests as `python -m pytest …` in Bash; change plan files with Edit, not a shell or script; temp files in {scratch}; no throw-away scripts or `python -c`.
+
+@@ no-host
+class: interface
+watch: [#ClaudeProtocol.replies]
+
+no host: the brickyard resident supervisor does not answer {sub} requests

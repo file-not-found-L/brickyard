@@ -35,6 +35,9 @@ import time
 
 from . import reqroute
 from .lock import FileLock, LockTimeout
+from .prompttext import texts
+
+TEXT = texts(__file__)
 
 NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,39}')
 TOKEN_PREFIX = 'abm_'
@@ -436,7 +439,7 @@ def _read_owner(path):
 def owner_token(fdir, create=True):
     """-> this family's owner token, made (once) when there is none and `create`; None when missing and not made."""
     if create and os.environ.get('AB_HOSTRUN'):     # R16744: an instance working a member's card (hostrun)
-        raise MemberError('this instance works a member\'s card: it has no owner token', 403)
+        raise MemberError(TEXT('owner-token.hostrun'), 403)
     path = owner_token_path(fdir)
     tok = _read_owner(path)
     if tok or not create:

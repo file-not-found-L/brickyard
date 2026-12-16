@@ -179,8 +179,7 @@ class test_turn:
             self.held = FileLock(self.path, timeout=0).__enter__()      # free: no wait, nothing said
         except LockTimeout:
             who = _read_who(self.path)
-            print(f'[test queue] another test run on this machine{" (" + who + ")" if who else ""} has the cores; '
-                  f'this one starts when it ends (R15512)', file=sys.stderr, flush=True)
+            print(TEXT('queue.waits', who=who), file=sys.stderr, flush=True)
             t0 = time.monotonic()
             self.held = FileLock(self.path, timeout=float('inf')).__enter__()
             self.waited = time.monotonic() - t0
@@ -211,7 +210,7 @@ def _read_who(path):
 
 
 def _waited_line(waited):
-    return f'\n[test queue] waited {waited:.0f}s for another test run on this machine (R15512)' if waited else ''
+    return TEXT('queue.waited', s=f'{waited:.0f}') if waited else ''
 
 
 def run_tests(cmd, cwd, timeout=TEST_TIMEOUT, env=None, limit=TEST_LIMIT):
@@ -700,15 +699,15 @@ def regen_file(path, f, cmd, keep=False):
             if os.path.exists(p):
                 os.remove(p)
         except OSError as e:
-            return f'could not remove {f}: {e}'
+            return TEXT('regen.not-removed', f=f, why=e)
     rc, out = run_tests(cmd, path, REGEN_TIMEOUT)      # its return code is not asked: only the file
     try:
         with open(p, encoding='utf-8', errors='replace') as fh:
             text = fh.read()
     except OSError:
-        return f'{" ".join(cmd)} did not write {f} (exit {rc}): {out[-500:]}'
+        return TEXT('regen.not-written', cmd=" ".join(cmd), f=f, rc=rc, out=out[-500:])
     if '\n<<<<<<< ' in '\n' + text:
-        return f'{f} still has conflict markers after {" ".join(cmd)}'
+        return TEXT('regen.markers', f=f, cmd=" ".join(cmd))
     return None
 
 

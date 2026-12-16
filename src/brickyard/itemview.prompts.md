@@ -175,3 +175,33 @@ class: interface
 watch: [#item_lines]
 
  (recommended)
+
+@@ timing.claim
+class: interface
+watch: [#TIMING_LABELS, #timing_text]
+
+waited to be claimed
+
+@@ timing.pull
+class: interface
+watch: [#TIMING_LABELS, #timing_text]
+
+pull + worktree
+
+@@ timing.agent
+class: interface
+watch: [#TIMING_LABELS, #timing_text]
+
+agent until its ab done
+
+@@ timing.checks
+class: interface
+watch: [#TIMING_LABELS, #timing_text]
+
+done checks
+
+@@ timing.push
+class: interface
+watch: [#TIMING_LABELS, #timing_text]
+
+push

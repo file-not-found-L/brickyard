@@ -258,7 +258,7 @@ class Backend:
         while True:
             line = self.proc.stdout.readline()
             if not line:
-                raise RuntimeError("backend %s closed its output (dead)" % self.name)
+                raise RuntimeError(TEXT("backend.closed", name=self.name))
             line = line.decode("utf-8", "replace").strip()
             if not line:
                 continue
@@ -355,7 +355,7 @@ class Backend:
             self._send(msg)
             resp = self._read_until(rid)
             if "error" in resp:
-                raise RuntimeError("tools/list failed: %s" % resp["error"])
+                raise RuntimeError(TEXT("backend.no-list", why=resp["error"]))
             res = resp.get("result") or {}
             tools.extend(res.get("tools") or [])
             cursor = res.get("nextCursor")

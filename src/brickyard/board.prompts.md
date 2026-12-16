@@ -432,3 +432,15 @@ watch: [#plan_rechecks, #Board.apply_rechecks, #Board._deliver_result]
 
 {card}（{title}）的原结果：
 {result}
+
+@@ result.no-board
+class: interface
+watch: [#Board._deliver_result]
+
+no board at {path}
+
+@@ wait-deadline.not-waiting
+class: interface
+watch: [#Board.wait_deadline]
+
+{id} is not waiting

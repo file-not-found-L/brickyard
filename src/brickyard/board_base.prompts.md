@@ -11,3 +11,9 @@ class: interface
 watch: [#_positive]
 
 need a positive duration (e.g. 5m, 40m, 2h), got {given}
+
+@@ no-item
+class: interface
+watch: [#_get]
+
+no item {id}

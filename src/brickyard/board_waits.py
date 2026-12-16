@@ -278,7 +278,8 @@ def dep_met(o, it, items, human=HUMAN):
 def dep_word(o, it, items):
     """R9554: how the dependency `o` (--after, after:, child:) of card `it` stands, for a pending entry or a progress
     line: its state, 'missing', 'awaiting merge' / 'merge failed' for a done card whose branch has not landed, or
-    (R16674) the plan whose landing `it` waits for."""
+    (R16674) the plan whose landing `it` waits for. Like MERGE_WORDS these are state words the program matches
+    (ui/views_tasks.py looks for `live once plan`), so they stay here, not in the text file."""
     if not o:
         return 'missing'
     am = awaiting_merge(o)
@@ -286,7 +287,7 @@ def dep_word(o, it, items):
         return MERGE_WORDS[am]
     pid = holds_outside(items, o, it) if o['state'] == 'done' or in_plan_branch(o) else None
     if pid:
-        return f'{"merged" if in_plan_branch(o) else "done"}, live once plan {pid} lands'
+        return f'{"merged" if in_plan_branch(o) else "done"}, live once plan {pid} lands'     # not-prompt: a mark
     return o['state']
 
 
