@@ -48,7 +48,9 @@ from .board_base import (  # noqa: F401
 from . import board_cycle
 from . import board_overlap as overlap
 from . import board_repair as repair
+from .prompttext import texts
 
+TEXT = texts(__file__)
 
 _LOG_SHARED = {}          # R15797: normcase(board.jsonl) -> (st_ino, bytes consumed, last bytes before that, events)
 _LOG_SHARED_LOCK = threading.Lock()
@@ -190,8 +192,7 @@ def _refuse_handed_off(items, instance, item_id):
         return
     for o in items.values():
         if o.get('poster') == instance and o.get('kind') == 'notice' and o.get('type') == 'handoff':
-            raise Conflict(f'{item_id}: instance {instance} has handed off ({o["id"]}) and may not claim or renew '
-                           f'any more; its successor goes on with the work')
+            raise Conflict(TEXT('handed-off', card=item_id, instance=instance, notice=o["id"]))
 
 
 class Board:
@@ -712,9 +713,9 @@ class Board:
         if kind in OLD_KINDS:
             raise BoardError(RENAMED)
         if kind not in KINDS:
-            raise BoardError(f'unknown kind {kind!r}; one of {", ".join(KINDS)}')
+            raise BoardError(TEXT('post.kind', kind=f'{kind!r}', kinds=", ".join(KINDS)))
         if not to or not title:
-            raise BoardError('post needs --to and --title')
+            raise BoardError(TEXT('post.missing'))
         ev = {'op': 'post', 'kind': kind, 'to': to, 'from': frm, 'title': title, 'body': body,
               'after': list(after), 'refs': list(refs), 'instance': instance,
               'type': type, 'wait': bool(wait)}
@@ -742,18 +743,18 @@ class Board:
         barred = bool(ev.get('assignee')) and not rules['can_code']
         if parent:
             if parent not in self.fold():
-                raise BoardError(f'no parent item {parent}')
+                raise BoardError(TEXT('post.no-parent', parent=parent))
             ev['parent'] = parent
         opts = [dict(o) for o in options or ()]
         if opts:
             keys = [o.get('key') for o in opts]
             if not all(keys) or len(set(keys)) != len(keys):
-                raise BoardError('options need distinct non-empty keys')
+                raise BoardError(TEXT('post.option-keys'))
             ev['options'] = [{'key': o['key'], 'label': o.get('label') or o['key'], 'desc': o.get('desc') or ''}
                              for o in opts]
         if recommend is not None:
             if recommend not in {o['key'] for o in ev.get('options', [])}:
-                raise BoardError(f'--recommend {recommend!r} is not one of the option keys')
+                raise BoardError(TEXT('post.recommend', key=f'{recommend!r}'))
             ev['recommend'] = recommend
         if needs_changes and kind == 'request' and to in HUMAN and frm not in HUMAN:
             ev['needs_changes'] = True    # R14079: dropped again below when it is asked for a Plan card
@@ -871,7 +872,7 @@ class Board:
         def check(items):
             it = _get(items, item_id)
             if it['state'] not in LIVE:
-                raise Conflict(f'{item_id} is {it["state"]}; authorize a live item (a finished one: a new task)')
+                raise Conflict(TEXT('grant.closed', card=item_id, state=it["state"]))
             if it.get('modify') is True or it.get('discuss'):   # R7652: Discuss only is never granted in place
                 raise _Already()
             if it.get('assignee') and not self._member_rules(it['assignee'])['can_code']:
@@ -891,18 +892,17 @@ class Board:
         def check(items):
             it = _get(items, item_id)
             if it['kind'] not in CLAIMABLE or it['to'] in HUMAN:
-                raise BoardError(f'{item_id} is not a card a worker takes; only those are assigned')
+                raise BoardError(TEXT('assign.kind', card=item_id))
             if it['state'] not in LIVE:
-                raise Conflict(f'{item_id} is {it["state"]}; only a live card is assigned')
+                raise Conflict(TEXT('assign.closed', card=item_id, state=it["state"]))
             if member and it.get('repairs'):      # R16438: its branch starts from one only this machine has
-                raise BoardError(f'{item_id} repairs the merge of {", ".join(it["repairs"])}: the failed branch is on '
-                                 f'the owner\'s machine, so it stays with the owner\'s daemon')
+                raise BoardError(TEXT('assign.repair', card=item_id, repaired=", ".join(it["repairs"])))
             own = (it.get('trigger') or {}).get('member')
             if own and own == it.get('assignee') and (member or None) != own:
                 # R9168 (the user, R9104): no taking over a member's own card; the owner posts a card of their own
-                raise Conflict(f'{item_id} is {own}\'s own card: it stays theirs (post your own card to do it here)')
+                raise Conflict(TEXT('assign.own', card=item_id, member=own))
             if it['state'] == 'claimed' and not it.get('waiting') and it.get('member') != (member or None):
-                raise Conflict(f'{item_id} is being worked by {it["instance"]}; assign it once that claim ends')
+                raise Conflict(TEXT('assign.worked', card=item_id, instance=it["instance"]))
         ev = {'op': 'assign', 'id': item_id, 'member': member or None, 'instance': instance}
         if member:                # R16744: this member's switches, as for a card they post
             rules = self._member_rules(member)
@@ -918,22 +918,21 @@ class Board:
         def check(items):
             it = _get(items, item_id)
             if it['kind'] not in CLAIMABLE:
-                raise BoardError(f'{item_id} is a {it["kind"]}; only {"/".join(sorted(CLAIMABLE))} can be claimed')
+                raise BoardError(TEXT('claim.kind', card=item_id, kind=it["kind"], kinds="/".join(sorted(CLAIMABLE))))
             if it['to'] not in (by, BROADCAST):
-                raise BoardError(f'{item_id} is addressed to {it["to"]}, not {by}')
+                raise BoardError(TEXT('claim.to', card=item_id, to=it["to"], by=by))
             if it['state'] != expect:
-                holder = f' by {it["by"]} ({it["instance"]})' if it['state'] == 'claimed' else ''
-                raise Conflict(f'{item_id} is {it["state"]}{holder}, expected {expect}')
+                holder = TEXT('claim.holder', by=it["by"], instance=it["instance"]) if it['state'] == 'claimed' else ''
+                raise Conflict(TEXT('claim.state', card=item_id, state=it["state"], holder=holder, expect=expect))
             if expect == 'claimed' and it['instance'] == instance:
-                raise Conflict(f'{item_id} already claimed by you')
+                raise Conflict(TEXT('claim.yours', card=item_id))
             if host_member(it):
                 # R16744: only the instance this machine starts for that member, with their rights (hostrun)
                 if (extra or {}).get('host_run') != host_member(it):
-                    raise Conflict(f'{item_id} is {it["assignee"]}\'s card, worked by the owner\'s computer for them: '
-                                   f'only the instance its daemon starts for {it["assignee"]} claims it')
+                    raise Conflict(TEXT('claim.host-run', card=item_id, member=it["assignee"]))
             elif it.get('assignee') and (extra or {}).get('member') != it['assignee']:
                 # R9168: each member runs their own cards on their own quota; nothing on this machine takes one
-                raise Conflict(f'{item_id} is {it["assignee"]}\'s card: only their runner claims it')
+                raise Conflict(TEXT('claim.member', card=item_id, member=it["assignee"]))
             _refuse_handed_off(items, instance, item_id)
         ev = dict(extra or {})
         ev.update({'op': 'claim', 'id': item_id, 'by': by, 'instance': instance, 'lease_s': lease_s})
@@ -943,31 +942,28 @@ class Board:
         def check(items):
             it = _get(items, item_id)
             if it['state'] in ('done', 'cancelled'):
-                raise Conflict(f'{item_id} is already {it["state"]}')
+                raise Conflict(TEXT('op.closed', card=item_id, state=it["state"]))
             if op in ('release', 'renew') and it['state'] != 'claimed':
-                raise Conflict(f'{item_id} is {it["state"]}, not claimed')
+                raise Conflict(TEXT('op.not-claimed', card=item_id, state=it["state"]))
             if op == 'renew':
                 _refuse_handed_off(items, instance, item_id)
             if op == 'done' and not force:
                 live = [c for c in it['children'] if items[c]['state'] in ('open', 'claimed')]
                 if live:
-                    raise Conflict(f'{item_id} has live child items ({", ".join(live)}); `ab wait {item_id} '
-                                   f'--on children --fields-file <path>` (what is left in explain) keeps it in Active until they are '
-                                   f'done; it then comes back to a fresh instance for the final answer (R601)')
+                    raise Conflict(TEXT('done.children', card=item_id, children=", ".join(live)))
                 fu = [o['id'] for o in followups(items, it) if o['state'] in LIVE and not o.get('parent')]
                 if fu:   # R1987: the task is done only once what it set off is done too
-                    raise Conflict(f'{item_id} has live follow-ups you posted for it ({", ".join(fu)}); `ab wait '
-                                   f'{item_id} ' + ' '.join(f'--on after:{x}' for x in fu) + ' --fields-file <path>` keeps '
-                                   f'it in Active until they are done (next time post them with --parent {item_id})')
+                    raise Conflict(TEXT('done.followups', card=item_id, followups=", ".join(fu),
+                                        gates=' '.join(f'--on after:{x}' for x in fu)))
             if op == 'wait' and it['state'] != 'claimed':
-                raise Conflict(f'{item_id} is {it["state"]}; claim it before `ab wait`')
+                raise Conflict(TEXT('wait.unclaimed', card=item_id, state=it["state"]))
             if op == 'wait':
                 board_cycle.refuse_wait(items, it, (extra or {}).get('on'), BoardError)
             if it.get('waiting') and op in ('done', 'wait'):
                 pass            # whoever holds the workload finishes a waiting item; its claimant may be gone
             elif not force and it['kind'] in CLAIMABLE and op != 'cancel':
                 if it['state'] != 'claimed' or it['instance'] != instance:
-                    raise Conflict(f'{item_id} is not claimed by this instance ({it["state"]}, {it["instance"]})')
+                    raise Conflict(TEXT('op.not-yours', card=item_id, state=it["state"], instance=it["instance"]))
         ev = {'op': op, 'id': item_id, 'instance': instance}
         ev.update(extra or {})
         out = self.append(ev, check)
@@ -1020,7 +1016,7 @@ class Board:
                 res = qualify_ids(res, fam, org['family'])   # R13077: its bare ids are cards of this board
             except Exception as ex:
                 import logging
-                logging.getLogger(__name__).warning('R3350: could not post %s result back to its origin: %s',
+                logging.getLogger(__name__).warning('R3350: could not post %s result back to its origin: %s',  # not-prompt: the log
                                                     item_id, ex)
                 return
         text = f'{label} {verb}: {res}'
@@ -1038,9 +1034,9 @@ class Board:
                     return                               # its holder carries it on
             items = board.fold()
             if target is not None and ((start.get('recheck') or {}).get('fired') or {}).get('card') == item_id:
-                text = f'复查 {target} 的结论（{label}）：{res}'
+                text = TEXT('result.recheck', target=target, label=label, result=res)
             elif target is not None:
-                text = f'{label} {verb}（结果在 {target} 上）: {res}'
+                text = TEXT('result.relayed', label=label, verb=verb, target=target, result=res)
             for root in sorted(r for r, why in host_tasks(items, start).items() if 'mention' not in why):
                 if root not in (target, item_id if board is self else None):
                     board.note(root, text, by=up_by, instance=instance if board is self else None, relay=label,
@@ -1049,7 +1045,7 @@ class Board:
             if board is self:
                 raise
             import logging
-            logging.getLogger(__name__).warning('R3350: could not post %s result back to its origin: %s',
+            logging.getLogger(__name__).warning('R3350: could not post %s result back to its origin: %s',  # not-prompt: the log
                                                 item_id, ex)
 
     def done(self, item_id, instance, result, force=False, extra=None):
@@ -1081,44 +1077,34 @@ class Board:
         on = [x.strip() for x in on if x and x.strip()]
         bad = [x for x in on if not WAIT_RE.match(x)]
         if not on or bad:
-            raise BoardError(f'--on takes restart:<proc> | child:<id> | after:<id> | merges:<n> | '
-                             f'count:board|actions:<n> | proc:<pid> | children | user (got {bad or on})')
+            raise BoardError(TEXT('wait.on', given=bad or on))
         if any(x.startswith('proc:') for x in on):
             resume = True       # R11199: a process ending leaves the card's work to finish (R630): back to open
         counts = [x for x in on if x.startswith('count:')]
         if counts or count_pattern:
             if len(counts) != 1:
-                raise BoardError('--count-pattern goes with exactly one --on count:<board|actions>:<n> '
-                                 f'(got {counts or "none"})')
+                raise BoardError(TEXT('wait.pattern-alone', given=counts or "none"))
             why = count_pattern_error(count_pattern)
             if why:
                 raise BoardError(why)
             if deadline_s is None:
-                raise BoardError('--on count:… needs --deadline <dur> (e.g. 3d): if the data never adds up the '
-                                 'card is released to a fresh instance that concludes from what was counted')
+                raise BoardError(TEXT('wait.count-deadline'))
             resume = True
         if deadline_s is None and any(x.startswith('merges:') for x in on):
             # R2353: a merges: wait written as "N merges or N days" with no deadline hung for days when merges
             # were rare (R2183, R2323): the days must be a real --deadline, so it is refused like count:.
-            raise BoardError('--on merges:<n> needs --deadline <dur> (e.g. 3d): merges can be rare, so without '
-                             'one the card can wait for weeks; at the deadline it goes back to open (R2353)')
+            raise BoardError(TEXT('wait.merges-deadline'))
         if any(x.startswith(RECHECK_GATES) for x in on) and any(_holds_card(x) for x in on):
             # R2388: a recheck gate closes the card as delivered and runs on as a monitor; a card that still
             # waits on other items or the user is not delivered yet, so the two do not go into one wait
-            raise BoardError('--on merges:/count: (a recheck: the card closes at once and the daemon posts a new '
-                             'card when the data is in) cannot sit next to children / child: / after: / user: wait '
-                             'on those first; when the card comes back, `ab wait` it on the recheck gate (R2388)')
+            raise BoardError(TEXT('wait.recheck-mixed'))
         if resume and any(x.startswith('merges:') for x in on):
             # R8198 (user, R8191): "wait for one merge, then go on" was a merges: gate, which is a recheck and
             # closes the card at once, so the next step was lost (R8181: R1489). A merge is not waited for any
             # more: done hands it to the merge queue, and a step for after the merge goes with the done.
-            raise BoardError('--resume does not go with --on merges:<n> (R8198): merges: only counts merges for a '
-                             'recheck. For a step that can run only once your branch is merged: `ab done <id> '
-                             '--after-merge "<the step>" …`; the board posts it as a new card under this one when '
-                             'the branch lands')
+            raise BoardError(TEXT('wait.resume-merges'))
         if resume and not commit and any(x.startswith('restart:') for x in on):
-            raise BoardError('--resume with --on restart:<proc> needs --commit <sha> (the change the restart must '
-                             'load), else any unrelated restart would wake it (R212)')
+            raise BoardError(TEXT('wait.resume-commit'))
         self._refuse_met_resume(item_id, instance, on, resume)
         ev = dict(extra or {})
         ev['on'] = on
@@ -1153,11 +1139,8 @@ class Board:
         if pending_waits(items, probe) or not _resumes(items, probe, w):
             return
         asked = woken_by_answers(items, w)
-        raise BoardError(
-            f'not waiting: {", ".join(on)} is already met, so this wait would put {item_id} back to open for a fresh '
-            f'instance while you go on with it too (two workers on one card, R8286). {item_id} stays yours: '
-            + (f'read the answers ({", ".join(f"`ab show {q}`" for q in asked)}) ' if asked else 'read their results ')
-            + 'and do the next step now, in this turn; then `ab done`, or `ab wait` on what is still pending.')
+        raise BoardError(TEXT('wait.met', on=", ".join(on), card=item_id, asked=asked,
+                              answers=", ".join(TEXT('wait.met.answer', question=q) for q in asked)))
 
     def ack_answers(self, item_id, instance):
         """R2988: the answers handed to this item (`delivered_to` it: a wait released or a card reopened with them,
@@ -1240,13 +1223,12 @@ class Board:
         try:
             c = settle(cause, plan, planned)
         except ValueError as e:
-            raise BoardError(f'not recorded: {e}') from None
+            raise BoardError(TEXT('cause.refused', why=e)) from None
 
         def check(items):
             it = _get(items, item_id)
             if it['state'] != 'claimed' or (instance and instance != AUTO and it.get('instance') != instance):
-                raise Conflict(f'{item_id} is not a card you are working on ({it["state"]}); its holder records '
-                               'its cause')
+                raise Conflict(TEXT('cause.not-yours', card=item_id, state=it["state"]))
         return self.append({'op': 'note', 'id': item_id, 'text': cause_text(c), 'by': by, 'instance': instance,
                             'cause': c}, check)
 
@@ -1374,8 +1356,7 @@ class Board:
                             lambda items, i=it['id'], t=w['t']: _still_waiting(items, i, t))
             except Conflict:
                 continue
-            self.note(it['id'], f'因到期放出 (wait deadline {_dur_text(dl)} reached; still unmet: {pend}). '
-                                f'由领取的实例用手头数据出结论，数据不够则说明原因或回问用户。', instance=AUTO)
+            self.note(it['id'], TEXT('wait.expired', after=_dur_text(dl), unmet=pend), instance=AUTO)
             n += 1
         return n
 
@@ -1398,10 +1379,8 @@ class Board:
             except Conflict:
                 continue
             why = m.get('reason') or ''
-            self.note(it['id'], f'这张卡的分支 {m.get("branch") or "?"} 已放弃合并（{why}），所以 '
-                                f'{", ".join(w["pending"])} 永远等不到，已放回 open。接手的实例：先查主分支上是否已有别的提交'
-                                f'做了同样的事（git log --grep、看代码），有就 done 并写明是哪个提交；没有就重做。'
-                                f'原等待结果：{w.get("note") or ""}', instance=AUTO)
+            self.note(it['id'], TEXT('wait.branch-dropped', branch=m.get("branch") or "?", why=why,
+                                     pending=", ".join(w["pending"]), note=w.get("note") or ""), instance=AUTO)
             out.append(it['id'])
         return out
 
@@ -1428,7 +1407,7 @@ class Board:
                                      'unfold': True}, lambda items, i=it['id']: _still_waiting(items, i))
                     except Conflict:
                         continue
-                    self.note(it['id'], f'{tgt["id"]}（这张卡并进去的那张）被取消了，这张退回自己做', instance=AUTO)
+                    self.note(it['id'], TEXT('settle.unfolded', target=tgt["id"]), instance=AUTO)
                     continue
                 # R3865: a plain `ab wait --on after:<q>` (no --resume) on a question to the user was closed as
                 # done the moment the user answered, the answer handed to nobody: an answer its workload has not
@@ -1452,13 +1431,10 @@ class Board:
                     except Conflict:
                         continue
                     dep = any(x == 'children' or x.startswith(('child:', 'after:')) for x in w['on'])
-                    gone = ''.join(f'\n（R3056：用户对 {q} 的回答已交给 {t} 接手，这里不要再按它做、也不要再问用户。）'
-                                   for q, t in taken.items())
+                    gone = ''.join(TEXT('settle.taken', question=q, taker=t) for q, t in taken.items())
                     # R6606: the wait result is not copied here any more (the user read it as the wait; the
                     # brief shows it once as `given`, and the done result adds to it)
-                    self.note(it['id'], f'{", ".join(w["on"])} 已满足，已放回，接着做（上次 wait 的结论见 given）' + gone + (
-                        '\n（R601：先读它们各自的结果；没有剩下的活也要把读到的结果和最终结论写给用户（只写 given 之外新增的），再 done）'
-                        if dep else ''), instance=AUTO)
+                    self.note(it['id'], TEXT('settle.met', on=", ".join(w["on"]), taken=gone, cards=dep), instance=AUTO)
                     continue
                 res = settled_result(it, items)
                 try:
@@ -1484,11 +1460,11 @@ class Board:
         gates = list(w['pending'])
         rec = {'on': gates, 't': w['t'], 'deadline_s': w.get('deadline_s'), 'count_pattern': w.get('count_pattern'),
                'instance': w.get('instance')}      # R2577: merges: counts from that instance's own merge
-        dl = f'或 {_dur_text(w["deadline_s"])} 到期' if w.get('deadline_s') else ''
+        dl = TEXT('delivered.deadline', after=_dur_text(w["deadline_s"])) if w.get('deadline_s') else ''
         if recheck_set(item_rounds(it)[-1]):      # R9109-3: the wait's recheck field
-            tail = f'（卡已关闭。复查 {", ".join(gates)} 由 daemon 接着数，控制台 Monitors 可见；够数{dl}时自动开一张新卡给新 worker 下结论。）'
+            tail = TEXT('delivered.recheck', gates=", ".join(gates), deadline=dl)
         else:                                      # R2735: a plain delivery wait, no recheck line: no recheck card
-            rec, tail = None, '（卡已关闭：已交付，结果里没有“复查:”行，不设复查。）'
+            rec, tail = None, TEXT('delivered.no-recheck')
         res = '\n'.join(x for x in (w.get('note'), tail) if x)
         try:
             self._owner_op('done', it['id'], AUTO, {'result': res, 'settled': True, 'recheck': rec,
@@ -1535,12 +1511,10 @@ class Board:
         step = (it.get('after_merge') or '').strip()
         if step and not (it.get('merge') or {}).get('followup'):
             from .membertext import inline, posted_by, result_marked     # R16637: a member's words in it say so
-            body = (f'{item_id} 的分支已合进主分支。交卡时写明合并后要做的事：\n{step}\n\n'
-                    f'照这件事做完再 done。本卡是 {item_id} 的子卡，结论会自动贴回 {item_id}。\n\n'
-                    f'{item_id}（{inline(it.get("title"), posted_by(it)) or ""}）的结果：\n'
-                    f'{result_marked(it.get("result"), it, self.fold()) or ""}')
+            body = TEXT('after-merge.body', card=item_id, step=step, title=inline(it.get("title"), posted_by(it)) or "",
+                        result=result_marked(it.get("result"), it, self.fold()) or "")
             new = self.post('request', it.get('by') or it['to'], 'daemon',
-                            f'合并后 {item_id}: {step}'[:200], body, refs=[item_id], parent=item_id,
+                            TEXT('after-merge.title', card=item_id, step=step)[:200], body, refs=[item_id], parent=item_id,
                             assignee=host_member(it),      # R16744: what a member's card left to do stays theirs
                             modify=carried_modify(it))['id']
         return new
@@ -1577,22 +1551,21 @@ class Board:
         mark_merge is the daemon's. Marks its merge 'dropped' (no longer awaiting; no --after-merge card) and
         notes why, who, and the card that superseded it. -> the merge event."""
         if not (reason or '').strip():
-            raise BoardError('ab merge drop needs --reason: why this branch will not be merged')
+            raise BoardError(TEXT('drop.reason'))
         sup = (superseded_by or '').strip() or None
 
         def check(items):
             it = _get(items, item_id)
             st = (it.get('merge') or {}).get('state')
             if not merge_tracked(it) or st not in ('pending', 'failed'):     # R12137: a waiting card's too
-                raise Conflict(f'{item_id} is not awaiting a merge'
-                               + (f' (its merge is {st})' if st and it['state'] == 'done' else ''))
+                raise Conflict(TEXT('drop.not-awaiting', card=item_id, known=st and it['state'] == 'done', state=st))
             if sup and sup not in items:
-                raise BoardError(f'--by {sup}: no such item')
+                raise BoardError(TEXT('drop.by', card=sup))
         ev = self.append({'op': 'merge', 'id': item_id, 'instance': instance, 'state': 'dropped',
                           'reason': reason.strip(), 'by': by, 'superseded_by': sup}, check)
         who = f'{by}（{instance}）' if instance and instance not in (by, AUTO) else (by or instance or '?')
-        self.note(item_id, f'不再等合并（分支 {(self.fold()[item_id]["merge"] or {}).get("branch") or "?"} 不合了）：'
-                           f'{reason.strip()}' + (f'；由 {sup} 取代' if sup else '') + f'；操作：{who}。', by, AUTO)
+        self.note(item_id, TEXT('drop.note', branch=(self.fold()[item_id]["merge"] or {}).get("branch") or "?",
+                                reason=reason.strip(), by=sup, who=who), by, AUTO)
         return ev
 
     def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None, own_start=None,
@@ -1648,22 +1621,22 @@ class Board:
         card is posted: the recheck is marked fired with why 'cancelled', and the card gets a note saying it was
         withdrawn, why and by whom. -> the cancel event."""
         if not (reason or '').strip():
-            raise BoardError('ab recheck cancel needs --reason: why the recheck no longer means anything')
+            raise BoardError(TEXT('recheck-cancel.reason'))
 
         def check(items):
             it = _get(items, item_id)
             r = it.get('recheck')
             if it['state'] != 'done' or not r:
-                raise BoardError(f'{item_id} has no recheck (only a closed card with a 复查/recheck gate has one)')
+                raise BoardError(TEXT('recheck-cancel.none', card=item_id))
             if r.get('fired'):
                 f = r['fired']
-                raise Conflict(f'{item_id}\'s recheck is already over: {f.get("why")}'
-                               + (f', see {f["card"]}' if f.get('card') else ''))
+                raise Conflict(TEXT('recheck-cancel.over', card=item_id, why=f.get("why"),
+                                    see=TEXT('recheck-cancel.over.see', card=f["card"]) if f.get('card') else ''))
         ev = self.append({'op': 'recheck_cancel', 'id': item_id, 'reason': reason.strip(), 'by': by,
                           'instance': instance}, check)
         who = f'{by}（{instance}）' if instance and instance != by else (by or instance or '?')
-        self.note(item_id, f'复查已撤（{", ".join(self.fold()[item_id]["recheck"]["on"])}）：{reason.strip()}；'
-                           f'撤的人：{who}。不再开复查卡。', by, AUTO)
+        self.note(item_id, TEXT('recheck-cancel.note', gates=", ".join(self.fold()[item_id]["recheck"]["on"]),
+                                reason=reason.strip(), who=who), by, AUTO)
         return ev
 
     def release(self, item_id, instance):
@@ -1720,7 +1693,7 @@ class Board:
             names = w and any(x == 'children' or x in {f'{k}:{q}' for q in answers or () for k in ('after', 'child')}
                               for x in w['on'])
             if not (it['state'] == 'claimed' and w and ('user' in w['on'] or names)):
-                raise Conflict(f'{item_id} is not a claimed item waiting on user')
+                raise Conflict(TEXT('wait.not-on-user', card=item_id))
             check_undelivered(items, answers, item_id, retake=retake)
         ev = {'op': 'release', 'id': item_id, 'instance': AUTO, 'drop_wait': True}
         if answers:
@@ -1891,8 +1864,7 @@ def plan_rechecks(items, now, facts, counted=True, default_deadline_s=None, meas
             # R12172 (R12085): the counted event never happened once, change live: nothing to judge, so the
             # daemon closes the recheck with a note instead of waking a worker to write "量不出来"
             plan.append({'id': it['id'], 'why': 'no_event',
-                         'note': f'复查到期（{_dur_text(dl)}）：{", ".join(g["on"] for g in counts)} 等的事件'
-                                 f'一次也没出现，没有可判断的数据，daemon 已直接结项，没有派人。'})
+                         'note': TEXT('recheck.no-event', after=_dur_text(dl), gates=", ".join(g["on"] for g in counts))})
             continue
         earlier, cur, seen = [], it, set()     # R12172 (R12126): recheck cards up this card's parent chain
         while cur and cur['id'] not in seen:
@@ -1900,37 +1872,24 @@ def plan_rechecks(items, now, facts, counted=True, default_deadline_s=None, meas
             if cur['id'] in recheck_cards:
                 earlier.append(cur['id'])
             cur = items.get(cur.get('parent'))
-        state = (f'到期（{_dur_text(dl)}）仍未够数：{", ".join(unmet)}，按已有的数下结论' if unmet
-                 else f'{", ".join(r["on"])} 已够数')
-        again = (f'\n这是第 {len(earlier) + 1} 次复查（前面的复查卡：{"、".join(reversed(earlier))}）。'
-                 f'若仍没达到，问题卡里还要写明：前几次各改了什么，这次是新找到的原因，还是同一个做法又漏了新的例子'
-                 f'（补写法、补名单那类）；是后者时推荐项不能是接着补。'
-                 if earlier else '')
+        state = (TEXT('recheck.expired', after=_dur_text(dl), unmet=", ".join(unmet)) if unmet
+                 else TEXT('recheck.counted', gates=", ".join(r["on"])))
+        again = (TEXT('recheck.again', n=len(earlier) + 1, earlier="、".join(reversed(earlier))) if earlier else '')
         m = measure(r, it['id']) if measure else None
         if m and not m.get('figures'):      # e.g. its branch never landed: nothing after the change to count
-            how = m['text'] + '量不出来就照实写。\n'
+            how = TEXT('recheck.how.no-figures', measured=m['text'])
         elif m:
-            how = ('改前改后的数 daemon 已按原结果的计数正则、同样长的时间窗，从所有族的看板和运行记录里数好'
-                   '（见下），直接拿它对照原结果“复查:”/“recheck:”那一行的预期下结论，不要再手数；只有你认为这个正则'
-                   '数错了东西时，才写明错在哪、再另数。\n' + m['text'] + '\n')
+            how = TEXT('recheck.how.figures', measured=m['text'])
         else:
-            how = ('daemon 没数出改前改后的数（这条复查是 merges: 门、没有计数正则，或记录读不到）：按下面原结果里“复查:”/“recheck:”那一行，'
-                   '从一手记录（所有族的 _board 看板日志和 _runtime/actions.jsonl、git log）数改前和改后各一次，'
-                   '两段时间一样长。\n')
-        body = (f'{it["id"]} 的改动早已交付，那张卡已关闭；这张卡是它留下的复查：{state}。\n' + how +
-                f'在本卡结果里写明三者之一：达到；没达到；量不出来（说明原因）。'
-                # R16481 (user): whatever the round, a missed target is the user's to decide, never the worker's
-                f'没达到时，不论第几次，都先问用户：不要自己改代码、回退，也不要发修复卡（只加测量的也算）；'
-                f'用 ab post --to user --kind request 发一张问题卡，写清差多少、原因查到哪一步（量到的还是猜的），'
-                f'选项写几种改法，以及退回那次提交、接受现状，并给出推荐；本卡等它的回答，用户选了才照选的做。'
-                f'同期有别的改动落地，前后对比只算初步。'
-                f'本卡是 {it["id"]} 的子卡，结论会自动贴回 {it["id"]}、让它对用户变回未读。{again}\n\n'
-                f'{it["id"]}（{inline(it.get("title"), posted_by(it)) or ""}）的原结果：\n'
-                f'{result_marked(it.get("result"), it, items) or ""}')     # R16637
+            how = TEXT('recheck.how.by-hand')
+        body = TEXT('recheck.body', card=it["id"], state=state, how=how, again=again,
+                    title=inline(it.get("title"), posted_by(it)) or "",
+                    result=result_marked(it.get("result"), it, items) or "")     # R16637
         # R3464 (user, R3466): the recheck card is a child of the card it checks, so its conclusion is
         # noted back on that card (done -> parent note) and, by R3386, makes it unread for the user again
         step = {'id': it['id'], 'why': why,
-                'post': {'to': it.get('by') or it['to'], 'title': f'复查 {it["id"]}: {inline(it.get("title"), posted_by(it)) or ""}'[:200],
+                'post': {'to': it.get('by') or it['to'], 'title': TEXT('recheck.title', card=it["id"],
+                                                                        title=inline(it.get("title"), posted_by(it)) or "")[:200],
                          'body': body, 'modify': carried_modify(it)}}   # R8894: as the card it checks
         if m and m.get('figures'):
             step['figures'] = m['figures']
