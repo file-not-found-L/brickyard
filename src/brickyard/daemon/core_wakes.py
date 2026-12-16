@@ -10,9 +10,12 @@ from ..control.common import iso
 from ..control.planupkeep import PLAN_QUESTION_TYPES
 from ..handoff import reserved_items
 from ..membertext import inline, mark, posted_by, result_by
+from ..prompttext import texts
 from . import console, procwatch
 from .core_lib import Parts, _looks_like_question, _reply_hint, _span, _user_pending, note_parts
 from .registry import TERMINAL, runtime_dir
+
+TEXT = texts(__file__)
 
 
 class WakeSteps:
@@ -138,24 +141,22 @@ class WakeSteps:
                     qline[len(lines)] = it['id']
                     ans = mark(ans, result_by(it), self.board.member or next(   # R16637: answered by a member
                         (r.get('host_run') for r in recs if r['id'] in takers), None))
-                    lines.append(f'reply: {it["id"]} ({it["title"]}) {verb}: {ans}'.rstrip(': ') + hint)
+                    lines.append(TEXT('wake.reply', id=it["id"], title=it["title"], verb=verb, ans=ans).rstrip(': ') + hint)
                     holders |= takers
                     replied.add(it['id'])
                 elif e['op'] == 'note' and it.get('from') == wl \
                         and it.get('to') in HUMAN and e.get('by') in HUMAN and it['state'] in ('open', 'claimed'):
                     # R561: the user answered a question to the user with a note instead of closing it
                     txt = " ".join((e.get("text") or "").split())
-                    hint = (' -- reads like a question/pushback, not a decision: answer it, do not treat the '
-                            'line as settled') if _looks_like_question(txt) else ''
-                    lines.append(f'user note {e["seq"]} on your question {it["id"]} ({it["title"]}): '
-                                 f'{txt[:300]}' + hint)
+                    hint = TEXT('wake.question-hint') if _looks_like_question(txt) else ''
+                    lines.append(TEXT('wake.note-on-question', seq=e["seq"], id=it["id"], title=it["title"],
+                                      text=txt[:300]) + hint)
                     holders |= self.asker(it, ours)
                 elif e['op'] == 'note' and it.get('by') == wl \
                         and any(n.get('seq') == e['seq'] for n in late_user_notes(it)):
                     # R532: the user added a note to an item an instance of ours already claimed
-                    lines.append(f'user note {e["seq"]} on {it["id"]} you hold ({it["title"]}): '
-                                 f'{" ".join((e.get("text") or "").split())[:300]} -- handle it; ab done/wait '
-                                 f'need "note {e["seq"]}: <what you did>" in explain')
+                    lines.append(TEXT('wake.note-on-held', seq=e["seq"], id=it["id"], title=it["title"],
+                                      text=" ".join((e.get("text") or "").split())[:300]))
                     if it.get('instance'):
                         holders.add(it['instance'])
             if not lines:
@@ -285,10 +286,8 @@ class WakeSteps:
             said = {'member': host} if host else {}
             ans = mark(ans, by, viewer)        # R16637: a member's answer or question says it is theirs
             qtitle = inline(q['title'], posted_by(q), viewer)
-            note = (f'The user {verb} {q["id"]} ({qtitle}), the question this item waited on, with:\n\n'
-                    f'{ans or "(none)"}\n\nContinue this item from that answer (do not ask it again); '
-                    f'`ab read {q["id"]}` and name {q["id"]} in your explain.'
-                    + (f' Note (R2904/R2994): {hint}.' if hint else ''))
+            note = TEXT('answer.note', verb=verb, id=q["id"], title=qtitle, which=TEXT('answer.waited-on'),
+                        ans=ans or TEXT('answer.none'), hint=hint)
             if not plan_q and not restart:
                 # R3865 (the user, R3855 A): the answer always goes back to the card that asked; no forward item.
                 # 1) a claimed card of this workload whose wait names the question: `user` (and the card is named),
@@ -328,13 +327,15 @@ class WakeSteps:
                         self.board.note(r['id'], note, by='daemon', instance='daemon', **said)
                     for x in also:   # R4799: the round's other answers ride on the same release
                         xa = mark((x.get('result') or x.get('reason') or '').strip(), result_by(x), viewer)
-                        self.board.note(ready[0]['id'], f'The user {"answered" if x["state"] == "done" else "cancelled"} '
-                                        f'{x["id"]} ({inline(x["title"], posted_by(x), viewer)}) with:\n\n{xa or "(none)"}\n\n'
-                                        f'Act on it with the rest; `ab read {x["id"]}`.', by='daemon', instance='daemon', **said)
+                        self.board.note(ready[0]['id'], TEXT(
+                            'answer.also', answered=x["state"] == "done", id=x["id"],
+                            title=inline(x["title"], posted_by(x), viewer), ans=xa or TEXT('answer.none')),
+                            by='daemon', instance='daemon', **said)
                         handled[x['id']] = 'resumed ' + ready[0]['id']
                     handled[q['id']] = 'resumed ' + ' '.join(r['id'] for r in ready)
                     self.log('orphan_reply', workload=wl, id=q['id'],
-                             reason='released ' + ', '.join(r['id'] for r in ready) + ' back to open with the answer')
+                             reason='released ' + ', '.join(r['id'] for r in ready) +
+                                    ' back to open with the answer')     # not-prompt: the log
                     continue
                 # 2) a card of this workload it names that is still to be done (open, or claimed without a wait,
                 # its holder gone: the lease returns it): the answer is noted on it and handed to it
@@ -357,8 +358,9 @@ class WakeSteps:
             if restart or (related and not pending and not needs_reply):
                 self.board.read(q['id'], wl)
                 handled[q['id']] = 'read'
-                why = 'a restart the daemon acts on' if restart else \
-                    'what it asked about is ' + ', '.join(f'{r["id"]} {r["state"]}' for r in related)
+                why = ('a restart the daemon acts on' if restart else     # not-prompt: the log
+                       'what it asked about is ' +     # not-prompt: the log
+                       ', '.join(f'{r["id"]} {r["state"]}' for r in related))
                 self.log('orphan_reply', workload=wl, id=q['id'], reason=f'marked read: {why}')
                 continue
             if not plan_q:
@@ -377,8 +379,7 @@ class WakeSteps:
                         handled[q['id']] = 'delivered'
                         self.log('orphan_reply', workload=wl, id=q['id'], reason=str(e))
                         continue
-                    self.board.note(card['id'], note.replace('the question this item waited on',
-                                                             'a question asked after this item was closed'),
+                    self.board.note(card['id'], note.replace(TEXT('answer.waited-on'), TEXT('answer.after-close')),
                                     by='daemon', instance='daemon', **said)
                     # R7096 A: an answer sent with Allow changes authorizes the card it was asked for; actions.answer
                     # cannot grant a card that was done at the time, so the daemon applies it once the card is live
@@ -391,17 +392,14 @@ class WakeSteps:
             # 4) R108 / R3865: the question hangs on no card of this workload (a plan-wide question, or one naming
             # nothing): the answer becomes a task card of its own (from the user, poster `daemon`), so the user
             # sees the worker's reply in its result
-            body = (f'The user {verb} {q["id"]} ({qtitle}) with:\n\n{ans or "(none)"}\n\nRead {q["id"]} '
-                    f'(`ab show {q["id"]}`) for what was asked. ' + (
-                        'It was a question reconcile asked about the whole plan. ' if plan_q else '') +
-                    'Act on the answer (or, if it is a question/pushback, answer it: explain and say what you '
-                    f'changed). Then `ab read {q["id"]}` and name {q["id"]} in your explain; this card is the '
-                    'user\'s, so write the answer itself in explain.' + (f'\n\nNote (R2904/R2994): {hint}.' if hint else ''))
+            body = TEXT('answer.card', verb=verb, id=q["id"], title=qtitle, ans=ans or TEXT('answer.none'), plan=plan_q,
+                        hint=hint)
             # R7652: an answer to a Discuss only card's question goes on as Discuss only (and so authorizes nothing)
             discuss = is_discuss(q) or self.discuss_of(related)
             try:
                 ev = self.board.post(
-                    'request', wl, HUMAN[0], f'你对 {q["id"]} 的回复：{inline(plain, by, viewer) or "(空)"}'[:200], body,
+                    'request', wl, HUMAN[0], TEXT('answer.card.title', id=q["id"],
+                                                  ans=inline(plain, by, viewer) or TEXT('answer.card.empty'))[:200], body,
                     refs=[q['id']], instance='daemon', hands_over=q['id'], discuss=discuss,
                     assignee=posted_by(q) if q.get('asks') else None,     # R16744: asked for a member's card
                     # R3556/R7096 A: an answer with Allow changes authorizes; else as the cards it names
@@ -488,8 +486,7 @@ class WakeSteps:
         registered = {e.get('pid') for d in alldocs for e in d['procs']}
         for pid in sorted(set(gates) - registered):   # a gate on a pid nobody registered: met once the pid is gone
             if table.alive(pid, None, None) is False and not self.holder_busy(gates[pid]):
-                met = self.board.resolve_proc(pid, f'进程 pid {pid} 已结束（{iso(self.now)} 发现；它没有用 '
-                                                   f'`ab proc add` 登记，没有运行时长和日志）。')
+                met = self.board.resolve_proc(pid, TEXT('proc.gone-unregistered', pid=pid, now=iso(self.now)))
                 self.log('proc_gate_met', pid=pid, id=','.join(met), reason=f'pid {pid} gone (not registered)')
         for d, e in docs:
             if table.alive(e.get('pid'), e.get('ctime'), e.get('exe')) is not False:
@@ -497,21 +494,21 @@ class WakeSteps:
             wl, inst = d['workload'], d['instance']
             label = e.get('label') or e.get('exe') or f'pid {e["pid"]}'
             started = e.get('ctime') or e.get('t')
-            ran = _span(self.now - started) if started else 'unknown'
+            ran = _span(self.now - started) if started else TEXT('proc.unknown')
             waiters = gates.get(e['pid']) or []
             if waiters:
                 if self.holder_busy(waiters):   # R8286: not back to open under an instance still in its turn
                     continue
                 tail = log_tail(e.get('log'))
                 met = self.board.resolve_proc(e['pid'], (
-                    f'长进程 `{label}`（pid {e["pid"]}）已结束：跑了 {ran}（自 {iso(started) if started else "?"}），'
-                    f'{iso(self.now)} 发现；守护进程不是它的父进程，不知道退出码。'
-                    + (f'\n命令：`{e["cmd"]}`' if e.get('cmd') else '')
-                    + (f'\n{e["log"]} 最后几行：\n```\n{tail}\n```' if tail else
-                       f'\n日志 {e["log"]} 为空或读不了。' if e.get('log') else '')))
+                    TEXT('proc.ended', label=label, pid=e["pid"], ran=ran, since=iso(started) if started else "?",
+                         now=iso(self.now))
+                    + (TEXT('proc.ended.cmd', cmd=e["cmd"]) if e.get('cmd') else '')
+                    + (TEXT('proc.ended.tail', log=e["log"], tail=tail) if tail else
+                       TEXT('proc.ended.no-tail', log=e["log"]) if e.get('log') else '')))
                 remove_proc(self.family_dir, wl, inst, e['pid'])
                 self.log('kept_proc_gone', workload=wl, instance=inst, pid=e['pid'], id=','.join(met),
-                         reason=f'{label}: proc:{e["pid"]} met, {", ".join(met)} back to open')
+                         reason=f'{label}: proc:{e["pid"]} met, {", ".join(met)} back to open')     # not-prompt: the log
                 continue
             # no card waits on it (any more: its card was closed first): the card to its workload, as before
             note = ''
@@ -519,42 +516,36 @@ class WakeSteps:
                 recent = [t for t in e.get('restarts') or () if self.now - t < RESTART_WINDOW]
                 why = None
                 if not e.get('cmd'):
-                    why = 'no command was recorded'
+                    why = TEXT('proc.restart.no-cmd')
                 elif len(recent) >= RESTART_MAX:
-                    why = f'it was already restarted {len(recent)} times in the last {_span(RESTART_WINDOW)}'
+                    why = TEXT('proc.restart.too-often', n=len(recent), window=_span(RESTART_WINDOW))
                 else:
                     try:
                         pid = spawn_detached(e['cmd'], e.get('cwd'), e.get('log'))
                     except (OSError, ValueError) as x:
-                        why = f'running `{e["cmd"]}` failed: {x}'
+                        why = TEXT('proc.restart.failed', cmd=e["cmd"], error=x)
                     else:
                         remove_proc(self.family_dir, wl, inst, e['pid'])
                         add_proc(self.family_dir, wl, inst, pid, e.get('label'), e['cmd'], now=self.now, keep=True,
                                  on_exit=RESTART, log=e.get('log'), cwd=e.get('cwd'), restarts=recent + [self.now])
                         self.log('kept_proc_restart', workload=wl, instance=inst, pid=pid,
                                  reason=f'{label}: pid {e["pid"]} gone, restarted as {pid} '
-                                        f'({len(recent) + 1}/{RESTART_MAX} this hour)')
+                                        f'({len(recent) + 1}/{RESTART_MAX} this hour)')     # not-prompt: the log
                         continue
-                note = (f'\n\nIt was registered with `--on-exit restart`, but the daemon did not restart it: {why}.'
-                        ' Fix the cause, then start it yourself and register it again.')
+                note = TEXT('proc.not-restarted', why=why)
             to = wl if e.get('on_exit') == RESTART else (e.get('on_exit') or wl)
             started = e.get('ctime') or e.get('t')
-            ran = _span(self.now - started) if started else 'unknown'
+            ran = _span(self.now - started) if started else TEXT('proc.unknown')
             tail = log_tail(e.get('log'))
-            log = (f'\n\nLast lines of {e["log"]}:\n```\n{tail}\n```' if tail
-                   else f'\n\nIts log {e["log"]} is empty or unreadable.' if e.get('log') else
-                   '\n\nNo log was registered (`ab proc add --keep --log <file>` next time).')
-            todo = ('Decide whether it should run again; if so, start it and register it again with '
-                    '`ab proc add --keep`.' if to in humans else
-                    'Find out why it stopped (its log, the command), start it again if it is still needed and '
-                    're-register it with `ab proc add --keep` (the same --on-exit / --log); if it needs the user '
-                    '(e.g. it stopped on purpose), ask them.')
+            log = (TEXT('proc.card.tail', log=e["log"], tail=tail) if tail
+                   else TEXT('proc.card.no-tail', log=e["log"]) if e.get('log') else
+                   TEXT('proc.card.no-log'))
+            todo = TEXT('proc.card.todo', user=to in humans)
             ev = self.board.post(
-                'request', to, 'daemon', f'long-running process stopped: {label}'[:200],
-                f'The long-running process `{label}` (pid {e["pid"]}, registered by {wl}/{inst} with '
-                f'`ab proc add --keep`) is no longer running. It ran {ran} (since {iso(started) if started else "?"}); '
-                f'noticed {iso(self.now)}. The daemon is not its parent, so the exit code is unknown.'
-                + (f'\n\nCommand: `{e["cmd"]}`' if e.get('cmd') else '') + note + log + f'\n\n{todo}',
+                'request', to, 'daemon', TEXT('proc.card.title', label=label)[:200],
+                TEXT('proc.card', label=label, pid=e["pid"], wl=wl, inst=inst, ran=ran,
+                     since=iso(started) if started else "?", now=iso(self.now))
+                + (TEXT('proc.card.cmd', cmd=e["cmd"]) if e.get('cmd') else '') + note + log + f'\n\n{todo}',
                 assignee=(self.reg.instances.get(inst) or {}).get('host_run'),      # R16744
                 modify=True)    # R8894: find why it stopped and fix it, as before (no value = allowed)
             remove_proc(self.family_dir, wl, inst, e['pid'])
