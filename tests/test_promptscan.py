@@ -27,6 +27,8 @@ def checkout(tmp, files, index):
 
 
 class Listed(unittest.TestCase):
+    maxDiff = None          # every name that is missing, not the first one
+
     def blocks(self, path):
         with open(os.path.join(ROOT, *path.split('/')), encoding='utf-8') as fh:
             return codemap.symbol_blocks(path, fh.read())
