@@ -294,8 +294,12 @@ set: the click authorizes it, R3556); while one is open it posts no second. `POS
     (`result_schema.validate`; a refusal names the JSON path, e.g. `basis[1].from`) and the brief's line for each
     field (`result_schema.brief_lines`, start-fields). Keys in order: `conclusion` (one line, ≤200), `explain`
     (shown as 阐述: what the user reads), `basis` (1-6 `{fact, from, overturns?}`: each fact with where it came
-    from; there is no separate sources field), `checklist` (`{id, what, after?}` objects since R9665; an older round may also hold where / why / done, shown as extra columns; a Plan
-    card), `dropped` (`{id, why}`), `changes`, `recheck`, `knowledge`. A `|` inside a cell is plain text. The old
+    from; there is no separate sources field), `checklist` (a Plan card: a tree, kept as a flat array, R16513: the user's
+    `acceptance` and `limit` items, each with `decided` (the user's words and their card) or an `open` question, and
+    `todo` items hung `under` one acceptance or `shared`, with `also`, `after`, `cause`; `result_schema._tree` checks
+    the links, `thread_context.early_todos` refuses new to-dos while a question is open; a card posted for a to-do
+    gets its acceptance and the limits added to its body, `causegate.frame_text`. A flat list from before has no
+    `kind` and is still shown and carried on), `dropped` (`{id, why}`), `changes`, `recheck`, `knowledge`. A `|` inside a cell is plain text. The old
     one-option-per-field form is still taken until R9299 removes it.
   - Stored: the round's fields dict on the done / wait event (`board_text.RESULT_FIELDS` = the schema's keys); the
     result text is only put together when shown whole (`fields_text`, for `ab show` and raw lines). An old text

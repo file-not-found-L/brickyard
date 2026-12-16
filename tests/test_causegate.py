@@ -177,20 +177,51 @@ class CauseGate(unittest.TestCase):
         self.b.record_cause(c, {'not_a_fix': 'a new button'}, 'w', INST)
         self.assertIsNone(self.reason(self.edit(self.code())))
 
+    def test_posted_todo_carries_its_acceptance_and_the_limits(self):
+        """R16513 (R16381-1): the board adds to a card posted for a plan's to-do the acceptance it serves and the
+        limits, with the user's words; not the other acceptance, and the to-do stays the card's item."""
+        from brickyard.board_text import asked_item, make_fields
+        p = self.b.post('request', 'w', 'user', 'plan', 'plan it', modify=False, discuss=True)['id']
+        self.b.claim(p, 'w', 'planner')
+        f = make_fields('plan', 'why', 'b', '')
+        acc = {'id': f'{p}-1', 'kind': 'acceptance', 'what': 'pushes the box', 'decided': [f'8 of 10 ({p})']}
+        f['checklist'] = [
+            acc, dict(acc, id=f'{p}-2', what='stops when stuck'),
+            {'id': f'{p}-3', 'kind': 'limit', 'what': 'no true poses, see src/brickyard/board.py', 'decided': [f'camera only ({p})']},
+            {'id': f'{p}-4', 'kind': 'todo', 'what': 'find the box', 'under': f'{p}-1', 'after': [], 'cause': {'not_a_fix': 'new'}},
+            {'id': f'{p}-5', 'kind': 'todo', 'what': 'set up', 'under': 'shared', 'after': [], 'cause': {'not_a_fix': 'new'}}]
+        self.b.done(p, 'planner', 'plan', extra={'fields': f})
+        a = self.b.post('request', 'w', 'user', 'go', f'Authorized.\n\nQuoting {p} (plan): …', refs=[p], modify=True)['id']
+        self.b.claim(a, 'w', 'splitter')
+        c = self.b.post('request', 'w', 'w', 'find', f'待办 {p}-4 | find the box', parent=a, modify=True)['id']
+        s = self.b.post('request', 'w', 'w', f'{p}-5 | set up', '', parent=a, modify=True)['id']
+        items = self.b.fold()
+        body = items[c]['body']
+        self.assertTrue(body.startswith(f'待办 {p}-4 | find the box\n\n'))
+        self.assertIn(f'限制 {p}-3 | no true poses, see src/brickyard/board.py\n  - camera only ({p})\n'
+                      f'验收 {p}-1 | pushes the box\n  - 8 of 10 ({p})', body)
+        self.assertNotIn(f'{p}-2', body)
+        self.assertEqual(items[c]['touches'], [])              # the limit's words name no file this card changes
+        self.assertEqual(asked_item(items[c])['id'], f'{p}-4')
+        self.assertEqual(causegate.planned_cause(items[c], items), (f'{p}-4', {'not_a_fix': 'new'}))
+        self.assertIn(f'验收 {p}-2', items[s]['body'])          # shared: every acceptance
+        self.assertEqual(asked_item(items[s])['id'], f'{p}-5')
+
     def test_checklist_item_needs_a_cause_of_one_form(self):
         from brickyard import result_schema
         from brickyard.board_text import checklist_text
         base = {'conclusion': 'c', 'explain': 'e', 'basis': [{'fact': 'f', 'from': 'R1'}], 'knowledge': 'none'}
-        item = {'id': 'R5-1', 'what': 'w'}
+        item = {'id': 'R5-1', 'kind': 'todo', 'what': 'w', 'under': 'R5-2'}
+        acc = {'id': 'R5-2', 'kind': 'acceptance', 'what': 'x', 'decided': ['y (R5)']}
         self.assertIn(('checklist[0].cause', 'is missing'),
-                      result_schema.validate(dict(base, checklist=[item])))
-        bad = result_schema.validate(dict(base, checklist=[dict(item, cause={'wrong': 'x'})]))
+                      result_schema.validate(dict(base, checklist=[item, acc])))
+        bad = result_schema.validate(dict(base, checklist=[dict(item, cause={'wrong': 'x'}), acc]))
         self.assertEqual(bad[0][0], 'checklist[0].cause')
         self.assertIn('repro', bad[0][1])
         self.assertNotIn('--', bad[0][1])
-        self.assertEqual(result_schema.validate(dict(base, checklist=[dict(item, cause=FIX)])), [])
-        self.assertEqual(result_schema.validate(dict(base, checklist=[dict(item, cause={'not_a_fix': 'n'})])), [])
-        t = checklist_text({'checklist': [dict(item, cause=FIX)], 'dropped': []})
+        self.assertEqual(result_schema.validate(dict(base, checklist=[dict(item, cause=FIX), acc])), [])
+        self.assertEqual(result_schema.validate(dict(base, checklist=[dict(item, cause={'not_a_fix': 'n'}), acc])), [])
+        t = checklist_text({'checklist': [dict(item, cause=FIX), acc], 'dropped': []})
         self.assertIn('原因：错的是哪个判断：' + FIX['wrong'], t)
 
     def test_ab_cause_command(self):

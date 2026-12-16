@@ -54,16 +54,12 @@ def clean(cause, names=True):
 # records the plan's cause with that output. Not failing: the plan's premise is gone, so the card does not
 # follow it: it finds the cause again and records its own five fields with `--not-reproduced "<what the repro
 # shows now>"`. A plan item that is not a fix gives no repro to run: the card states --not-a-fix itself.
-def planned_cause(it, items):
-    """-> (item id, cause) of the checklist item card `it` was posted for (board_text.asked_item), as the
-    nearest list that has it holds it: its parent's Quote chain (the authorized round that split the list, then
-    the rounds it quotes), then the card the id names; (None, None) when the item or its cause is not found."""
-    from .board_text import asked_item, item_rounds
+def plan_lists(it, items, iid):
+    """-> the checklists (nearest first) that hold item `iid`, for card `it` posted from a plan: those of its
+    parent's Quote chain (the authorized round that split the list, then the rounds it quotes), then of the card
+    the id names. Each as (the list's items, the item)."""
+    from .board_text import item_rounds
     from .thread_context import rounds
-    ask = asked_item(it)
-    if not ask:
-        return None, None
-    iid = ask['id']
     p = items.get(it.get('parent')) if it.get('parent') else None
     cands = ([p] + [o for o, how in rounds(p, items) if how == 'ref']) if p else []
     named = items.get(iid.rsplit('-', 1)[0])
@@ -72,11 +68,45 @@ def planned_cause(it, items):
     for o in cands:
         for f in reversed(item_rounds(o)):
             for c in f['checklist']:
-                if c.get('id') == iid and isinstance(c.get('cause'), dict):
-                    try:
-                        return iid, clean(c['cause'], names=False)
-                    except ValueError:
-                        return None, None
+                if c.get('id') == iid:
+                    yield f['checklist'], c
+
+
+def frame_text(it, items):
+    """R16513 (R16381-1: a posted card carries the acceptance its to-do hangs under) -> what Board.post adds to the
+    body of card `it`: the acceptance its to-dos serve (a shared one: every acceptance) and all limits, with the
+    user's words, so whoever works or reads the card sees what it must meet. '' when it names no item of a tree."""
+    from .board_text import asked_items, in_frame, item_text
+    want = {}
+    for ask in asked_items(it):
+        lst, c = next(plan_lists(it, items, ask['id']), (None, None))
+        if not c or not c.get('under'):
+            continue
+        serves = {c['under'], *(c.get('also') or ())}
+        for x in lst:
+            if in_frame(x) and (x['kind'] == 'limit' or x['id'] in serves or c['under'] == 'shared'):
+                want[x['id']] = x
+    if not want:
+        return ''
+    rows = [ln for k in ('limit', 'acceptance') for x in want.values() if x['kind'] == k for ln in item_text(x)]
+    return '\n\n这张卡为下面的验收而做，做法不能违背它们和限制（用户定的）：\n' + '\n'.join(rows)
+
+
+def planned_cause(it, items):
+    """-> (item id, cause) of the checklist item card `it` was posted for (board_text.asked_item), as the
+    nearest list that has it holds it: its parent's Quote chain (the authorized round that split the list, then
+    the rounds it quotes), then the card the id names; (None, None) when the item or its cause is not found."""
+    from .board_text import asked_item
+    ask = asked_item(it)
+    if not ask:
+        return None, None
+    iid = ask['id']
+    for _, c in plan_lists(it, items, iid):
+        if isinstance(c.get('cause'), dict):
+            try:
+                return iid, clean(c['cause'], names=False)
+            except ValueError:
+                return None, None
     return None, None
 
 

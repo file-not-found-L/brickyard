@@ -139,8 +139,8 @@ const resK = (kp, b) => kp ? fold(kp + '-' + b) : '';
 // Plain text an agent or the board wrote (a card's body, a cancel reason): markdown with the named cards' titles.
 function resMd(s, self) { return refTitles(md(s), self); }
 // R9109-4 (the user, R9109, authorized R9214): a result comes from the server as its rounds of fields, oldest first
-// (board_text.result_view / event_view): conclusion, explain, basis [{fact, from, overturns}], checklist [{id, what,
-// after} (an older round: also where, why, done)], dropped [{id, why}], changes, recheck, knowledge; `more` = text the board wrote around
+// (board_text.result_view / event_view): conclusion, explain, basis [{fact, from, overturns}], checklist (a tree: the user's
+// acceptance and limits, to-dos `under` them, R16513; an older round: flat {id, what, after})], dropped [{id, why}], changes, recheck, knowledge; `more` = text the board wrote around
 // them (a settled wait's header and child results); `item` = the checklist item a code card was posted for, on a
 // round with changes. The page draws them in that order and splits no text: the old text form (the [details]
 // block) is read on the Python side only (legacy_fields). Each block below the explain is folded (R8707) and keeps
@@ -185,12 +185,37 @@ function resItems(items, self, kp) {
     `<code>${esc(c.id)}</code>`, md(String(c.id || '').replace(/-\d+$/, '')), md(c.what || '') + resDecided(c, kp) + resCause(c, kp)].concat(
     old.map(k => md(c[k] || '')), [(c.after || []).map(a => `<code>${esc(a)}</code>`).join(', ')]))), self);
 }
+// R16513: a Plan card's checklist as a tree: the limits, each acceptance with its to-dos under it (none yet: said
+// so), then the shared preparation. A list from before it (no `kind`) is drawn as the flat table above.
+function resTree(items, self, kp) {
+  const row = (c, label) => `<b>${label}</b> <code>${esc(c.id)}</code> ${md(c.what || '')}`
+    + (c.also && c.also.length ? ` <span class="muted small">also for ${c.also.map(a => `<code>${esc(a)}</code>`).join(', ')}</span>` : '')
+    + (c.after && c.after.length ? ` <span class="muted small">after ${c.after.map(a => `<code>${esc(a)}</code>`).join(', ')}</span>` : '')
+    + (c.open ? `<div class="resopen">open question: ${md(c.open)}</div>` : '') + resDecided(c, kp) + resCause(c, kp);
+  const todos = ts => ts.length ? `<ul>${ts.map(t => `<li>${row(t, 'to-do')}</li>`).join('')}</ul>` : '';
+  const under = id => items.filter(t => t.kind === 'todo' && t.under === id);
+  const none = a => {
+    const by = items.filter(t => (t.also || []).includes(a.id));
+    return `<div class="muted small">${by.length ? 'served by ' + by.map(t => `<code>${esc(t.id)}</code>`).join(', ') : 'no to-do yet'}</div>`;
+  };
+  const shared = under('shared');
+  return refTitles('<ul class="restree">'
+    + items.filter(c => c.kind === 'limit').map(c => `<li>${row(c, 'limit')}</li>`).join('')
+    + items.filter(c => c.kind === 'acceptance').map(c => `<li>${row(c, 'acceptance')}${todos(under(c.id)) || none(c)}</li>`).join('')
+    + (shared.length ? `<li><b>shared</b>${todos(shared)}</li>` : '') + '</ul>', self);
+}
+function resCount(items) {
+  const n = k => items.filter(c => c.kind === k).length, open = items.filter(c => c.open).length;
+  return [[n('acceptance'), 'acceptance'], [n('limit'), 'limit'], [n('todo'), 'to-do'], [open, 'open']]
+    .filter(([k]) => k).map(([k, l]) => `${k} ${l}`).join(', ');
+}
 function resChecklist(r, self, kp) {
   const items = r.checklist || [], drops = r.dropped || [];
   if (!items.length && !drops.length) return '';
   const d = drops.length ? `<div>dropped: ${md(drops.map(x => (x.id ? x.id + ': ' : '') + (x.why || '')).join('; '))}</div>` : '';
-  return resBox('reschecklist', kp, 'list', `checklist${items.length ? ` (${items.length})` : ''}`,
-                (items.length ? resItems(items, self, kp) : '') + d);
+  const tree = items.some(c => c.kind);
+  return resBox('reschecklist', kp, 'list', `checklist${items.length ? ` (${tree ? resCount(items) : items.length})` : ''}`,
+                (!items.length ? '' : tree ? resTree(items, self, kp) : resItems(items, self, kp)) + d);
 }
 // R9109-4: a code card shows the checklist item it was posted for right above what it changed
 function resChanges(r, self, kp) {

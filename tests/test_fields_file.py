@@ -21,9 +21,12 @@ from brickyard.board_text import RESULT_FIELDS  # noqa: E402
 def good():
     return {'conclusion': '计划如此', 'explain': '这是阐述',
             'basis': [{'fact': '实测 30 分钟', 'from': 'R12'}, {'fact': '两处读同一份', 'from': 'R13'}],
-            'checklist': [{'id': 'R9-1', 'what': '把 a|b 两栏合并', 'cause': {'not_a_fix': '用户要的版面'}},
-                          {'id': 'R9-2', 'what': '左上角加按钮，点了出申请', 'after': ['R9-1'],
-                           'cause': {'not_a_fix': '新功能'}}],
+            'checklist': [{'id': 'R9-1', 'kind': 'todo', 'under': 'R9-3', 'what': '把 a|b 两栏合并',
+                           'cause': {'not_a_fix': '用户要的版面'}},
+                          {'id': 'R9-2', 'kind': 'todo', 'under': 'R9-3', 'what': '左上角加按钮，点了出申请',
+                           'after': ['R9-1'], 'cause': {'not_a_fix': '新功能'}},
+                          {'id': 'R9-3', 'kind': 'acceptance', 'what': '能在一页里看完并申请',
+                           'decided': ['一页看完（R439）']}],
             'dropped': [{'id': 'R8-3', 'why': '已做完'}],
             'changes': '', 'recheck': '', 'knowledge': 'none'}
 
@@ -88,22 +91,25 @@ class FieldsFileTests(unittest.TestCase):
 
     def test_decided_choices_are_kept_and_read_back(self):
         """R10083: the settled choices go one per `decided` entry, shown as indented lines under the item that
-        the text form reads back; a long what or entry is refused with where to move it."""
+        the text form reads back; a long what or entry is refused with where to move it. R16513: they stand on
+        the acceptance, its to-dos under it."""
         from brickyard.board_text import checklist_text, parse_checklist
         rid = self.card()
         d = good()
-        d['checklist'][0]['decided'] = ['帧距默认 0.1 秒（R439）', '总量不超过 20GB（R413）']
+        d['checklist'][2]['decided'] = ['帧距默认 0.1 秒（R439）', '总量不超过 20GB（R413）']
         rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file', self.file(d))
         self.assertEqual(rc, 0, out)
         f = Board(self.dir).fold()[rid]['fields']
-        self.assertEqual(f['checklist'][0]['decided'], ['帧距默认 0.1 秒（R439）', '总量不超过 20GB（R413）'])
+        self.assertEqual(f['checklist'][2]['decided'], ['帧距默认 0.1 秒（R439）', '总量不超过 20GB（R413）'])
         self.assertNotIn('decided', f['checklist'][1])
+        self.assertNotIn('after', f['checklist'][2])
         text = checklist_text(f)
-        self.assertIn('R9-1 | 把 a|b 两栏合并\n  - 帧距默认 0.1 秒（R439）\n  - 总量不超过 20GB（R413）\n'
-                      '  不是修错：用户要的版面\nR9-2', text)       # R12148-3: its cause, not read back as decided
+        self.assertIn('验收 R9-3 | 能在一页里看完并申请\n  - 帧距默认 0.1 秒（R439）\n  - 总量不超过 20GB（R413）\n'
+                      '  待办 R9-1 | 把 a|b 两栏合并\n    不是修错：用户要的版面\n  待办 R9-2', text)   # R12148-3: the cause
         items, _ = parse_checklist(text)
-        self.assertEqual(items[0]['decided'], f['checklist'][0]['decided'])
-        self.assertEqual(items[1]['id'], 'R9-2')
+        self.assertEqual(items[0]['decided'], f['checklist'][2]['decided'])
+        self.assertEqual([(i['id'], i['kind']) for i in items],
+                         [('R9-3', 'acceptance'), ('R9-1', 'todo'), ('R9-2', 'todo')])
         rid2 = self.card()
         d['checklist'][1]['what'] = '长' * 101
         rc, out = ab(self.dir, 'scripts', 's1', 'done', rid2, '--fields-file', self.file(d))
@@ -129,12 +135,71 @@ class FieldsFileTests(unittest.TestCase):
         d = good()
         d['checklist'][1]['after'] = ['R9-7']
         rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file', self.file(d))
-        self.assertIn('checklist[1].after[0] R9-7 is not an item of this checklist', out)
+        self.assertIn('checklist[1].after[0] R9-7 is not a to-do of this checklist', out)
         d = good()
         d['sources'] = 'a.py'
         rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file', self.file(d))
         self.assertIn('sources is no field of the result', out)
         self.assertEqual(Board(self.dir).fold()[rid]['state'], 'claimed')
+
+    def test_checklist_is_a_tree(self):
+        """R16513 (R16381-1): every to-do hangs under an acceptance of the list or is shared; the frame holds the
+        user's words with their card, or a question still open; a flat item (no kind) is refused."""
+        def why(*items):
+            return dict(result_schema.validate(dict(good(), checklist=list(items))))
+        nf = {'not_a_fix': 'n'}
+        acc = {'id': 'R9-1', 'kind': 'acceptance', 'what': 'a', 'decided': ['说过（R5）']}
+        acc2 = dict(acc, id='R9-2')
+        lim = {'id': 'R9-3', 'kind': 'limit', 'what': 'l', 'open': '能不能用？'}
+        todo = {'id': 'R9-4', 'kind': 'todo', 'what': 't', 'under': 'R9-1', 'cause': nf}
+        self.assertEqual(why(acc, acc2, lim, dict(todo, also=['R9-2']), dict(todo, id='R9-5', under='shared')), {})
+        self.assertEqual(why({'id': 'R9-1', 'what': 'flat', 'cause': nf})['checklist[0].kind'], 'is missing')
+        for bad, path in ((dict(todo, under='R9-3'), 'under'), (dict(todo, under='R9-8'), 'under'),
+                          (dict(todo, also=['R9-1']), 'also[0]'), (dict(todo, decided=['选 A（R5）']), 'decided'),
+                          (dict(todo, open='?'), 'open'), ({k: todo[k] for k in todo if k != 'under'}, 'under'),
+                          ({k: todo[k] for k in todo if k != 'cause'}, 'cause')):
+            self.assertEqual(list(why(acc, lim, bad)), [f'checklist[2].{path}'], bad)
+        self.assertEqual(list(why(dict(todo, under='shared'))), ['checklist[0].under'])     # nothing it prepares
+        self.assertIn('decided', why({'id': 'R9-1', 'kind': 'acceptance', 'what': 'mine'})['checklist[0]'])
+        self.assertEqual(list(why(dict(acc, decided=['我觉得']))), ['checklist[0].decided[0]'])
+        self.assertEqual(list(why(dict(acc, cause=nf))), ['checklist[0].cause'])
+
+    def test_tree_text_shows_gaps_shared_and_open(self):
+        from brickyard.board_text import checklist_text
+        acc = {'id': 'R9-1', 'kind': 'acceptance', 'what': '推开箱子', 'decided': ['10 次成 8 次（R5）']}
+        text = checklist_text({'dropped': [], 'checklist': [
+            {'id': 'R9-4', 'kind': 'todo', 'what': '搭环境', 'under': 'shared', 'after': []},
+            acc, dict(acc, id='R9-2', what='会停下'), dict(acc, id='R9-6', what='不伤人'),
+            {'id': 'R9-5', 'kind': 'todo', 'what': '认箱子', 'under': 'R9-1', 'also': ['R9-6'], 'after': ['R9-4']},
+            {'id': 'R9-3', 'kind': 'limit', 'what': '不用仿真真值', 'open': '相机能用几个？'}]})
+        self.assertEqual(text, '限制 R9-3 | 不用仿真真值\n  还没定：相机能用几个？\n'
+                               '验收 R9-1 | 推开箱子\n  - 10 次成 8 次（R5）\n  待办 R9-5 | 认箱子 | 也为 R9-6 | after R9-4\n'
+                               '验收 R9-2 | 会停下\n  - 10 次成 8 次（R5）\n  （还没有待办）\n'
+                               '验收 R9-6 | 不伤人\n  - 10 次成 8 次（R5）\n  （靠 R9-5）\n'
+                               '共用\n  待办 R9-4 | 搭环境\ndropped: none')
+
+    def test_no_new_todo_while_the_frame_is_open(self):
+        """R16513 (R16355-1): the frame first, then the details: a new to-do is refused while an acceptance or limit
+        has an open question; one carried on from the earlier list stays when the frame is reopened."""
+        a = self.card()
+        d = good()
+        d['checklist'][2]['open'] = '手机上也要吗？'
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', a, '--fields-file', self.file(d))
+        self.assertNotEqual(rc, 0)
+        self.assertIn('has new to-dos (R9-1, R9-2) while R9-3 still has an open question', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', a, '--fields-file', self.file(good()))
+        self.assertEqual(rc, 0, out)
+        b = Board(self.dir).post('request', 'scripts', 'user', 'more', instance='ui', discuss=True, refs=[a])['id']
+        ab(self.dir, 'scripts', 's1', 'claim', b)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', b, '--fields-file', self.file(d))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(Board(self.dir).fold()[b]['fields']['checklist'][2]['open'], '手机上也要吗？')
+
+    def test_explain_may_name_the_acceptance_but_not_retell_the_todos(self):
+        from brickyard.board_text import body_repeats_problem
+        lst = good()['checklist'] + [{'id': 'R9-4', 'kind': 'limit', 'what': '不能多开一个页面', 'open': '?'}]
+        self.assertEqual(body_repeats_problem('c', '- 能在一页里看完并申请\n- 不能多开一个页面', lst), '')
+        self.assertIn('to-do items again', body_repeats_problem('c', '- 把 a|b 两栏合并\n- 左上角加按钮，点了出申请', lst))
 
     def test_plan_card_needs_the_checklist_key(self):
         rid = self.card()

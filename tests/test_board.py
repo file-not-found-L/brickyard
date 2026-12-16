@@ -24,7 +24,13 @@ from brickyard.inbox import compute  # noqa: E402
 from brickyard.thread_context import checklist_missing, nearest_checklist  # noqa: E402
 
 FAKE = os.path.join(HERE, 'fake_agent.py')
-NF = {'not_a_fix': 'a test item'}      # R12148-3: the cause every handed-in checklist item carries
+NF = {'not_a_fix': 'a test item'}      # R12148-3: the cause every handed-in checklist to-do carries
+
+
+def tree(*todos):
+    """R16513: these to-dos under one acceptance, as a Plan card hands them in."""
+    return [dict(t, kind='todo', under='R9-9', cause=NF) for t in todos] + [
+        {'id': 'R9-9', 'kind': 'acceptance', 'what': 'works', 'decided': ['it works (R1)']}]
 
 
 def ab(board, wl, inst, *args, now=None):
@@ -639,15 +645,15 @@ class BoardTests(unittest.TestCase):
         self.assertIn('checklist is missing', out)
         self.assertIn('This field: - `"checklist"', out)
         rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *fields(
-            self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a', 'cause': NF}, {'id': 'R9-1', 'what': 'b', 'cause': NF}],
+            self.dir, **C, checklist=tree({'id': 'R9-1', 'what': 'a'}, {'id': 'R9-1', 'what': 'b'}),
             dropped=[]))
         self.assertNotEqual(rc, 0)
         self.assertIn('checklist[1].id R9-1 is listed twice', out)
-        ok = fields(self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a', 'cause': NF}], dropped=[])
+        ok = fields(self.dir, **C, checklist=tree({'id': 'R9-1', 'what': 'a'}), dropped=[])
         rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *ok)    # R12148: no once-refusal of a checklist
         self.assertEqual(rc, 0, out)
         it = Board(self.dir).fold()[pid]
-        self.assertEqual([c['id'] for c in it['fields']['checklist']], ['R9-1'])
+        self.assertEqual([c['id'] for c in it['fields']['checklist']], ['R9-1', 'R9-9'])
         self.assertIn('R9-1 | a', it['result'])
         _, did = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'plain')   # not a Plan card
         ab(self.dir, 'scripts', 's1', 'claim', did)
@@ -1058,8 +1064,8 @@ def checklist_fields(board, checklist=None, dropped=None):
 
 
 def items_of(text):
-    """The item objects of a list written in the `|` text form, each with a cause (R12148-3)."""
-    return [dict(c, cause=NF) for c in parse_checklist(text)[0]]
+    """The item objects of a list written in the `|` text form, as a tree (R16513), each with a cause (R12148-3)."""
+    return tree(*parse_checklist(text)[0])
 
 
 class ChecklistChainTests(unittest.TestCase):
@@ -1089,8 +1095,10 @@ class ChecklistChainTests(unittest.TestCase):
         b = self.plan('R8531: is one daemon too much?', refs=[q])
         items = Board(self.dir).fold()
         src, text = nearest_checklist(items[b], items)
-        self.assertEqual((src, text.replace('\n  不是修错：a test item', '')), (a, OLD))     # R12148-3: + causes
-        own = [{'id': 'R9-1', 'what': '成员状态改走缓存', 'cause': NF}]
+        self.assertEqual((src, text.replace('\n    不是修错：a test item', '')),      # R12148-3: + causes
+                         (a, '验收 R9-9 | works\n  - it works (R1)\n  ' + OLD.replace('\nR', '\n  待办 R')
+                          .replace('R8524-1 | 设', '待办 R8524-1 | 设')))
+        own = tree({'id': 'R9-1', 'what': '成员状态改走缓存'})
         rc, out = ab(self.dir, 'scripts', 's1', 'done', b, *C(self.dir, own, []))    # what R8531 did
         self.assertNotEqual(rc, 0)
         self.assertIn(f'leaves out R8524-1, R8524-2 of {a}', out)
@@ -1100,8 +1108,8 @@ class ChecklistChainTests(unittest.TestCase):
         fixed = ('R8524-2 | 左上角加 join 按钮，点了出申请\n'
                  'R9-1 | 成员状态改走缓存\n'
                  'dropped: R8524-1 已做完（R9）')
-        self.assertEqual(checklist_missing(items[b], items, fixed), '')
-        self.assertEqual(checklist_missing(items[b], items, 'none (都做完了：R8524-1、R8524-2)'), '')
+        self.assertEqual(checklist_missing(items[b], items, fixed + '；R9-9 不要了'), '')
+        self.assertEqual(checklist_missing(items[b], items, 'none (都做完了：R8524-1、R8524-2、R9-9)'), '')
         self.assertIn('R8524-2', checklist_missing(items[b], items, 'none (都做完了：R8524-1)'))
         rc, out = ab(self.dir, 'scripts', 's1', 'done', b, *C(self.dir, items_of(fixed),
                                                                [{'id': 'R8524-1', 'why': '已做完（R9）'}]))

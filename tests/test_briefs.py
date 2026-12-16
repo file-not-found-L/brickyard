@@ -220,9 +220,20 @@ class HeadlessMustTests(unittest.TestCase):
             self.assertIn('the question that keeps it claimed', other)
             self.assertNotIn("in your result's `explain` and hand it in", other)
 
-    def test_plan_checklist_holds_only_what_the_user_settled(self):   # R12670-1: no full plan, no own choices
+    def test_plan_asks_about_the_frame_before_the_details(self):
+        """R16513 (R16355-1): acceptance and limits first, to-dos after; a question is about the frame, not the how.
+        The old only test ("ask where the answer changes what to do") is gone."""
         b = self.item_brief('modify: discuss (talk it through)')
-        self.assertIn('only what the user has settled', b)
+        frame = b.index('1. The frame: the acceptance')
+        self.assertLess(frame, b.index('2. The to-dos, once nothing in the frame is open'))
+        self.assertIn('a question to the user is always about the frame, never about how to do it', b)
+        self.assertNotIn('ask the user questions where the answer changes what to do', b)
+        self.assertIn('`under`', b)
+        self.assertNotIn('The frame: the acceptance', self.item_brief('modify: yes (the user authorized it)'))
+
+    def test_plan_frame_holds_only_what_the_user_settled(self):   # R12670-1; R16491: the to-dos are the instance's
+        b = self.item_brief('modify: discuss (talk it through)')
+        self.assertIn('Its frame holds only what the user has settled or is asked', b)
         self.assertIn('may be partial or empty', b)
         self.assertIn('the card where the user said it', b)
         self.assertNotIn('everything still to do', b)

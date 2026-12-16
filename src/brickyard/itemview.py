@@ -62,7 +62,7 @@ def item_lines(it, items=None):
     if it.get('discuss'):                   # R7652 (board_base.is_discuss): before the plain `no`
         out.append('modify: discuss (Plan: the user set this card to planning on purpose; talk it through and '
                    'settle the direction; change nothing this family maintains, ask for no permission; write the '
-                   'settled plan in the result as numbered items to do)')   # R8385: was named Discuss only
+                   'plan as the checklist: the user\'s acceptance and limits, your to-dos under them)')   # R8385: was named Discuss only
     elif it.get('modify') is not None:      # R3556 (board.may_modify); no line = not stated (allowed, as before)
         out.append('modify: yes (the user authorized changing what this family maintains)' if it['modify'] else
                    'modify: no (not authorized to change what this family maintains: its code, runbooks, skills; '

@@ -25,7 +25,7 @@ from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError,
                     conclusion_problem, family_board, records_in_answer, split_family_id,
                     fields_text,
                     is_discuss, waiting_on)
-from .thread_context import checklist_missing
+from .thread_context import checklist_missing, early_todos
 
 REWRITE_HELP = ('R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); '
                 'the fields file then holds only what is new and the board puts the given text in front. Pass '
@@ -122,9 +122,11 @@ def _read_fields_file(b, a):
     f['recheck'], f['knowledge'] = ' '.join(f['recheck'].split()), ' '.join(f['knowledge'].split())
     f['basis'] = [dict({'fact': x['fact'].strip(), 'from': x['from'].strip()},
                        **({'overturns': x['overturns'].strip()} if x.get('overturns') else {})) for x in f['basis']]
-    f['checklist'] = [dict({k: c[k].strip() for k in ('id', 'what')}, after=list(c.get('after') or []),
+    f['checklist'] = [dict({k: c[k].strip() for k in ('id', 'kind', 'what', 'under', 'open') if c.get(k)},
                            **({'decided': [x.strip() for x in c['decided']]} if c.get('decided') else {}),
-                           cause=causegate.clean(c['cause'], names=False))     # R12148-3 (validate checked it)
+                           **({'also': list(c['also'])} if c.get('also') else {}),
+                           **({'after': list(c.get('after') or []),       # R12148-3 (validate checked the cause)
+                               'cause': causegate.clean(c['cause'], names=False)} if c['kind'] == 'todo' else {}))
                       for c in f['checklist']]
     f['dropped'] = [{'id': d['id'].strip(), 'why': d['why'].strip()} for d in f['dropped']]
     a.fields, a.conclusion, a.has_checklist = f, f['conclusion'], 'checklist' in data
@@ -577,6 +579,9 @@ def main(argv=None):
                     bad = checklist_missing(folded[a.id], folded, a.fields)
                     if bad:
                         raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R8586).')
+                    bad = early_todos(folded[a.id], folded, a.fields)
+                    if bad:
+                        raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R16513).')
                 labels, names = records_in_answer(a.conclusion + '\n' + answer, b.fold().get(a.id) or {})
                 if labels:
                     own = [k for k in labels if k != 'details']

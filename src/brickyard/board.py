@@ -681,6 +681,12 @@ class Board:
 
         def check(items):
             _check(items)
+            if parent and kind in CLAIMABLE and to not in HUMAN:    # R16513: a plan's to-do brings its acceptance
+                from .causegate import frame_text
+                frame = frame_text({'title': title, 'body': body, 'parent': parent}, items)
+                if frame:
+                    ev['body'] = (body or title).rstrip() + frame
+                    ev.setdefault('touches', [])     # the files are the poster's words' (above), not the frame's
             place(items)
 
         def _check(items):

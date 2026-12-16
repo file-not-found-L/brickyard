@@ -530,7 +530,7 @@ def conclusion_problem(text):
 _TOKEN = re.compile(r'[㐀-鿿]|[a-z0-9]+')
 _CLAUSE_END = re.compile(r'[，,。.：:；;！!？?\n]')
 _VERDICT = re.compile(r'^(.{1,8}?)[：:，,]')
-_LIST_HEAD = re.compile(r'^\s*(?:[-*]\s+|\d+[.)、]\s*|[一二三四五六七八九十]+、\s*)?[（(\[]?\s*(R\d+-\d+)')
+_LIST_HEAD = re.compile(r'^\s*(?:[-*]\s+|\d+[.)、]\s*|[一二三四五六七八九十]+、\s*)?(?:待办\s*)?[（(\[]?\s*(R\d+-\d+)')
 REPEAT_SHARE, REPEAT_MIN_PAIRS = 0.6, 6
 
 
@@ -566,6 +566,7 @@ def body_repeats_problem(conclusion, answer, checklist=''):
                     'right above it; start with what it does not say')
     ids, whats = [], []
     if isinstance(checklist, list):     # R9109-2: the item objects of a --fields-file
+        checklist = [c for c in checklist if not in_frame(c)]    # R16513: the acceptance is the user's to check
         ids = [c['id'] for c in checklist]
         whats = [_plain(c['what']) for c in checklist if len(_plain(c['what'])) >= 6]
     for ln in (checklist or '').splitlines() if isinstance(checklist, str) else ():
@@ -624,7 +625,15 @@ CHECKLIST_ID = re.compile(r'R\d+-\d+')
 _DROPPED = re.compile(r'^(?:dropped|去掉了)\s*[:：]\s*(.*)$', re.I)
 _AFTER = re.compile(r'^(?:after|在)\s*[:：]?\s*(.*?)(?:\s*之后)?$', re.I)
 _ITEM_MARK = re.compile(r'^\s*(?:[-*]\s+|\d+[.)、]\s*)?')      # a list marker in front of a line: ignored
+KIND_LABELS = {'acceptance': '验收', 'limit': '限制', 'todo': '待办'}    # R16513: the tree's lines in text form
+_KIND = re.compile(r'^(验收|限制|待办)\s*(?=R\d+-\d+\s*\|)')
 _DECIDED_LINE = re.compile(r'^\s+[-*]\s+')                   # R10083: an indented list line: a decided choice
+
+
+def in_frame(c):
+    """R16513: is checklist item `c` the user's part of the plan (an acceptance or a limit), not a to-do? An item of
+    a flat list from before the tree has no `kind`: a to-do."""
+    return c.get('kind') in ('acceptance', 'limit')
 
 
 def _after_part(parts):
@@ -649,9 +658,12 @@ def parse_checklist(text):
         if m:
             dropped = m.group(1).strip()
             continue
-        parts = [p.strip() for p in s.split('|')]
+        km = _KIND.match(s)         # R16513: a line of the tree, e.g. `待办 R9-3 | …`
+        parts = [p.strip() for p in (s[km.end():] if km else s).split('|')]
         if len(parts) >= 2 and CHECKLIST_ID.fullmatch(parts[0]) and parts[1]:
             items.append({'id': parts[0], 'what': parts[1], 'after': _after_part(parts) or []})
+            if km:
+                items[-1]['kind'] = next(k for k, v in KIND_LABELS.items() if v == km.group(1))
         elif items and s and _DECIDED_LINE.match(ln):
             items[-1].setdefault('decided', []).append(s)
     return items, dropped
@@ -736,7 +748,8 @@ def split_details(text):
 # the conclusion. A round stored before (text + [details] block, conclusion / basis / checklist on the event) is
 # turned into the same shape when read (legacy_fields: the one place the old text is split), the log unchanged.
 #   conclusion str | explain str (shown as 阐述) | basis [{fact, from, overturns?}] |
-#   checklist [{id, what, after: [ids], decided?: [str]}] (R9665, R10083; older rounds may hold where / why / done too) | dropped [{id, why}] | changes | recheck | knowledge str
+#   checklist [{id, kind, what, decided?, open?} of the frame, {id, kind: todo, what, under, also?, after, cause}]
+#   (R16513; before it flat {id, what, after, decided?}, older ones where / why / done too) | dropped [{id, why}] | changes | recheck | knowledge str
 # R9109-2: result_schema.json defines them (keys, order, checks); a test keeps this tuple equal to its keys.
 RESULT_FIELDS = ('conclusion', 'explain', 'basis', 'checklist', 'dropped', 'changes', 'recheck', 'knowledge')
 _LIST_FIELDS = ('basis', 'checklist', 'dropped')
@@ -819,12 +832,16 @@ def event_text(e, key='result'):
     return t
 
 
-def asked_item(it):
-    """R9109-4 -> the checklist item card `it` was posted for: the first `R<card>-<n> | …` item of its own text
-    (the body above a Quote block, else the title); None when it names none."""
+def asked_items(it):
+    """R9109-4 -> the checklist to-dos card `it` was posted for: the `R<card>-<n> | …` items of its own text (the
+    body above a Quote block, else the title); not the acceptance and limits written with them (R16513)."""
     own = (it.get('body') or '').split(QUOTE_MARK)[0].strip() or it.get('title') or ''
-    items = parse_checklist(own)[0]
-    return items[0] if items else None
+    return [c for c in parse_checklist(own)[0] if not in_frame(c)]
+
+
+def asked_item(it):
+    """The first of asked_items, or None."""
+    return next(iter(asked_items(it)), None)
 
 
 def _view(f, item, more=''):
@@ -877,22 +894,51 @@ def basis_text(f):
                      for b in f.get('basis') or () if (b.get('fact') or '').strip())
 
 
+def item_text(c):
+    """-> the lines of one checklist item in the `|` form. One stored before R9665 with where / why / done shows
+    them after its what, in brackets; R10083: its decided choices follow it, one indented `  - ` line each
+    (parse_checklist reads them back); R16513: its kind in front, an open question under it."""
+    old = '; '.join(f'{k}: {c[k]}' for k in ('where', 'why', 'done') if c.get(k))
+    label = KIND_LABELS.get(c.get('kind'))
+    lines = [(label + ' ' if label else '')
+             + ' | '.join([c.get('id', ''), c.get('what', '') + (f' ({old})' if old else '')]
+                          + (['也为 ' + ', '.join(c['also'])] if c.get('also') else [])
+                          + (['after ' + ', '.join(c['after'])] if c.get('after') else []))]
+    lines += ['  - ' + d for d in c.get('decided') or () if (d or '').strip()]
+    if c.get('open'):
+        lines.append('  还没定：' + c['open'])
+    cause = c.get('cause') if isinstance(c.get('cause'), dict) else {}
+    if cause.get('not_a_fix'):          # R12148-3: no list marker, so parse_checklist does not read it back
+        lines.append('  不是修错：' + cause['not_a_fix'])
+    elif cause:
+        from .causegate import FIX_KEYS
+        lines.append('  原因：' + '；'.join(f'{label}：{cause.get(k, "")}' for k, label in FIX_KEYS))
+    return lines
+
+
 def checklist_text(f):
-    """The checklist and dropped items of fields `f` in the `|` line form ('' when there are neither). An item
-    stored before R9665 with where / why / done shows them after its what, in brackets; R10083: its decided
-    choices follow it, one indented `  - ` line each (parse_checklist reads them back)."""
-    old = lambda c: '; '.join(f'{k}: {c[k]}' for k in ('where', 'why', 'done') if c.get(k))   # noqa: E731
-    lines = []
-    for c in f.get('checklist') or ():
-        lines.append(' | '.join([c.get('id', ''), c.get('what', '') + (f' ({old(c)})' if old(c) else '')]
-                                + (['after ' + ', '.join(c['after'])] if c.get('after') else [])))
-        lines += ['  - ' + d for d in c.get('decided') or () if (d or '').strip()]
-        cause = c.get('cause') if isinstance(c.get('cause'), dict) else {}
-        if cause.get('not_a_fix'):          # R12148-3: no list marker, so parse_checklist does not read it back
-            lines.append('  不是修错：' + cause['not_a_fix'])
-        elif cause:
-            from .causegate import FIX_KEYS
-            lines.append('  原因：' + '；'.join(f'{label}：{cause.get(k, "")}' for k, label in FIX_KEYS))
+    """The checklist and dropped items of fields `f` as text ('' when there are neither): the tree (R16513), the
+    limits first, then each acceptance with its to-dos indented under it (none yet: said so), then the shared
+    ones; items of a flat list from before it (no `kind`) one after the other, as they were."""
+    items, lines = list(f.get('checklist') or ()), []
+    for c in items:
+        if c.get('kind') == 'limit':
+            lines += item_text(c)
+    for c in items:
+        if c.get('kind') != 'acceptance':
+            continue
+        lines += item_text(c)
+        mine = [t for t in items if t.get('under') == c['id']]
+        lines += ['  ' + ln for t in mine for ln in item_text(t)]
+        if not mine:
+            by = [t['id'] for t in items if c['id'] in (t.get('also') or ())]
+            lines.append('  （靠 ' + ', '.join(by) + '）' if by else '  （还没有待办）')
+    shared = [t for t in items if t.get('under') == 'shared']
+    if shared:
+        lines += ['共用'] + ['  ' + ln for t in shared for ln in item_text(t)]
+    for c in items:
+        if not c.get('kind'):
+            lines += item_text(c)
     drops = f.get('dropped') or []
     if lines or drops:
         lines.append('dropped: ' + ('; '.join((d['id'] + ': ' if d.get('id') else '') + (d.get('why') or '')

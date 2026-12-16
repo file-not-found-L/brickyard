@@ -83,18 +83,66 @@ def validate(data):
     if out or not isinstance(data, dict):
         return out
     seen = set()
-    ids = {c['id'] for c in data.get('checklist') or ()}
+    todos = {c['id'] for c in data.get('checklist') or () if c['kind'] == 'todo'}
     for i, c in enumerate(data.get('checklist') or ()):
         if c['id'] in seen:
             out.append((f'checklist[{i}].id', f'{c["id"]} is listed twice'))
         seen.add(c['id'])
         for j, x in enumerate(c.get('after') or ()):
-            if x not in ids:
-                out.append((f'checklist[{i}].after[{j}]', f'{x} is not an item of this checklist'))
+            if x not in todos:
+                out.append((f'checklist[{i}].after[{j}]', f'{x} is not a to-do of this checklist'))
+        if c['kind'] != 'todo':
+            continue
+        if 'cause' not in c:
+            out.append((f'checklist[{i}].cause', 'is missing'))
+            continue
         try:                # R12148-3: the five fields of a fix, or not_a_fix alone (causegate's one form)
             causegate.clean(c.get('cause'), names=False)
         except ValueError as e:
             out.append((f'checklist[{i}].cause', str(e)))
+    return out + _tree(data.get('checklist') or ())
+
+
+# R16513 (plan items R16381-1 / R16355-1, the user's R16472 / R16491 / R16500): a checklist is a tree. The frame on
+# top is the user's acceptance and limits, each with the user's words (`decided`) or a question still open (`open`);
+# every to-do hangs `under` one acceptance, or is `shared` preparation. Kept flat with a parent id, so each item keeps
+# its id from round to round and a limit or an acceptance can be named like a to-do.
+SHARED = 'shared'
+_SAID_IN = re.compile(r'R\d+')
+
+
+def _tree(items):
+    out = []
+    acc = {c['id'] for c in items if c['kind'] == 'acceptance'}
+    for i, c in enumerate(items):
+        at = f'checklist[{i}]'
+        if c['kind'] != 'todo':
+            for k in ('under', 'also', 'after', 'cause'):
+                if k in c:
+                    out.append((f'{at}.{k}', f'goes only on a to-do; {c["id"]} is of kind {c["kind"]}'))
+            if not c.get('decided') and not c.get('open'):
+                out.append((at, f'{c["id"]} has neither `decided` (the user\'s own words, with their card) nor `open` '
+                                '(the question to the user): the frame holds what the user said or is asked'))
+            for j, d in enumerate(c.get('decided') or ()):
+                if not _SAID_IN.search(d):
+                    out.append((f'{at}.decided[{j}]', 'names no card where the user said it, e.g. `(R413)`'))
+            continue
+        for k in ('decided', 'open'):
+            if c.get(k):
+                out.append((f'{at}.{k}', 'goes on an acceptance or a limit, not on a to-do: what the user settled or '
+                                         'is asked is part of the frame'))
+        under = c.get('under')
+        if not under:
+            out.append((f'{at}.under', 'is missing: the acceptance this to-do serves, or "shared"'))
+        elif under == SHARED:
+            if not acc:
+                out.append((f'{at}.under', 'is "shared", but the list has no acceptance it prepares'))
+        elif under not in acc:
+            out.append((f'{at}.under', f'{under} is not an acceptance of this checklist'))
+        for j, x in enumerate(c.get('also') or ()):
+            if x not in acc or x == under or under == SHARED:
+                out.append((f'{at}.also[{j}]', f'{x} is not another acceptance of this checklist' if under != SHARED
+                            else 'a shared to-do serves every acceptance already'))
     return out
 
 

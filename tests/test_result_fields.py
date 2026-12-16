@@ -21,7 +21,9 @@ LIST = ('R9-1 | 改缓存\n'
         'R9-2 | 加按钮 | after R9-1\n'
         'dropped: R8-3: 已做完')
 NF = {'not_a_fix': '新功能'}          # R12148-3: every handed-in item carries a cause
-ITEMS = [{'id': 'R9-1', 'what': '改缓存', 'cause': NF}, {'id': 'R9-2', 'what': '加按钮', 'after': ['R9-1'], 'cause': NF}]
+ACC = {'id': 'R9-3', 'kind': 'acceptance', 'what': '页面秒开', 'decided': ['一秒内（R9）']}      # R16513: the tree
+ITEMS = [ACC, {'id': 'R9-1', 'kind': 'todo', 'what': '改缓存', 'under': 'R9-3', 'cause': NF},
+         {'id': 'R9-2', 'kind': 'todo', 'what': '加按钮', 'under': 'R9-3', 'after': ['R9-1'], 'cause': NF}]
 DROPPED = [{'id': 'R8-3', 'why': '已做完'}]
 
 
@@ -54,8 +56,7 @@ class ResultFieldsTests(unittest.TestCase):
     def expected(self):
         return {'conclusion': '计划如此', 'explain': '这是阐述',
                 'basis': [{'fact': '实测 30 分钟', 'from': 'R12 的日志'}],
-                'checklist': [{'id': 'R9-1', 'what': '改缓存', 'after': [], 'cause': NF},
-                              {'id': 'R9-2', 'what': '加按钮', 'after': ['R9-1'], 'cause': NF}],
+                'checklist': [ACC, dict(ITEMS[1], after=[]), ITEMS[2]],
                 'dropped': [{'id': 'R8-3', 'why': '已做完'}],
                 'changes': '无代码改动', 'recheck': '', 'knowledge': 'none'}
 

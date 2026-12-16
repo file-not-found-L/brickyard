@@ -318,9 +318,12 @@ SPLIT_NOTE = ('=== Making the plan (R8385): this card is authorized and Quotes {
 # R8587 (R8573-3): the same, reading the checklist above (R8584's field) instead of the end of the result
 SPLIT_NOTE_LIST = ('=== Making the plan (R8385): this card is authorized and Quotes {rid}, which was not. If this '
                    'card has no children for them yet, first apply what this card\'s own words add, drop or change '
-                   'to the checklist above ({src}\'s), then post each item left as a card of its own (`ab post --to '
+                   'to the checklist above ({src}\'s); a question still open there (还没定) that they do not answer: ask the '
+                   'user first. Then post each to-do left (待办; in an old flat list every item) as a card of its '
+                   'own, never an acceptance or limit (`ab post --to '
                    '<workload> --parent <id> --title … --body … --touches <files it changes>`, the body the item '
-                   'as written with its id (items that change the same file are merged by the board); one '
+                   'as written with its id; the board adds its acceptance and the limits (items that change the same file '
+                   'are merged by the board); one '
                    'with `after <id>`: `--after <that item\'s card>` only if it cannot start without that card\'s '
                    'output, else post it now (R8929)); not the `dropped:` ones; do at most one '
                    'yourself, then `ab wait <id> --on children` and sum them up. ===')
@@ -367,6 +370,23 @@ def checklist_missing(it, items, text):
     return (f'leaves out {", ".join(lost)} of {src}\'s list (the nearest one this card builds on): list each '
             'item still to do with its own id, or name it on the `dropped:` line with why (done by which card, '
             'overturned by what)')
+
+
+def early_todos(it, items, f):
+    """R16513 (R16355-1: the frame first, then the details): '' or why the checklist of fields `f` that `it` hands in
+    may not hold its new to-dos yet: an acceptance or limit still has an `open` question. A to-do carried on from
+    the nearest earlier list stays (a reopened frame loses no to-do)."""
+    asks = [c['id'] for c in f['checklist'] if c.get('open')]
+    if not asks:
+        return ''
+    _, prev = _nearest_list(it, items)
+    old = {x.get('id') for x in (prev or {}).get('checklist') or ()}
+    new = [c['id'] for c in f['checklist'] if c.get('kind') == 'todo' and c['id'] not in old]
+    if not new:
+        return ''
+    return (f'has new to-dos ({", ".join(new)}) while {", ".join(asks)} still has an open question: the frame '
+            '(acceptance and limits) is settled with the user first. Leave the new to-dos out of this round, or, when '
+            'the user has already answered, replace `open` with their words in `decided`')
 
 
 def makes_plan(it, rs):

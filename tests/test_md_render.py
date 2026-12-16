@@ -84,6 +84,23 @@ class MdRenderTests(unittest.TestCase):
         self.assertLess(full.find('结论'), full.find('阐述'))
         self.assertLess(full.find('阐述'), full.find('summary>basis<'))
 
+    def test_checklist_tree(self):
+        """R16513: limits, then each acceptance with its to-dos under it, gaps and open questions shown, then shared."""
+        rnd = {'conclusion': 'c', 'explain': '', 'basis': [], 'dropped': [], 'changes': '', 'recheck': '', 'knowledge': '',
+               'checklist': [
+                   {'id': 'R9-4', 'kind': 'todo', 'what': '搭环境', 'under': 'shared', 'cause': {'not_a_fix': '新'}},
+                   {'id': 'R9-1', 'kind': 'acceptance', 'what': '推开箱子', 'decided': ['10 次成 8 次（R5）']},
+                   {'id': 'R9-2', 'kind': 'acceptance', 'what': '会停下', 'open': '多久算卡住？'},
+                   {'id': 'R9-5', 'kind': 'todo', 'what': '认<箱子>', 'under': 'R9-1', 'after': ['R9-4']},
+                   {'id': 'R9-3', 'kind': 'limit', 'what': '不用真值', 'decided': ['只用相机（R5）']}]}
+        (h,) = render([[rnd], 'R9', 'k'], fn='resFields')
+        order = ['checklist (2 acceptance, 1 limit, 2 to-do, 1 open)', '<b>limit</b> <code>R9-3</code>', '<b>acceptance</b> <code>R9-1</code>',
+                 '10 次成 8 次', '<ul><li><b>to-do</b> <code>R9-5</code> 认&lt;箱子&gt;', 'after <code>R9-4</code>', '<code>R9-2</code>',
+                 'open question: 多久算卡住？', 'no to-do yet', '<b>shared</b>', '搭环境']
+        at = [h.find(w) for w in order]
+        self.assertTrue(all(i >= 0 for i in at) and at == sorted(at), list(zip(order, at)))
+        self.assertNotIn('<table>', h)
+
     def test_result_old_round_and_plain_text(self):
         """R9109-4: an old round (legacy_fields) has one basis fact without a `from`; a round with no checklist,
         changes or knowledge draws no empty block; the page splits no text: a [details] block in plain text
