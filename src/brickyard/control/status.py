@@ -16,8 +16,10 @@ presumed gone and does not count as live.
 """
 import os
 
+from ..prompttext import texts
 from .common import UsageError, _safe, iso, now as _now, paths, read_json, write_json
 
+TEXT = texts(__file__)
 STATES = ('running', 'idle', 'ending')
 LIVE_STATES = ('running', 'idle')
 
@@ -32,13 +34,13 @@ def write_status(family_dir, workload, instance, state='running', context_pct=No
     everything but the report time would stay the same. The daemon's instances are live by its registry and
     their processes (classify's `rec`), not by `t`, so an unchanged status is never re-reported."""
     if not workload or not instance:
-        raise UsageError('status needs a workload and an instance id')
+        raise UsageError(TEXT('status.no-id'))
     if state not in STATES:
-        raise UsageError(f'state must be one of {"/".join(STATES)}')
+        raise UsageError(TEXT('status.state', states="/".join(STATES)))
     if context_pct is not None:
         context_pct = float(context_pct)
         if not 0 <= context_pct <= 100:
-            raise UsageError('context-pct must be 0..100')
+            raise UsageError(TEXT('status.context-pct'))
     t = _now() if now is None else float(now)
     path = status_path(family_dir, workload, instance)
     prev = read_json(path, {}) or {}
