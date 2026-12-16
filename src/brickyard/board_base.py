@@ -5,7 +5,9 @@ import re
 import time
 
 from .promptscope import PROMPTS
+from .prompttext import texts
 
+TEXT = texts(__file__)
 KINDS = {'request': 'R', 'decision': 'D', 'changed': 'C', 'report': 'P', 'notice': 'N', 'incident': 'I'}
 CLAIMABLE = {'request', 'incident'}
 # R3939 / R3954: kind `change` (an FYI "I changed X", nobody works it) was mistaken for "go change it", and a
@@ -14,8 +16,7 @@ CLAIMABLE = {'request', 'incident'}
 # mix-up cannot come back silently. (The item field `intent` is gone, R4035: the card's `modify` replaced it;
 # old events that carry it are left as they are and not read.)
 OLD_KINDS = {'change': 'changed'}
-RENAMED = ('`change` was renamed (R3954): work for someone = `--kind request`; '
-           'an FYI that you already changed something = `--kind changed`')
+RENAMED = TEXT('kind.renamed')
 DEFAULT_LEASE_S = 4 * 3600
 BROADCAST = '*'
 AUTO = 'auto'                       # instance id of events the board writes by itself (settle)
@@ -170,7 +171,7 @@ def _positive(s):
     except (TypeError, ValueError):
         v = 0
     if not v > 0:
-        raise BoardError(f'need a positive duration (e.g. 5m, 40m, 2h), got {s!r}')
+        raise BoardError(TEXT('duration', given=f'{s!r}'))
     return v
 
 
