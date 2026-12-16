@@ -3192,7 +3192,7 @@ class ClaudeAdapterTests(unittest.TestCase):
                 self.assertIs(json.loads(a[a.index('--settings') + 1])['autoMemoryEnabled'], False)
         self.assertEqual(self.rt.child_env({})['CLAUDE_CODE_DISABLE_AUTO_MEMORY'], '1')
         text = '\n'.join(self.rt.setup_steps('w', 'C:/p/.planning/fam', 'C:/p'))   # preferences moved into the brief
-        for s in ('Chinese', 'knowledge/'):
+        for s in ("in the item's language", 'knowledge/'):
             self.assertIn(s, text)
         self.assertNotIn('Co-Authored-By', text)   # R1985: that rule was for one task, not a standing preference
 
