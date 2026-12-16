@@ -20,8 +20,10 @@ import sys
 
 from ..board_base import BoardError
 from ..boardclient import open_board
+from ..prompttext import texts
 from ..winproc import quiet_kw
 
+TEXT = texts(__file__)
 PLAN = 'task_plan.md'
 USER_KEYS = ('goal', 'direction', 'workloads')
 _H2 = re.compile(r'^##\s+(.+?)\s*#*\s*$')
@@ -82,9 +84,7 @@ def check(old, new, message, items):
     if any(user_decided(items[r]) for r in known):
         return None
     what = ', '.join(f'## {k.capitalize()}' for k in need_user)
-    return (f'{PLAN}: this commit changes {what}, which only changes on the user\'s call (R1129). Cite in the '
-            f'message an item the user answered or wrote (cited: {", ".join(cited) or "none"}'
-            f'{"; none of them is a user decision" if known else ""}).')
+    return TEXT('check', plan=PLAN, what=what, cited=", ".join(cited) or TEXT('check.none-cited'), known=known)
 
 
 def _git(repo, *args):
@@ -124,14 +124,14 @@ def main(argv=None):
         there = board.exists()
         items = board.fold() if there else {}
     except BoardError as e:     # ServiceError: no service (exit 5); never a read of the board files instead
-        print(f'commit refused by brickyard spechook: cannot read the board: {e}', file=sys.stderr)
+        print(TEXT('main.no-board-answer', e=e), file=sys.stderr)
         return getattr(e, 'code', 1)
     why = check(pair[0], pair[1], message, items)
     if why is None:
         return 0
     if not there:
-        why += f' (no board at {board.root})'
-    print(f'commit refused by brickyard spechook: {why}', file=sys.stderr)
+        why += TEXT('main.no-board', root=board.root)
+    print(TEXT('main.refused', why=why), file=sys.stderr)
     return 1
 
 
