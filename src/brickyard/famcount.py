@@ -21,7 +21,9 @@ from datetime import datetime
 from .board_base import _archive_index
 from .board_waits import count_since
 from .control.common import read_jsonl
+from .prompttext import texts
 
+TEXT = texts(__file__)
 _FILE_CACHE = {}    # jsonl path -> ((mtime_ns, size), records): parsed once per file version; callers must not mutate
 _KEPT = {}          # R15722: (family, dir, source, period) -> {'t': read at, 'recs', 'counts'}: Families(keep_s=…)
 _TAIL = {}          # R15792: (dir, source, pattern, since, until, card) -> (base t, count up to it, echo key): own_tail
@@ -265,19 +267,19 @@ def _when(t):
 
 def before_after_text(m, source, pattern):
     """The figures of before_after as the lines a recheck card carries (Chinese, as the card)."""
-    lines = [f'daemon 已从所有族的记录里数好（{"看板" if source == "board" else "运行记录 actions"}，'
-             f'正则 `{pattern}`，改前改后各 {_span_text(m["window_s"])}，按族分列）：']
+    lines = [TEXT('head', board=source == "board", pattern=pattern, span=_span_text(m["window_s"]))]
     names = list(m['before']['by'])
     names += [n for n in m['after']['by'] if n not in names]
-    for k, word in (('before', '改前'), ('after', '改后')):
+    for k, word in (('before', TEXT('before')), ('after', TEXT('after'))):
         r = m[k]
         parts = [f'{n} {r["by"].get(n, 0)}' for n in names
                  if r['by'].get(n) or m['before']['by'].get(n) or m['after']['by'].get(n) or n == names[0]]
         zero = len(names) - len(parts)
-        line = f'- {word}（{_when(r["since"])} ~ {_when(r["until"])}）：合计 {r["total"]}；{"、".join(parts)}'
+        line = TEXT('row', word=word, since=_when(r["since"]), until=_when(r["until"]), total=r["total"],
+                    parts="、".join(parts))
         if zero:
-            line += f'；其余 {zero} 个族两段都是 0'
+            line += TEXT('row.zero', zero=zero)
         if r['errors']:
-            line += f'；读不到：{"、".join(sorted(r["errors"]))}（按 0 计）'
+            line += TEXT('row.errors', names="、".join(sorted(r["errors"])))
         lines.append(line)
     return '\n'.join(lines)
