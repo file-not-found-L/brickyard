@@ -25,7 +25,8 @@ from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError,
                     conclusion_problem, family_board, records_in_answer, split_family_id,
                     fields_text,
                     is_discuss, waiting_on)
-from .thread_context import checklist_missing, early_todos
+from .board_waits import _holds_card
+from .thread_context import acceptance_problem, checked_frame, checklist_missing, early_todos, plan_frame
 
 REWRITE_HELP = ('R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); '
                 'the fields file then holds only what is new and the board puts the given text in front. Pass '
@@ -582,6 +583,16 @@ def main(argv=None):
                     bad = early_todos(folded[a.id], folded, a.fields)
                     if bad:
                         raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R16513).')
+                    # R16517: a wait on cards, the user or a process, or one with --resume, comes back: not the end
+                    closes = a.cmd == 'done' or not (a.resume or any(
+                        _holds_card(x.strip()) for v in a.on for x in v.split(',')))
+                    bad = acceptance_problem(folded[a.id], folded, a.fields, closes)
+                    if bad:
+                        raise _field_refusal(b, a.cmd, 'acceptance', f'acceptance {bad} (R16517).')
+                    if a.fields['acceptance']:
+                        a.fields['acceptance'] = checked_frame(plan_frame(folded[a.id], folded, a.fields),
+                                                               a.fields['acceptance'])
+                        a.result = fields_text(a.fields)
                 labels, names = records_in_answer(a.conclusion + '\n' + answer, b.fold().get(a.id) or {})
                 if labels:
                     own = [k for k in labels if k != 'details']

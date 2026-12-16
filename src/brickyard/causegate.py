@@ -80,11 +80,12 @@ def frame_text(it, items):
     want = {}
     for ask in asked_items(it):
         lst, c = next(plan_lists(it, items, ask['id']), (None, None))
-        if not c or not c.get('under'):
+        if not c or not (c.get('under') or in_frame(c)):
             continue
-        serves = {c['under'], *(c.get('also') or ())}
+        # R16517: a card for what an unmet acceptance still needs names that acceptance itself, no to-do
+        serves = {c['id']} if in_frame(c) else {c['under'], *(c.get('also') or ())}
         for x in lst:
-            if in_frame(x) and (x['kind'] == 'limit' or x['id'] in serves or c['under'] == 'shared'):
+            if in_frame(x) and (x['kind'] == 'limit' or x['id'] in serves or 'shared' in serves):
                 want[x['id']] = x
     if not want:
         return ''

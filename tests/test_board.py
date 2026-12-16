@@ -1089,7 +1089,7 @@ class ChecklistChainTests(unittest.TestCase):
         a = self.plan('R8524: plan the cooperate section')
         rc, out = ab(self.dir, 'scripts', 's1', 'done', a, *C(self.dir, items_of(OLD), []))
         self.assertEqual(rc, 0, out)
-        q = Board(self.dir).post('request', 'scripts', 'user', 'a side question', instance='ui', refs=[a])['id']
+        q = Board(self.dir).post('request', 'scripts', 'user', 'a side question', instance='ui', refs=[a], modify=False)['id']
         ab(self.dir, 'scripts', 's1', 'claim', q)
         self.assertEqual(ab(self.dir, 'scripts', 's1', 'done', q, *C(self.dir))[0], 0)   # no list of its own: passed
         b = self.plan('R8531: is one daemon too much?', refs=[q])

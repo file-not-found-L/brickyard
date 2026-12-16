@@ -14,7 +14,7 @@ bases are how the thread got here. No round is folded to one line; over BUDGET_T
 pick in R4282) only long asks are cut."""
 import re
 
-from .board_text import CHECKLIST_ID, checklist_text, item_rounds, parse_checklist
+from .board_text import CHECKLIST_ID, acceptance_text, checklist_text, in_frame, item_rounds, parse_checklist
 
 BUDGET_TOKENS = 40000    # R4282: the user's pick
 MAX_CARDS = 60           # walk bound; beyond it older rounds are not even named
@@ -88,8 +88,9 @@ def _fact(b):
 
 
 def round_full(f):
-    """The quoted round's fields `f` as text: conclusion, explain, basis (each fact with its sources), changes."""
-    parts = [f['conclusion'].strip(), f['explain'].strip()]
+    """The quoted round's fields `f` as text: conclusion, explain, the acceptance check (R16517), basis (each fact
+    with its sources), changes."""
+    parts = [f['conclusion'].strip(), f['explain'].strip(), acceptance_text(f)]
     rows = []
     for b in f['basis']:
         fact, src = _fact(b), (b.get('from') or '').strip()
@@ -302,6 +303,9 @@ def thread_lines(it, items, budget=BUDGET_TOKENS):
     if makes_plan(it, rs):
         tail = [SPLIT_NOTE_LIST.format(rid=rs[0][0]['id'], src=src['id']) if checklist
                 else SPLIT_NOTE.format(rid=rs[0][0]['id'])]
+        if plan_frame(it, items):
+            from .result_schema import schema
+            tail.append(ACCEPT_NOTE + schema()['properties']['acceptance']['x-brief'] + ' ===')
     return [note] + blocks + clist + tail, {o['id'] for o, _ in rs}
 
 
@@ -327,6 +331,15 @@ SPLIT_NOTE_LIST = ('=== Making the plan (R8385): this card is authorized and Quo
                    'with `after <id>`: `--after <that item\'s card>` only if it cannot start without that card\'s '
                    'output, else post it now (R8929)); not the `dropped:` ones; do at most one '
                    'yourself, then `ab wait <id> --on children` and sum them up. ===')
+# R16517 (plan item R16500-1, the user's R16491 / R16500): the last round of the same card, when every to-do is done
+ACCEPT_NOTE = ('=== When all its to-dos are done (R16517): before this card closes, check the plan against the user\'s '
+               'acceptance and limits; the user judges after you. If this card\'s own words changed an acceptance or a '
+               'limit, hand the changed list in as `checklist` + `dropped` with your first `ab wait`: that list is '
+               'then checked. One `unmet`: the card may not close; post what is still to do under it as a card (the '
+               'body starts `<acceptance id> | <what to do>`) and wait on children again; ask the user only when the '
+               'acceptance itself cannot be met and they would have to change it. What shows only once the plan is '
+               'live: `ab wait <id> --on restart:<proc> --resume --commit <sha>`, and check it then. The result gets '
+               'one more key, `"acceptance"`, after `explain` (do not retell it there): ')
 
 
 def nearest_checklist(it, items):
@@ -387,6 +400,68 @@ def early_todos(it, items, f):
     return (f'has new to-dos ({", ".join(new)}) while {", ".join(asks)} still has an open question: the frame '
             '(acceptance and limits) is settled with the user first. Leave the new to-dos out of this round, or, when '
             'the user has already answered, replace `open` with their words in `decided`')
+
+
+def plan_frame(it, items, f=None):
+    """R16517: the acceptance and limits card `it` must meet before it closes, the limits first ([] when none): of the
+    plan it carries out (makes_plan), as the nearest list has them: the one it hands in now (`f`), the one it handed
+    in before it came back, else the latest on its Quote chain. An authorized round passed on the way carried that
+    list out already and checked it: not again here. A flat list (before R16513) has none: such a plan closes as
+    before."""
+    rs = rounds(it, items)
+    if not makes_plan(it, rs):
+        return []
+    lst = (f or {}).get('checklist') or (list_round({'given': it.get('given')}) or {}).get('checklist')
+    for o, how in () if lst else rs:
+        if how != 'ref' or o.get('modify') is True:
+            break
+        r = list_round(o)
+        if r:
+            lst = r['checklist']
+            break
+    return sorted((c for c in lst or () if in_frame(c)), key=lambda c: c['kind'] != 'limit')
+
+
+def checked_frame(frame, checks):
+    """R16517: `checks` (the `acceptance` field as handed in) in the order of `frame` (plan_frame), each with the kind
+    and words of what it checks, so the result can be read without the list; one `frame` does not have: last."""
+    by = {c['id']: c for c in checks}
+    out = [dict(id=x['id'], kind=x['kind'], what=x['what'], state=by[x['id']]['state'],
+                evidence=by[x['id']]['evidence'].strip()) for x in frame if x['id'] in by]
+    return out + [c for c in checks if c['id'] not in {x['id'] for x in frame}]
+
+
+def acceptance_problem(it, items, f, closes):
+    """R16517 (plan item R16500-1): '' or why the `acceptance` of fields `f` that `it` hands in is refused. A card that
+    carries out a plan with acceptance `closes` (done, or a wait that ends in done) only when none of its cards is
+    still at work and every acceptance and limit is checked, none `unmet`. A round that does not close it may carry
+    a check, whole or in part."""
+    checks, frame = f.get('acceptance') or [], plan_frame(it, items, f)
+    ids = [c['id'] for c in checks]
+    known = {c['id'] for c in frame}
+    if checks and not frame:
+        return 'goes only on the card that carries out a plan whose checklist has acceptance or limits; leave it out'
+    odd = [i for i in ids if i not in known]
+    if odd:
+        return f'names {", ".join(odd)}: no acceptance or limit of the plan ({", ".join(c["id"] for c in frame)})'
+    twice = sorted({i for i in ids if ids.count(i) > 1})
+    if twice:
+        return f'checks {", ".join(twice)} twice'
+    if not closes or not frame:
+        return ''
+    from .plans import members, parked
+    live = [i for i in members(items, it['id']) if i != it['id'] and items[i]['state'] in ('open', 'claimed')
+            and items[i].get('to') != 'user' and not parked(items, items[i])]
+    if live:
+        return (f'is checked when all the plan\'s to-dos are done, and {", ".join(live)} still runs: '
+                f'`ab wait {it["id"]} --on children`')
+    miss = [f'{c["id"]} ({c["what"]})' for c in frame if c['id'] not in ids]
+    if miss:
+        return 'has no check of ' + ', '.join(miss) + ': this card carries out the plan, so each is checked before it closes'
+    bad = [c['id'] for c in checks if c['state'] == 'unmet']
+    if bad:
+        return f'has {", ".join(bad)} unmet, so the plan is not finished and this card may not close'
+    return ''
 
 
 def makes_plan(it, rs):

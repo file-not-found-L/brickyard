@@ -18,6 +18,22 @@
       "x-brief": "for the user to read, only what no other field holds: each thing the item asked, the answer itself in plain words (not just a pointer) until it is clear (checked from first-hand records: commit, result file, child results); what is missing, where you did it another way or read the user's words narrower or wider, a choice you made for them and why; what the user does next. A number says what it counts, a small sample is \"preliminary\". Not retold (the user reads them too): this card's conclusion, basis and to-do list, this card's `given`, a result in Thread so far (name its id, write what is new). No records in it (refused): file and function names, commit ids and test lists go in a basis item's `from` or in `changes`; a path or command the user is to open or type goes in a fenced code block.",
       "x-refused": "A record is a line labelled sources / recheck / knowledge / commits / tests, or the name of a file, a function or a commit that the card's own words do not use: say what the thing is or does, and put its name in `changes` (you changed it) or a basis item's `from` (you read it)."
     },
+    "acceptance": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "state", "evidence"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^R\\d+-\\d+$"},
+          "state": {"type": "string", "pattern": "^(met|unmet|unverified)$"},
+          "evidence": {"type": "string", "minLength": 1, "maxLength": 300}
+        }
+      },
+      "x-when": "the card that carries out a plan, when it closes", "x-show": "acceptance",
+      "x-brief": "the user's acceptance and limits checked one by one (R16517), before the user judges them: one `{\"id\", \"state\", \"evidence\"}` for each acceptance and each limit of the plan's checklist, all of them. Check each yourself against its `decided` words, on the real thing (run it, open it, count it); a to-do card that says done is no evidence. `state`: `met`; `unmet`; `unverified`: it cannot be checked yet, or the user's words on this card left its to-dos for later. `evidence` (at most 300 chars, plain words, the user reads it): what you did and saw, with its numbers; for `unverified` why not yet and what will show it. What you could check now is never `unverified`.",
+      "x-refused": "An `unmet` one means the plan is not finished: post what is still to do under it as a card (`ab post --parent <this card>`, the body starting `<acceptance id> | <what to do>`; the board adds the acceptance and the limits), `ab wait <id> --on children`, and check again when it comes back. Only when the acceptance itself cannot be met as it stands, so the user would have to change it: ask the user (`ab post --to user`) and `ab wait <id> --on user`."
+    },
     "basis": {
       "type": "array", "minItems": 1, "maxItems": 6,
       "items": {

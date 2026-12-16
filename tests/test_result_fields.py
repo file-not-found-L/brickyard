@@ -55,7 +55,7 @@ class ResultFieldsTests(unittest.TestCase):
 
     def expected(self):
         return {'conclusion': '计划如此', 'explain': '这是阐述',
-                'basis': [{'fact': '实测 30 分钟', 'from': 'R12 的日志'}],
+                'acceptance': [], 'basis': [{'fact': '实测 30 分钟', 'from': 'R12 的日志'}],
                 'checklist': [ACC, dict(ITEMS[1], after=[]), ITEMS[2]],
                 'dropped': [{'id': 'R8-3', 'why': '已做完'}],
                 'changes': '无代码改动', 'recheck': '', 'knowledge': 'none'}
@@ -136,7 +136,7 @@ class ResultFieldsTests(unittest.TestCase):
             basis=[{'fact': 'A 的前提', 'from': 'board.py:120 和 R12 的日志'}], changes='A 改了 x',
             recheck='数 A 的次数', checklist=ITEMS, dropped=DROPPED))
         self.assertEqual(rc, 0, out)
-        q = b.post('request', 'scripts', 'user', 'B', instance='ui', refs=[a])['id']
+        q = b.post('request', 'scripts', 'user', 'B', instance='ui', refs=[a], modify=False)['id']
         ab(self.dir, 'scripts', 's1', 'claim', q)
         rc, out = ab(self.dir, 'scripts', 's1', 'done', q, *fields(
             self.dir, explain='B 的阐述', conclusion='B 结论', basis=[{'fact': 'B 的前提', 'from': 'cli.py:5 与 R13'}],

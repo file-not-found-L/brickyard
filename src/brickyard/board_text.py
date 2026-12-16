@@ -751,8 +751,11 @@ def split_details(text):
 #   checklist [{id, kind, what, decided?, open?} of the frame, {id, kind: todo, what, under, also?, after, cause}]
 #   (R16513; before it flat {id, what, after, decided?}, older ones where / why / done too) | dropped [{id, why}] | changes | recheck | knowledge str
 # R9109-2: result_schema.json defines them (keys, order, checks); a test keeps this tuple equal to its keys.
-RESULT_FIELDS = ('conclusion', 'explain', 'basis', 'checklist', 'dropped', 'changes', 'recheck', 'knowledge')
-_LIST_FIELDS = ('basis', 'checklist', 'dropped')
+#   acceptance [{id, kind, what, state, evidence}] (R16517: the plan's acceptance and limits checked one by one when
+#   the card that carries it out closes; kind and what are copied from the checklist by thread_context.checked_frame)
+RESULT_FIELDS = ('conclusion', 'explain', 'acceptance', 'basis', 'checklist', 'dropped', 'changes', 'recheck',
+                 'knowledge')
+_LIST_FIELDS = ('acceptance', 'basis', 'checklist', 'dropped')
 _LEGACY_LINE = re.compile(r'^(' + '|'.join(FIELDS) + r'):[ \t]?(.*)$')
 _DROP_ID = re.compile(r'(R\d+-\d+)\s*[:：]\s*')
 # R1025 / R9109-4: the `knowledge: <entry>` receipt line an old answer (before R6802) ended with; read by
@@ -775,7 +778,7 @@ def make_fields(conclusion='', explain='', basis='', checklist='', sources='', c
         drops = [{'id': cut[i], 'why': cut[i + 1].strip().rstrip('；;，,').strip()} for i in range(1, len(cut) - 1, 2)]
         if cut[0].strip() or not drops:
             drops.insert(0, {'id': '', 'why': cut[0].strip().rstrip('；;，,').strip() or d})
-    return {'conclusion': s(conclusion), 'explain': s(explain),
+    return {'conclusion': s(conclusion), 'explain': s(explain), 'acceptance': [],
             'basis': [{'fact': b, 'from': src}] if (b or src) else [],
             'checklist': items, 'dropped': drops, 'changes': s(changes),
             'recheck': ' '.join(s(recheck).split()), 'knowledge': ' '.join(s(knowledge).split())}
@@ -888,6 +891,18 @@ def result_view(it):
     return out
 
 
+STATE_LABELS = {'met': '达到', 'unmet': '没达到', 'unverified': '还没法验证'}     # R16517
+
+
+def acceptance_text(f):
+    """R16517: the check of a plan's acceptance and limits in fields `f` as text, one line each ('' when none)."""
+    rows = [f'- {KIND_LABELS.get(c.get("kind"), "")} {c["id"]}'.replace('  ', ' ')
+            + (f' {c["what"]}' if c.get('what') else '')
+            + f'：{STATE_LABELS.get(c.get("state"), c.get("state"))}。{c.get("evidence") or ""}'
+            for c in f.get('acceptance') or ()]
+    return '\n'.join(['验收对照：'] + rows) if rows else ''
+
+
 def basis_text(f):
     """The basis facts of fields `f` as text, one per line (what Thread so far shows under a conclusion)."""
     return '\n'.join(b['fact'] + (f'（推翻 {b["overturns"]}）' if b.get('overturns') else '')
@@ -956,7 +971,8 @@ def fields_text(f):
         x = (b.get('from') or '').strip()
         if x and x not in froms:
             froms.append(x)
-    return compose_fields(f['explain'], {'basis': basis_text(f), 'checklist': checklist_text(f),
+    answer = '\n\n'.join(x for x in (f['explain'].strip(), acceptance_text(f)) if x)
+    return compose_fields(answer, {'basis': basis_text(f), 'checklist': checklist_text(f),
                                          'sources': '\n'.join(froms), 'changes': f['changes'],
                                          'recheck': f['recheck'], 'knowledge': f['knowledge']}, f['conclusion'])
 

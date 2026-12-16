@@ -223,13 +223,27 @@ function resChanges(r, self, kp) {
   const it = r.item ? `<div class="resitem">for checklist item</div>${resItems([r.item], self, kp)}` : '';
   return resBox('reschanges', kp, 'changes', 'changes', it + md(r.changes));
 }
+// R16517: the plan's limits and acceptance checked one by one when it is finished: what the user judges, so it is
+// shown, not folded; only a short result (one line per card) folds it under its count
+const CHECK_STATES = { met: 'met', unmet: 'not met', unverified: 'cannot be verified yet' };
+function resAccept(r, self, kp, short) {
+  const cs = r.acceptance || [];
+  if (!cs.length) return '';
+  const label = Object.keys(CHECK_STATES).map(s => [cs.filter(c => c.state === s).length, CHECK_STATES[s]])
+    .filter(([n]) => n).map(([n, l]) => `${n} ${l}`).join(', ');
+  const table = refTitles(resTable(['', 'what you asked for', 'result', 'evidence'], cs.map(c => [
+    esc(c.kind || ''), `${md(c.what || '')} <code>${esc(c.id)}</code>`,
+    `<b${c.state === 'met' ? '' : ' class="resopen"'}>${esc(CHECK_STATES[c.state] || c.state)}</b>`, md(c.evidence || '')])), self);
+  return short ? resBox('resaccept', kp, 'accept', `acceptance check (${label})`, table)
+    : `<div class="resaccept"><b>acceptance check</b> (${label})${table}</div>`;
+}
 // R6927: short (a conclusion stands on its own line): the explain opens on a click (`more`); else it is shown
 function resRound(r, self, kp, short) {
   const ex = [r.explain, r.more].filter(Boolean).join('\n\n');
   const head = short && r.conclusion
     ? refTitles(md(r.conclusion), self) + (ex ? `<details class="resrest"${resK(kp, 'more')}><summary>more</summary>${refTitles(md(ex), self)}</details>` : '')
     : refTitles(md([r.conclusion, ex].filter(Boolean).join('\n\n')), self);
-  return head + resBasis(r, kp) + resChecklist(r, self, kp) + resChanges(r, self, kp)
+  return head + resAccept(r, self, kp, short) + resBasis(r, kp) + resChecklist(r, self, kp) + resChanges(r, self, kp)
     + resBox('resrecheck', kp, 'recheck', 'recheck', r.recheck ? md(r.recheck) : '')
     + resBox('resknow', kp, 'knowledge', 'knowledge', r.knowledge ? md(r.knowledge) : '');
 }

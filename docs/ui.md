@@ -293,7 +293,10 @@ set: the click authorizes it, R3556); while one is open it posts no second. `POS
     too). `src/brickyard/result_schema.json` is the one definition: keys, their order, the checks
     (`result_schema.validate`; a refusal names the JSON path, e.g. `basis[1].from`) and the brief's line for each
     field (`result_schema.brief_lines`, start-fields). Keys in order: `conclusion` (one line, ≤200), `explain`
-    (shown as 阐述: what the user reads), `basis` (1-6 `{fact, from, overturns?}`: each fact with where it came
+    (shown as 阐述: what the user reads), `acceptance` (R16517: only on the card that carries out a plan whose
+    checklist has acceptance or limits: `{id, state, evidence}` for each, `state` met / unmet / unverified; the board
+    adds its kind and words; `thread_context.acceptance_problem` refuses to close the card while one is missing or
+    `unmet` or one of the plan's cards still runs; drawn open under the explain), `basis` (1-6 `{fact, from, overturns?}`: each fact with where it came
     from; there is no separate sources field), `checklist` (a Plan card: a tree, kept as a flat array, R16513: the user's
     `acceptance` and `limit` items, each with `decided` (the user's words and their card) or an `open` question, and
     `todo` items hung `under` one acceptance or `shared`, with `also`, `after`, `cause`; `result_schema._tree` checks

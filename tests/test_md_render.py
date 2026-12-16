@@ -101,6 +101,19 @@ class MdRenderTests(unittest.TestCase):
         self.assertTrue(all(i >= 0 for i in at) and at == sorted(at), list(zip(order, at)))
         self.assertNotIn('<table>', h)
 
+    def test_acceptance_check(self):
+        """R16517: a finished plan's check of each acceptance and limit stands open under the explain, before the
+        basis; a short result folds it under its count."""
+        rnd = {'conclusion': '做完了', 'explain': '阐述', 'basis': [{'fact': '事实', 'from': 'R1'}], 'acceptance': [
+            {'id': 'R9-4', 'kind': 'limit', 'what': '不用真值', 'state': 'met', 'evidence': '只用了<相机>'},
+            {'id': 'R9-1', 'kind': 'acceptance', 'what': '会停下', 'state': 'unverified', 'evidence': '还没遇到'}]}
+        full, short = render([[rnd], 'R9', 'k'], [[rnd], 'R9', 'k', True], fn='resFields')
+        order = ['阐述', 'acceptance check</b> (1 met, 1 cannot be verified yet)', 'limit', '不用真值', '<b>met</b>',
+                 '只用了&lt;相机&gt;', '会停下', '<b class="resopen">cannot be verified yet</b>', '还没遇到', 'summary>basis<']
+        at = [full.find(w) for w in order]
+        self.assertTrue(all(i >= 0 for i in at) and at == sorted(at), list(zip(order, at)))
+        self.assertIn('summary>acceptance check (1 met, 1 cannot be verified yet)<', short)
+
     def test_result_old_round_and_plain_text(self):
         """R9109-4: an old round (legacy_fields) has one basis fact without a `from`; a round with no checklist,
         changes or knowledge draws no empty block; the page splits no text: a [details] block in plain text

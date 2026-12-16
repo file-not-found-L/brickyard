@@ -195,6 +195,103 @@ class FieldsFileTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(Board(self.dir).fold()[b]['fields']['checklist'][2]['open'], '手机上也要吗？')
 
+    def plan_made(self, checklist=None):
+        """A Plan card hands in good()'s tree plus a limit; the user Quotes it with Allow changes. -> that card,
+        claimed."""
+        p = self.card()
+        d = good()
+        d['checklist'] = checklist or d['checklist'] + [
+            {'id': 'R9-4', 'kind': 'limit', 'what': '不多开页面', 'decided': ['只要一页（R439）']}]
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', p, '--fields-file', self.file(d))
+        self.assertEqual(rc, 0, out)
+        a = Board(self.dir).post('request', 'scripts', 'user', 'go', instance='ui', refs=[p], modify=True)['id']
+        rc, out = ab(self.dir, 'scripts', 's1', 'claim', a)
+        self.assertEqual(rc, 0, out)
+        self.claimed = out
+        return a
+
+    def close(self, rid, *checks, cmd=('done',), **more):
+        d = {'conclusion': '做完了', 'explain': '都上线了', 'basis': [{'fact': '跑过', 'from': 'R12'}], 'knowledge': 'none',
+             'acceptance': [dict(zip(('id', 'state', 'evidence'), c)) for c in checks], **more}
+        return ab(self.dir, 'scripts', 's1', cmd[0], rid, *cmd[1:], '--fields-file', self.file(d))
+
+    def test_a_finished_plan_is_checked_against_its_acceptance(self):
+        """R16517 (R16500-1): the card that carries out a plan closes only with every acceptance and limit checked,
+        none unmet, after its cards are done; what it stores names what was checked."""
+        from brickyard.thread_context import round_full
+        a = self.plan_made()
+        self.assertIn('check the plan against the user\'s acceptance', self.claimed)
+        self.assertIn(result_schema.schema()['properties']['acceptance']['x-brief'], self.claimed)
+        met, lim = ('R9-3', 'met', '打开页面，一页看完'), ('R9-4', 'unverified', '还没上线，上线后打开看')
+        child = Board(self.dir).post('request', 'scripts', 'scripts', 'R9-1 | 合并', parent=a, instance='s1')['id']
+        rc, out = self.close(a, met, lim)
+        self.assertNotEqual(rc, 0)
+        self.assertIn(f'{child} still runs', out)
+        Board(self.dir).cancel(child, 's1', 'test')
+        for checks, why in (((), 'has no check of R9-4 (不多开页面), R9-3'), ((met,), 'has no check of R9-4'),
+                            ((met, met, lim), 'checks R9-3 twice'), ((met, lim, ('R9-1', 'met', 'x')), 'names R9-1'),
+                            ((('R9-3', 'unmet', '要翻两页'), lim), 'has R9-3 unmet')):
+            for cmd in (('done',), ('wait', '--on', 'restart:console')):
+                rc, out = self.close(a, *checks, cmd=cmd)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn(why, out)
+        self.assertIn('ab wait <id> --on children', out)         # what to do about an unmet one
+        rc, out = self.close(a, met, lim)
+        self.assertEqual(rc, 0, out)
+        it = Board(self.dir).fold()[a]
+        self.assertEqual(it['fields']['acceptance'], [
+            {'id': 'R9-4', 'kind': 'limit', 'what': '不多开页面', 'state': 'unverified', 'evidence': lim[2]},
+            {'id': 'R9-3', 'kind': 'acceptance', 'what': '能在一页里看完并申请', 'state': 'met', 'evidence': met[2]}])
+        for text in (it['result'], round_full(it['fields'])):
+            self.assertIn('验收对照：\n- 限制 R9-4 不多开页面：还没法验证。还没上线，上线后打开看\n'
+                          '- 验收 R9-3 能在一页里看完并申请：达到。', text)
+
+    def test_an_unmet_acceptance_goes_on_as_a_card_under_it(self):
+        a = self.plan_made()
+        b = Board(self.dir)
+        c = b.post('request', 'scripts', 'scripts', '再改', 'R9-3 | 去掉第二页', parent=a, instance='s1')['id']
+        body = b.fold()[c]['body']
+        self.assertIn('限制 R9-4 | 不多开页面', body)
+        self.assertIn('验收 R9-3 | 能在一页里看完并申请\n  - 一页看完（R439）', body)
+        rc, out = self.close(a, ('R9-3', 'unmet', '要翻两页'), cmd=('wait', '--on', 'children'))
+        self.assertEqual(rc, 0, out)         # not closed: a partial check may say why it goes on
+        a = self.plan_made()
+        Board(self.dir).post('request', 'user', 'scripts', '改成两页？', refs=[a])
+        rc, out = self.close(a, ('R9-3', 'unmet', '一页放不下'), cmd=('wait', '--on', 'user'))
+        self.assertEqual(rc, 0, out)         # only the user can change the acceptance
+        self.assertEqual(Board(self.dir).fold()[a]['waiting']['fields']['acceptance'][0]['state'], 'unmet')
+
+    def test_the_list_changed_by_the_authorizing_card_is_the_one_checked(self):
+        from brickyard.thread_context import plan_frame
+        a = self.plan_made()
+        b = Board(self.dir)
+        b.post('request', 'scripts', 'scripts', 'R9-1 | 合并', parent=a, instance='s1')
+        lst = good()['checklist']
+        rc, out = self.close(a, cmd=('wait', '--on', 'children'), checklist=lst,
+                             dropped=[{'id': 'R9-4', 'why': f'{a} 里用户不要了'}])
+        self.assertEqual(rc, 0, out)
+        it = dict(b.fold()[a])
+        it['given'] = [{'fields': it.pop('waiting')['fields']}]
+        self.assertEqual([c['id'] for c in plan_frame(it, b.fold())], ['R9-3'])
+
+    def test_no_acceptance_check_outside_a_plan_with_a_frame(self):
+        """R16517: a flat list (before R16513), a card that is no plan, and a later card behind the one that carried
+        the list out close as before, and may not hand in a check."""
+        from brickyard.thread_context import plan_frame
+        c = self.card(discuss=False)
+        rc, out = self.close(c, ('R9-3', 'met', 'x'))
+        self.assertIn('goes only on the card that carries out a plan', out)
+        rc, out = self.close(c)
+        self.assertEqual(rc, 0, out)
+        flat = {'id': 'R1', 'state': 'done', 'discuss': True, 'modify': False, 'fields': {
+            'conclusion': 'c', 'checklist': [{'id': 'R1-1', 'what': 'w'}]}}
+        self.assertEqual(plan_frame({'id': 'R2', 'modify': True, 'refs': ['R1']}, {'R1': flat}), [])
+        tree = dict(flat, fields={'conclusion': 'c', 'checklist': good()['checklist']})
+        items = {'R1': tree, 'R2': {'id': 'R2', 'state': 'done', 'modify': True, 'refs': ['R1']},
+                 'R3': {'id': 'R3', 'state': 'done', 'modify': False, 'refs': ['R2']}}
+        self.assertEqual([x['id'] for x in plan_frame(items['R2'], items)], ['R9-3'])
+        self.assertEqual(plan_frame({'id': 'R4', 'modify': True, 'refs': ['R3']}, items), [])
+
     def test_explain_may_name_the_acceptance_but_not_retell_the_todos(self):
         from brickyard.board_text import body_repeats_problem
         lst = good()['checklist'] + [{'id': 'R9-4', 'kind': 'limit', 'what': '不能多开一个页面', 'open': '?'}]
