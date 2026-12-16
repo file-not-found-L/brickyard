@@ -36,8 +36,10 @@ import time
 import urllib.error
 import urllib.request
 
+from .prompttext import texts
 from .winproc import quiet_kw
 
+TEXT = texts(__file__)
 ENV = 'AB_REMOTE'
 TIMEOUT_S = 30
 NEEDS = ('url', 'family', 'token', 'instance')
@@ -75,7 +77,7 @@ def _read(path, required=True):
     try:
         mt = os.path.getmtime(path)
     except OSError:
-        raise RemoteError(f'{ENV}={path}: no such file (the runner writes it when it starts a worker)', 2)
+        raise RemoteError(TEXT('file.none', env=ENV, path=path), 2)
     hit = _CFG_MEMO.get(path)
     if hit and hit[0] == mt:
         return hit[1]
@@ -83,12 +85,12 @@ def _read(path, required=True):
         with open(path, encoding='utf-8-sig') as fh:
             cfg = json.load(fh)
     except (OSError, ValueError) as e:
-        raise RemoteError(f'{ENV}={path}: not a JSON object ({e})', 2)
+        raise RemoteError(TEXT('file.unreadable', env=ENV, path=path, e=e), 2)
     if not isinstance(cfg, dict):
-        raise RemoteError(f'{ENV}={path}: not a JSON object', 2)
+        raise RemoteError(TEXT('file.no-object', env=ENV, path=path), 2)
     missing = [k for k in NEEDS if not isinstance(cfg.get(k), str) or not cfg[k].strip()]
     if missing and required:
-        raise RemoteError(f'{ENV}={path}: missing {", ".join(missing)}', 2)
+        raise RemoteError(TEXT('file.missing', env=ENV, path=path, missing=", ".join(missing)), 2)
     cfg = dict(cfg, url=str(cfg.get('url') or '').rstrip('/'))
     _CFG_MEMO[path] = (mt, cfg)
     return cfg
@@ -127,11 +129,10 @@ def call(cfg, path, body=None):
             except ValueError:
                 msg = e.reason
         code = {400: 2, 401: 4, 403: 4, 404: 4, 409: 3}.get(e.code, 4)
-        raise RemoteError(f'host board ({cfg["url"]}) refused {path}: {e.code} {msg}', code) from None
+        raise RemoteError(TEXT('call.refused', url=cfg["url"], path=path, status=e.code, msg=msg), code) from None
     except (urllib.error.URLError, OSError) as e:
         why = getattr(e, 'reason', None) or e
-        raise RemoteError(f'cannot reach the host board at {cfg["url"]} ({why}): the owner\'s machine may be off '
-                          'or its Funnel closed; try again later', 5) from None
+        raise RemoteError(TEXT('call.unreachable', url=cfg["url"], why=why), 5) from None
 
 
 def fetch(cfg, item_id):
@@ -277,15 +278,11 @@ def main(argv):
         args, js = _split_globals(argv)
         if not args or args[0] not in COMMANDS:
             what = args[0] if args else '(none)'
-            raise RemoteError(f'`ab {what}` is not available on a member\'s machine: the board is on the owner\'s '
-                              f'machine; here `ab {"|".join(COMMANDS)}` reach it over its API, `ab '
-                              f'{"|".join(LOCAL)}` run on this machine and `ab plan knowledge` reads your clone. '
-                              'To hand on part of the work, `ab post --parent <id>`; to wait for something, '
-                              '`ab wait <id> --on ...`', 2)
+            raise RemoteError(TEXT('main.not-here', what=what, commands="|".join(COMMANDS), local="|".join(LOCAL)), 2)
         a = _parser().parse_args(args)
         return _run(cfg, a, js or getattr(a, 'json', False))
     except RemoteError as e:
-        print(f'ab: {e}', file=sys.stderr)
+        print(TEXT('main.error', e=e), file=sys.stderr)
         return e.code
 
 
@@ -319,20 +316,18 @@ def _run(cfg, a, js):
         return wait(cfg, a, js)
     if a.cmd == 'note':
         if a.child:
-            raise RemoteError('note --child (a hand-made post-back of a cross-family card) is the owner\'s: a '
-                              'member\'s board reaches one family', 2)
+            raise RemoteError(TEXT('note.child'), 2)
         res = call(cfg, '/api/member/note', {'id': a.id.strip().upper(), 'instance': cfg['instance'], 'text': a.text})
-        print(json.dumps(res, ensure_ascii=False) if js else f'noted on {res["id"]}')
+        print(json.dumps(res, ensure_ascii=False) if js else TEXT('note.ok', id=res["id"]))
         return 0
     if a.cmd == 'read':
         res = call(cfg, '/api/member/read', {'id': a.id.strip().upper(), 'instance': cfg['instance']})
-        print(json.dumps(res, ensure_ascii=False) if js else f'read {res["id"]}')
+        print(json.dumps(res, ensure_ascii=False) if js else TEXT('read.ok', id=res["id"]))
         return 0
     if a.cmd == 'cause':
         c = {k: getattr(a, k) for k in CAUSE_KEYS if getattr(a, k) is not None}
         res = call(cfg, '/api/member/cause', {'id': a.id.strip().upper(), 'instance': cfg['instance'], 'cause': c})
-        print(json.dumps(res, ensure_ascii=False) if js else
-              f'{res["id"]}: cause recorded (shown on the card with its time); its code edits are open now')
+        print(json.dumps(res, ensure_ascii=False) if js else TEXT('cause.ok', id=res["id"]))
         return 0
     return done(cfg, a.id, a.fields_file, js)
 
@@ -348,14 +343,14 @@ def wait(cfg, a, js=False):
     item_id = a.id.strip().upper()
     on = [x.strip() for v in a.on for x in v.split(',') if x.strip()]
     if a.rewrite:
-        raise RemoteError('wait --rewrite is not on the member API: hand in the whole round without it', 2)
+        raise RemoteError(TEXT('wait.rewrite'), 2)
     f = _checks(cfg, item_id, a.fields_file)
     body = {'id': item_id, 'instance': cfg['instance'], 'on': on, 'fields': f, 'resume': bool(a.resume)}
     if a.deadline:
         try:
             body['deadline_s'] = int(_dur(a.deadline))
         except ValueError:
-            raise RemoteError(f'bad duration {a.deadline!r} (use e.g. 5m, 40m, 2h)', 2) from None
+            raise RemoteError(TEXT('wait.bad-duration', given=f'{a.deadline!r}'), 2) from None
     for k in ('commit', 'count_pattern'):
         if getattr(a, k):
             body[k] = getattr(a, k)
@@ -364,15 +359,14 @@ def wait(cfg, a, js=False):
         # wait hands it in as `ab done` does (pushed to ab/<id>); the host records it and the train takes it
         branch, sha = delivery(cfg, item_id)
         if not branch:
-            raise RemoteError(f'not waiting: {item_id} has no commit past master in your worktree, so no restart '
-                              'can load a change of it: `ab done` (or wait on something else)', 2)
+            raise RemoteError(TEXT('wait.no-commit', item_id=item_id), 2)
         body['delivery'] = {'branch': branch, 'commit': sha}
     res = call(cfg, '/api/member/wait', body)
     left = ', '.join(res.get('pending') or [])
     print(json.dumps(res, ensure_ascii=False) if js else
-          f'{item_id} waits on {left}' if left else
-          f'{item_id} met already: back to open for the next step' if res.get('state') == 'open' else
-          f'{item_id} settled: {res.get("state")}')
+          TEXT('wait.on', item_id=item_id, left=left) if left else
+          TEXT('wait.met', item_id=item_id) if res.get('state') == 'open' else
+          TEXT('wait.settled', item_id=item_id, state=res.get("state")))
     return 0
 
 
@@ -394,33 +388,30 @@ def _checks(cfg, item_id, path):
     try:
         data = result_schema.read(path)
     except ValueError as e:
-        raise RemoteError(f'not done: --fields-file: {e}', 2)
+        raise RemoteError(TEXT('checks.fields-file', e=e), 2)
     bad = result_schema.validate(data)
     if bad:
-        raise RemoteError(f'not done: {bad[0][0]} {bad[0][1]} (R9109-2)', 2)
+        raise RemoteError(TEXT('checks.field', field=bad[0][0], why=bad[0][1]), 2)
     f = norm_fields(data)
     for k in ('conclusion', 'explain', 'changes', 'recheck', 'knowledge'):
         f[k] = f[k].strip()
     f['recheck'], f['knowledge'] = ' '.join(f['recheck'].split()), ' '.join(f['knowledge'].split())
     why = conclusion_problem(f['conclusion'])
     if why:
-        raise RemoteError(f'not done: conclusion {why} (R6927)', 2)
+        raise RemoteError(TEXT('checks.conclusion', why=why), 2)
     it = fetch(cfg, item_id)['item']
     labels, names = records_in_answer(f['conclusion'] + '\n' + f['explain'], it)
     if labels:
-        raise RemoteError('not done: explain has a line labelled ' + ' / '.join(labels) + ': put that text in its '
-                          'own field, without the label (R6802)', 2)
+        raise RemoteError(TEXT('checks.labels', labels=' / '.join(labels)), 2)
     if names:
-        raise RemoteError(f'not done: explain names {len(names)} thing(s) that only someone who has read the code '
-                          'can place: ' + ', '.join(names[:8]) + ' (R6802): they go in basis[].from or changes', 2)
+        raise RemoteError(TEXT('checks.names', n=len(names), names=', '.join(names[:8])), 2)
     why = body_repeats_problem(f['conclusion'], f['explain'], f['checklist'])
     if why:
-        raise RemoteError(f'not done: explain {why} (R8590)', 2)
+        raise RemoteError(TEXT('checks.repeats', why=why), 2)
     if remote_home():       # knowledge_missing reads <family>/knowledge: the clone stands in for the family
         kd = knowledge_missing(os.path.join(plan_key(cfg), '_board'), f['knowledge'])
         if kd:
-            raise RemoteError(f'not done: knowledge names no entry under {kd} (your clone); "none" when the item '
-                              'taught nothing new (R1025)', 2)
+            raise RemoteError(TEXT('checks.knowledge', folder=kd), 2)
     return f
 
 
@@ -440,14 +431,14 @@ def delivery(cfg, item_id):
     if not wt:
         return None, None
     if _git(wt, 'status', '--porcelain', '--untracked-files=no'):
-        raise RemoteError(f'not done: {wt} has uncommitted changes: commit them (`R{item_id[1:]}: ...`) first', 4)
+        raise RemoteError(TEXT('delivery.uncommitted', wt=wt, n=item_id[1:]), 4)
     sha = _git(wt, 'rev-parse', 'HEAD')
     base = cfg.get('base') or 'origin/HEAD'     # R11349: the remote's default branch (main or master)
     if not _git(wt, 'rev-list', '--max-count=1', f'{base}..HEAD'):
         return None, None
     branch = f'ab/{item_id}'
     if not re.fullmatch(r'ab/[A-Z]\d+', branch):
-        raise RemoteError(f'bad card id {item_id}', 2)
+        raise RemoteError(TEXT('delivery.bad-id', item_id=item_id), 2)
     from .gitserve import auth_env     # R11547-1: origin is the host's git service; the token goes as a header
     _git(wt, 'push', '--force-with-lease', 'origin', f'HEAD:refs/heads/{branch}', env=auth_env(cfg['url'], cfg['token']))
     return branch, sha
@@ -463,7 +454,7 @@ def knowledge_delivery(cfg, item_id):
         return None
     if _git(kwt, 'status', '--porcelain'):
         _git(kwt, 'add', '-A')
-        _git(kwt, 'commit', '-q', '-m', f'{item_id}: knowledge left uncommitted at done, committed by ab done')
+        _git(kwt, 'commit', '-q', '-m', TEXT('knowledge.commit', item_id=item_id))
     if not _git(kwt, 'rev-list', '--max-count=1', f'{kbase}..HEAD'):
         return None
     from .gitserve import auth_env
@@ -491,10 +482,9 @@ def done(cfg, item_id, path, js=False):
     if ksha:
         body['knowledge_delivery'] = {'branch': f'ab/{item_id}', 'commit': ksha}
     res = call(cfg, '/api/member/done', body)
-    took = {'taken': 'the host merges it into the knowledge repository when the card takes effect',
-            'conflict': 'it conflicts with what the host had for this card: the host posted a card to merge it'}
+    took = {'taken': TEXT('done.taken'), 'conflict': TEXT('done.conflict')}
     print(json.dumps(res, ensure_ascii=False) if js else
-          f'done {item_id}' + (f' (delivered {branch} at {sha[:10]}: the host\'s merge queue fetches it)'
-                               if branch else '')
-          + (f' (knowledge {ksha[:10]}: {took.get(res.get("knowledge_delivery"), res.get("knowledge_delivery"))})' if ksha else ''))
+          TEXT('done.ok', item_id=item_id) + (TEXT('done.delivered', branch=branch, sha=sha[:10]) if branch else '')
+          + (TEXT('done.knowledge', sha=ksha[:10],
+                  took=took.get(res.get("knowledge_delivery"), res.get("knowledge_delivery"))) if ksha else ''))
     return 0
