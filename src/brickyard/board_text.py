@@ -4,6 +4,9 @@ import os
 import re
 
 from .board_base import BROADCAST, HUMAN, ITEM_ID_RE, RECHECK_LINE_RE, RECHECK_NONE_RE
+from .prompttext import texts
+
+TEXT = texts(__file__)
 
 
 def recheck_line(text):
@@ -513,11 +516,11 @@ def conclusion_problem(text):
     """-> why `text` is not a usable conclusion ('' when it is): it is one line of at most CONCLUSION_MAX chars."""
     t = (text or '').strip()
     if not t:
-        return 'is empty'
+        return TEXT('conclusion.empty')
     if '\n' in t:
-        return 'has more than one line'
+        return TEXT('conclusion.lines')
     if len(t) > CONCLUSION_MAX:
-        return f'is {len(t)} characters long (at most {CONCLUSION_MAX})'
+        return TEXT('conclusion.long', size=len(t), most=CONCLUSION_MAX)
     return ''
 
 
@@ -556,14 +559,11 @@ def body_repeats_problem(conclusion, answer, checklist=''):
         if len(cp) >= REPEAT_MIN_PAIRS and len(fp) >= REPEAT_MIN_PAIRS:
             share = len(cp & fp) / min(len(cp), len(fp))
             if share >= REPEAT_SHARE:
-                return (f'opens with a paragraph that has {round(share * 100)}% of its words in the conclusion ("'
-                        + ' '.join(first.split())[:80] + '"): the user reads the conclusion right above it; delete '
-                        'that paragraph or write what the conclusion does not say')
+                return TEXT('repeats.paragraph', percent=round(share * 100), start=' '.join(first.split())[:80])
         m = _VERDICT.match(c)
         head = _plain(_CLAUSE_END.split(body, maxsplit=1)[0])
         if m and _plain(m.group(1)) and head == _plain(m.group(1)):
-            return (f'opens with the conclusion\'s verdict again ("{m.group(1)}"): the user reads the conclusion '
-                    'right above it; start with what it does not say')
+            return TEXT('repeats.verdict', verdict=m.group(1))
     ids, whats = [], []
     if isinstance(checklist, list):     # R9109-2: the item objects of a --fields-file
         checklist = [c for c in checklist if not in_frame(c)]    # R16513: the acceptance is the user's to check
@@ -583,8 +583,7 @@ def body_repeats_problem(conclusion, answer, checklist=''):
             if (m and m.group(1) in ids) or any(w in _plain(ln) for w in whats):
                 hit.append(' '.join(ln.split())[:60])
         if len(hit) >= min(2, len(ids)):
-            return (f'lists the to-do items again ({len(hit)} line(s), e.g. "{hit[0]}"): they are in checklist, '
-                    'which the user reads too; drop them from explain and say only what the list does not')
+            return TEXT('repeats.checklist', lines=len(hit), example=hit[0])
     return ''
 
 
@@ -600,9 +599,9 @@ def basis_problem(text):
     """-> why `text` is not a usable basis ('' when it is): not empty, at most BASIS_MAX chars."""
     t = (text or '').strip()
     if not t:
-        return 'is empty (no premise at all: write "none" and why)'
+        return TEXT('basis.empty')
     if len(t) > BASIS_MAX:
-        return f'is {len(t)} characters long (at most {BASIS_MAX}: only what this round adds or overturns)'
+        return TEXT('basis.long', size=len(t), most=BASIS_MAX)
     return ''
 
 
