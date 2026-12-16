@@ -658,7 +658,8 @@ class Board:
 
         def place(items):
             """R13205 (R13176/R13183): a card that changes the same file as a live card of this workload is
-            merged into it while that one has not started, else waits after it (board_overlap.placement).
+            merged into it while that one has not started and is of the same plan, else waits after it
+            (board_overlap.placement).
             R15489: then the card is refused when its waits close a cycle (board_cycle)."""
             _place(items)
             board_cycle.refuse_post(items, ev, BoardError)

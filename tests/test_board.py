@@ -293,6 +293,73 @@ class BoardTests(unittest.TestCase):
         part3 = b.post('request', 'bk', 'bk', 'part D', instance='p1', parent=step, touches=['src/brickyard/x.py'])
         self.assertEqual(part3.get('folded_into'), free)
 
+    def _two_plans(self, b):
+        """-> two plan cards (each an authorized round Quoting an unauthorized one), claimed by p1 and p2."""
+        out = []
+        for n in ('1', '2'):
+            talk = b.post('request', 'bk', 'user', 'talk ' + n, instance='ui', modify=False, touches=[])['id']
+            pid = b.post('request', 'bk', 'user', 'plan ' + n, instance='ui', refs=[talk], touches=[])['id']
+            b.claim(pid, 'bk', 'p' + n)
+            out.append(pid)
+        return out
+
+    def test_cards_of_different_plans_are_ordered_not_merged(self):
+        """R16676 (R16623-4): a plan goes live as a whole, so a card merged into another plan's card would go live
+        with that plan. Same file, different plans: the later card waits --after the earlier one; a card under no
+        plan differs from one in a plan; within one plan they are merged as before."""
+        b = Board(self.dir)
+        p1, p2 = self._two_plans(b)
+        a = b.post('request', 'bk', 'bk', 'a', instance='p1', parent=p1, touches=['src/x.py'])['id']
+        c = b.post('request', 'bk', 'bk', 'c', instance='p2', parent=p2, touches=['src/x.py'])
+        self.assertNotIn('folded_into', c)
+        self.assertEqual((c['after'], c['after_overlap']), ([a], {'ids': [a], 'files': ['src/x.py']}))
+        free = b.post('request', 'bk', 'user', 'no plan', instance='ui', touches=['src/x.py'])
+        self.assertNotIn('folded_into', free)
+        self.assertEqual(free['after'], [a, c['id']])
+        # the same plan: merged
+        d = b.post('request', 'bk', 'bk', 'd', instance='p2', parent=p2, touches=['src/x.py'])
+        self.assertEqual(d.get('folded_into'), c['id'])
+        # a new plan card is a plan of its own: never merged into a card of no plan, nor one of no plan into it
+        n = b.post('request', 'bk', 'user', 'no plan', instance='ui', touches=['src/y.py'])['id']
+        talk = b.post('request', 'bk', 'user', 'talk 3', instance='ui', modify=False, touches=[])['id']
+        p3 = b.post('request', 'bk', 'user', 'plan 3', instance='ui', refs=[talk], touches=['src/y.py', 'src/z.py'])
+        self.assertNotIn('folded_into', p3)
+        self.assertEqual(p3['after'], [n])
+        m = b.post('request', 'bk', 'user', 'no plan either', instance='ui', touches=['src/z.py'])
+        self.assertNotIn('folded_into', m)
+        self.assertEqual(m['after'], [p3['id']])
+
+    def test_two_plans_never_wait_on_each_other(self):
+        """R16676: waiting on a card of another plan lasts until that plan is live, i.e. until all its cards are done:
+        a card of plan 1 is not put --after a card of plan 2 when plan 2 already waits on plan 1 (through any
+        card of it), and such a wait set by hand is refused."""
+        b = Board(self.dir)
+        p1, p2 = self._two_plans(b)
+        a = b.post('request', 'bk', 'bk', 'a', instance='p1', parent=p1, touches=['src/x.py'])['id']
+        c = b.post('request', 'bk', 'bk', 'c', instance='p2', parent=p2, touches=['src/x.py', 'src/y.py'])
+        self.assertEqual(c['after'], [a])
+        e = b.post('request', 'bk', 'bk', 'e', instance='p1', parent=p1, touches=['src/y.py'])
+        self.assertNotIn('folded_into', e)
+        self.assertEqual(e['after'], [])                      # c waits for plan 1 to land, and e is part of it
+        with self.assertRaises(BoardError) as err:
+            b.post('request', 'bk', 'bk', 'by hand', instance='p1', parent=p1, after=[c['id']], touches=[])
+        self.assertIn(f'{c["id"]} -> {p1} -> (new card)', str(err.exception))
+        b.claim(e['id'], 'bk', 'w1')
+        with self.assertRaises(BoardError):
+            b.wait(e['id'], 'w1', [f'after:{c["id"]}'], 'n')
+
+    def test_merge_target_never_put_after_a_card_waiting_on_it(self):
+        """R16676: the new card joins `a` (no plan); a plan's card on the same file already waits on `a`, so `a`
+        does not get it as --after."""
+        b = Board(self.dir)
+        p1, _ = self._two_plans(b)
+        a = b.post('request', 'bk', 'user', 'a', instance='ui', touches=['src/x.py'])['id']
+        c = b.post('request', 'bk', 'bk', 'c', instance='p1', parent=p1, touches=['src/x.py'])
+        self.assertEqual(c['after'], [a])
+        d = b.post('request', 'bk', 'user', 'd', instance='ui', touches=['src/x.py'])
+        self.assertEqual((d.get('folded_into'), d.get('fold_after')), (a, None))
+        self.assertEqual(b.fold()[a]['after'], [])
+
     def test_wait_cycle_refused_on_every_path(self):
         """R15489 (R15470-2): a wait that closes a cycle is refused on every path that adds one, the cycle named;
         before, only the overlap placement avoided one (R15225) and A --after B, then B `ab wait --on after:A`

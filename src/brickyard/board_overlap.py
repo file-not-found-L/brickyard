@@ -11,6 +11,8 @@ this family's live cards of the same workload, whatever posted it (a split, a pl
   once that card is done and landed (its parent's children wait follows). The user's R13176: merged, not queued.
 - one already started (claimed, at work) changes it: the new card gets `--after` on it, so it starts only once
   that card has landed (dep_met waits for the merge, R9554). The user's R13183.
+- one not started yet, but of another plan (or one of the two under no plan; R16676): each plan goes live as a whole,
+  so merged, the one's change would go live with the other's plan. The new card gets `--after` on it instead.
 
 Never compared: the poster's own items and their ancestors (a part must not wait on the card that waits on its
 parts), cards that cannot finish before those (R15225, R15489: board_cycle's walk), cards parked in a wait (their own change is delivered or not started; their children are compared),
@@ -20,6 +22,7 @@ import json
 import re
 
 from . import board_cycle
+from .plans import plan_of
 
 CODE_EXT = ('py', 'js', 'mjs', 'ts', 'tsx', 'css', 'html', 'json', 'toml', 'yml', 'yaml', 'ps1', 'sh', 'bat')
 # a path or a file name with a code extension; `<repo>:` prefixes and `:line` suffixes fall outside the match
@@ -105,8 +108,9 @@ def _lineage(items, parent, instance):
 def placement(items, ev, instance, system_posters=('daemon', 'reconcile')):
     """-> (fold_into, after_ids, files): where the new card `ev` (a post event, its `touches` already set)
     goes. fold_into: the earliest open card of the same workload it shares a file with and may be merged into
-    (same modify / discuss / assignee, a plain worker or person card), else None. after_ids: started cards it
-    shares a file with (claimed, at work), to wait on. files: the shared files, for the message."""
+    (same plan / modify / discuss / assignee, a plain worker or person card), else None. after_ids: the cards it
+    shares a file with that are started (claimed, at work) or would take it in but for their plan, to wait on.
+    files: the shared files, for the message."""
     mine = ev.get('touches') or []
     if not mine:
         return None, [], []
@@ -115,6 +119,7 @@ def placement(items, ev, instance, system_posters=('daemon', 'reconcile')):
     # target: those hold the new card (its ancestors through their children, the poster's held cards through
     # their follow-ups), so folding it in or putting it --after closes a cycle (R15007/R15008 into R14498)
     held = {s: [board_cycle.NEW] for s in skip}
+    plan = board_cycle.plan_of_new(items, ev)
     fold, after, files = None, [], []
     for it in sorted(items.values(), key=lambda i: i.get('seq') or 0):
         if it['id'] in skip or it.get('to') != ev['to'] or it.get('kind') not in ('request', 'incident'):
@@ -122,17 +127,23 @@ def placement(items, ev, instance, system_posters=('daemon', 'reconcile')):
         if it.get('state') not in ('open', 'claimed') or it.get('waiting') or it.get('folded_into'):
             continue
         both = shared(mine, touches_of(it))
-        if not both or board_cycle.cycle(items, board_cycle.NEW, [it['id']], held):
+        if not both or board_cycle.cycle(items, board_cycle.NEW, board_cycle.landing(items, plan, [it['id']]), held):
             continue
         if it['state'] == 'claimed':
             after.append(it['id'])
-        elif fold is None and _foldable(it, ev, system_posters):
+        elif not _foldable(it, ev, system_posters):
+            continue
+        elif plan_of(items, it['id']) != plan:
+            after.append(it['id'])
+        elif fold is None:
             fold = it['id']
         else:
             continue
         files += [f for f in both if f not in files]
     if fold:   # the card it joins waits on the started ones too (fold() adds them to its after)
-        after = [a for a in after if a not in (items[fold].get('after') or [])]
+        held[board_cycle.NEW] = [fold]     # and never on a card that itself waits on the one it joins (R16676)
+        after = [a for a in after if a not in (items[fold].get('after') or [])
+                 and not board_cycle.cycle(items, fold, board_cycle.landing(items, plan, [a]), held)]
     return fold, after, files
 
 
@@ -176,8 +187,9 @@ def overlap_hint(ev):
                 f'Wrong merge (it does not change those files): cancel it and post again with `--touches <its files>`.')
     o = ev.get('after_overlap')
     if o:
-        return (f'{ev["id"]} changes the same {", ".join(o["files"])} as {", ".join(o["ids"])}, already started: '
-                f'it waits (--after) until that has landed, then starts on top of it (R13183).')
+        return (f'{ev["id"]} changes the same {", ".join(o["files"])} as {", ".join(o["ids"])}, already started '
+                f'or of another plan (each plan goes live on its own, so they are not merged): it waits (--after) '
+                f'until that has landed, then starts on top of it (R13183, R16676).')
     return None
 
 

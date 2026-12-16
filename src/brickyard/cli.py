@@ -157,7 +157,8 @@ def _parser():
     s.add_argument('--touches', metavar='PATHS',
                    help='R13205: the repo files this card will change, comma-separated (`-`: no code); default: '
                         'the code paths its title and body name. A live card of the same workload that changes '
-                        'one of them takes this one in (not started yet) or holds it until it lands (started)')
+                        'one of them takes this one in (not started yet) or holds it until it lands (started, '
+                        'or of another plan)')
     s.add_argument('--ref', action='append', default=[])
     s.add_argument('--urgent', action='store_true', help=argparse.SUPPRESS)   # R885: accepted, ignored (old briefs)
     s.add_argument('--wait', action='store_true', help='you need the result to continue: the done wakes you (if the setup allows)')
