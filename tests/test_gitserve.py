@@ -91,6 +91,30 @@ class GitServeTest(ServerBase):
     def ls(self, url, env=None):
         return sorted(l.split('\t')[1] for l in git(self.tmp.name, 'ls-remote', url, env=env or self.env).splitlines())
 
+    def test_the_hook_on_disk(self):
+        """R17287: its words come from gitserve.prompts.md; the rest of the script is this, byte for byte."""
+        with open(os.path.join(gitserve.hooks_dir(self.fdir), 'pre-receive'), 'rb') as fh:
+            got = fh.read().decode('utf-8')
+        said = {k: gitserve.shell_words(gitserve.TEXT(k), 'ref') for k in ('hook.not-held', 'hook.delete')}
+        self.assertEqual(got, """#!/bin/sh
+# brickyard gitserve (R11547-1): a member pushes only refs/heads/ab/<id> of a card their runner holds now
+while read old new ref; do
+  short=${ref#refs/namespaces/*/refs/}
+  [ "$short" = "$ref" ] || ref="refs/$short"
+  case " $AB_GIT_ALLOW " in
+    *" $ref "*) ;;
+    *) echo "<not-held>" >&2; exit 1;;
+  esac
+  case "$new" in
+    0000000000000000000000000000000000000000) echo "<delete>" >&2; exit 1;;
+  esac
+done
+exit 0
+""".replace('<not-held>', said['hook.not-held']).replace('<delete>', said['hook.delete']))
+        # nothing in today's words needed escaping: the script is the one from before the move
+        self.assertIn('echo "brickyard: you may push only refs/heads/ab/<id>', got)
+        self.assertIn('not $ref" >&2', got)
+
     def test_member_sees_only_the_base_branch(self):
         self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])
         dst = os.path.join(self.tmp.name, 'clone')

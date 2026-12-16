@@ -56,8 +56,18 @@ class HomeTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.home, 'repo', 'a.txt')))
         self.assertTrue(os.path.isfile(os.path.join(fdir, '.brickyard', 'k.md')))   # knowledge.home of the briefs
         hooks = git(os.path.join(self.home, 'repo'), 'config', 'core.hooksPath')
-        with open(os.path.join(hooks, 'pre-push'), encoding='utf-8') as fh:
-            self.assertIn('refs/heads/ab/*', fh.read())
+        with open(os.path.join(hooks, 'pre-push'), 'rb') as fh:     # R17287: byte for byte but for its words
+            self.assertEqual(fh.read().decode('utf-8'), """#!/bin/sh
+# brickyard member machine (R9179): this clone pushes only card branches ab/<id>, never master or another branch
+while read local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/ab/*) ;;
+    *) echo "<words>" >&2; exit 1;;
+  esac
+done
+exit 0
+""".replace('<words>', memberhome.shell_words(memberhome.TEXT('pre-push.refused'), 'remote_ref')))
+        self.assertIn('refusing to push $remote_ref (', memberhome.PRE_PUSH)
         with open(settings, encoding='utf-8') as fh:
             s = json.load(fh)
         self.assertEqual((s['member'], s['family'], s['token'], s['root']), ('alice', 'fam', 'abm_x', os.path.join(fdir, '_board')))
