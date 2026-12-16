@@ -5,10 +5,13 @@ from .. import hostrun
 from ..board import CLAIMABLE, HUMAN
 from ..control.common import iso
 from ..control.status import write_status
+from ..prompttext import texts
 from . import clocks, plnclean
 from .registry import TERMINAL, instance_status, merge_plan_windows, plan_limit_current, plan_usage_of
 from .core_lib import (DEFAULT_ACCOUNT, ENDED_WITH_HOST, MAX_FAILS, MAX_HEALTH_MISSES, PLAN_LIMIT_FALLBACK, _posix,
                        hit_plan_limit, plan_dir_for)
+
+TEXT = texts(__file__)
 
 
 class LifecycleSteps:
@@ -273,11 +276,9 @@ class LifecycleSteps:
                 if self.slots() <= 0 or self.over_budget():
                     return
                 old, cur = rec.get('account') or DEFAULT_ACCOUNT, self.account() or DEFAULT_ACCOUNT
-                why = (f'account {old} is over its plan limit until {iso(other["until"])}; '
-                       f'the work continues under the selected account {cur}')
-                line = (f'your predecessor was cut off by the plan usage limit of account {old}; you run under '
-                        f'account {cur}: continue its item')
-                if self.hand_on(rec, [line], why, f'its account {old} hit the plan usage limit; moved to {cur}'):
+                why = TEXT('limit.moved.why', old=old, until=iso(other["until"]), cur=cur)
+                line = TEXT('limit.moved.line', old=old, cur=cur)
+                if self.hand_on(rec, [line], why, TEXT('limit.moved.note', old=old, cur=cur)):
                     rec.pop('limit_cut', None)
                 continue
             if rec['kind'] != 'long' or not self.holds_claims(rec):
@@ -285,8 +286,7 @@ class LifecycleSteps:
                 continue
             if self.slots() <= 0 or self.over_budget():
                 return
-            line = ('resume: your last turn was cut off by the plan usage limit, which has reset now; '
-                    'continue the item you hold')
+            line = TEXT('limit.resume')
             if self.deliver(rec, [line]):
                 rec.pop('limit_cut', None)
 
