@@ -51,8 +51,11 @@ if os.path.join(REPO, 'src') not in sys.path:
     sys.path.insert(0, os.path.join(REPO, 'src'))
 
 from brickyard.procs import pid_alive, proc_ctime, proc_exe, same_process  # noqa: E402
+from brickyard.prompttext import texts  # noqa: E402
 from brickyard.runtime import Runtime, RuntimeError_, TELEMETRY_KEYS, clip, editor_env  # noqa: E402
 from brickyard.winproc import background_kw  # noqa: E402
+
+TEXT = texts(__file__)
 
 DEFAULT_COMMAND = ('gemini', '--acp')
 PROTOCOL_VERSION = 1
@@ -354,13 +357,11 @@ class AcpRuntime(Runtime):
                 'rules': None, 'lint': f'{self.python} -m brickyard ab plan lint'}
 
     def setup_steps(self, workload, plan_dir, workdir):
-        steps = [f'You are a headless {self.label} agent: no human is watching and nobody can approve a command, so '
-                 'do the work with your tools and report only through the board. Run each board command as its own '
-                 'shell command.']
+        steps = [TEXT('setup.headless', label=self.label)]
         try:
             from brickyard import userprefs
-            steps.append("The user's standing preferences (values from "
-                         f"{userprefs.path().replace(os.sep, '/')} [user]): " + userprefs.prefs_text())
+            steps.append(TEXT('setup.preferences', path=userprefs.path().replace(os.sep, '/'),
+                              prefs=userprefs.prefs_text()))
         except Exception:
             pass
         return steps
@@ -528,12 +529,11 @@ class AcpRuntime(Runtime):
         for k in range(1, n):
             t = self._load(os.path.join(d, f'turn-{k}.json'))
             if t:
-                parts.append(f'--- turn {k} prompt (tail):\n{(t.get("prompt") or "")[-3000:]}\n'
-                             f'--- turn {k} your last message:\n{t.get("result") or "(none)"}')
+                parts.append(TEXT('recap.turn', k=k, prompt=(t.get("prompt") or "")[-3000:],
+                                  result=t.get("result") or TEXT('recap.no-result')))
         if not parts:
             return ''
-        return ('(Your earlier conversation could not be reloaded; this is a new session. What it held:)\n'
-                + '\n'.join(parts) + '\n--- now:\n')
+        return TEXT('recap', turns='\n'.join(parts))
 
     def run_job(self, job):
         inst, n, workdir, env = job['instance'], job['turn'], job['workdir'], job['env']
