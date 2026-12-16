@@ -10,10 +10,13 @@ import os
 from ..board import AUTO, PROMPTS, Conflict, join_modify, merge_tracked
 from .. import board_repair, knowledge as kn, release
 from ..procs import proc_ctime, proc_exe, same_process
+from ..prompttext import texts
 from . import console, headclock, mergequeue, worktrees
 from .policy import read_policy_raw
 from .registry import TERMINAL
 from .core_lib import plan_dir_for
+
+TEXT = texts(__file__)
 
 
 class MergeSteps:
@@ -168,22 +171,19 @@ class MergeSteps:
         cur = {'status': f.get('status'), 'pip': f.get('pip'), 'new': f.get('new'), 't': self.now, 'key': key}
         if bad and prev.get('key') != key:
             path = f.get('path') or '?'
-            why = {'dirty': '运行版里有未提交的改动',
-                   'diverged': '运行版有开发 master 里没有的提交（分叉了）',
-                   'detached': '运行版不在跟踪的分支上',
-                   'fetch_failed': '从本机开发仓库取 master 失败',
-                   'error': '快进时出错'}.get(f.get('status'), '')
+            why = {'dirty': TEXT('release.why.dirty'),
+                   'diverged': TEXT('release.why.diverged'),
+                   'detached': TEXT('release.why.detached'),
+                   'fetch_failed': TEXT('release.why.fetch-failed'),
+                   'error': TEXT('release.why.error')}.get(f.get('status'), '')
             if f.get('pip') == 'failed':
-                title = '[release] 运行版已前移，但 pip install -e 失败'
-                body = (f'合并列车落地后运行版 {path} 已快进到 {(f.get("new") or "")[:7]}，pyproject.toml 变了，'
-                        f'但重新安装失败（代码照样生效，新依赖/入口没装上）。请手动运行：\n\n'
-                        f'"<运行版 python>" -m pip install -e "{path}[test]"\n\n{f.get("output") or ""}')
+                title = TEXT('release.pip.title')
+                body = TEXT('release.pip.body', path=path, new=(f.get("new") or "")[:7], output=f.get("output") or "")
             else:
-                title = '[release] 运行版没跟上开发 master：合并的改动还没生效'
-                body = (f'合并列车落地了 {f.get("branch")}，但运行版 {path} 没有前移：{why}。'
-                        f'运行版停在 {(f.get("old") or "")[:7]}，开发 master 在 {(f.get("new") or "")[:7] or "?"}。'
-                        f'在运行版目录里清掉改动或多出的提交（git status / git log）后，下一趟合并会自动快进；'
-                        f'这期间新合并的 brickyard 代码都不会生效。\n\n{f.get("output") or ""}')
+                title = TEXT('release.behind.title')
+                body = TEXT('release.behind.body', branch=f.get("branch"), path=path, why=why,
+                            old=(f.get("old") or "")[:7], new=(f.get("new") or "")[:7] or "?",
+                            output=f.get("output") or "")
             ev = self.board.post('notice', 'user', 'daemon', title[:200], body)
             cur['item'] = ev['id']
         elif bad:
@@ -253,9 +253,9 @@ class MergeSteps:
             cur = {'status': res['status'], 'head': head, 't': self.now, 'item': prev.get('item')}
             if res['status'] in ('conflict', 'rejected') and not prev.get('item'):
                 to = os.path.basename(os.path.normpath(self.family_dir))
-                title, body = ((f'[knowledge] 卡 {iid} 的知识合进知识主干时冲突', knowtrees.conflict_body)
+                title, body = ((TEXT('knowledge.conflict.title', iid=iid), knowtrees.conflict_body)
                                if res['status'] == 'conflict' else
-                               (f'[knowledge] 卡 {iid} 的知识没通过知识仓库的提交检查', knowtrees.rejected_body))
+                               (TEXT('knowledge.rejected.title', iid=iid), knowtrees.rejected_body))
                 ev = self.board.post('request', to if to in self.wls else 'user', 'daemon', title[:200],
                                      body(repo, iid, res['files']), refs=[iid], modify=False)
                 cur['item'] = ev['id']
@@ -719,20 +719,18 @@ def delivery_return_text(it, d, res):
     br, base, st = d.get('branch') or res.get('branch'), res.get('base') or 'master', res.get('status')
     sha = (d.get('commit') or '')[:10]
     if st == 'rejected' and res.get('why') == 'missing':
-        what = (f'主机上没有你推的分支 {br}：交卡前先把它推到主机（runner 的 origin，只推 {br}，不推 {base}）；'
-                f'runner 还在推 GitHub 的话先更新 runner')
+        what = TEXT('return.missing', br=br, base=base)
     elif st == 'rejected':
-        what = (f'你推到主机的 {br} 最新提交是 {(res.get("got") or "?")[:10]}，不是交卡时写的 {sha}：'
-                f'推完再交，交卡时填推上去的那个提交号')
+        what = TEXT('return.other-commit', br=br, got=(res.get("got") or "?")[:10], sha=sha)
     elif st == 'conflict':
-        what = (f'{br} 变基到 {base} 时冲突（' + '、'.join(res.get('files') or ['git 没列出文件'])
-                + f'）：在你的 clone 里 pull {base}、把 {br} rebase 上去解决冲突，推上去后再交卡')
+        what = TEXT('return.conflict', br=br, base=base,
+                    files='、'.join(res.get('files') or [TEXT('return.no-files')]))
     else:
         names = res.get('failed_names') or []
-        what = (f'{br} 变基到 {base} 后全量测试没过（' + ('、'.join(names[:5]) or f'退出码 {res.get("returncode")}')
-                + '）：修好、推上去后再交卡')
+        what = TEXT('return.tests-failed', br=br, base=base,
+                    names='、'.join(names[:5]) or TEXT('return.exit-code', code=res.get("returncode")))
     out = (res.get('output') or '').strip()
     failed = st == 'tests_failed'      # R13183-1: its output is the failure section (mergequeue.failure_text): its start
     tail = out[:2000] if failed else out[-1000:]
-    return (f'合并队列没合 {br}（{sha}），卡退回给 {d.get("member") or "成员"}：{what}。'
-            + (f'\n{"失败详情" if failed else "输出末尾"}：\n```\n{tail}\n```' if tail and st != 'rejected' else ''))
+    return TEXT('return', br=br, sha=sha, member=d.get("member") or TEXT('return.member'), what=what,
+                show=tail and st != 'rejected', failed=failed, tail=tail)
