@@ -270,6 +270,7 @@
  "src/brickyard/userprefs.py#explain_text": [],
  "src/brickyard/userprefs.py#language_text": [],
  "src/brickyard/view.py#render_md": [],
+ "tools/mcp-gateway/mcp_gateway.py#Backend._probe": [],
  "tools/mcp-gateway/mcp_gateway.py#Gateway._describe": [],
  "tools/mcp-gateway/mcp_gateway.py#Gateway._handle_meta": [],
  "tools/mcp-gateway/mcp_gateway.py#Gateway._instructions": [],
