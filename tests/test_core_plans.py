@@ -111,6 +111,70 @@ class PlanLandingTest(Base):
         self.assertEqual(self.reg().data.get('plans'), {})
         self.assertFalse(os.path.isdir(os.path.join(self.tmp.name, f'repo-plan-{pid}')))
 
+    def test_one_authorization_goes_live_as_several_plans(self):
+        """R16661 (R16623-1), the whole way: one card the user authorized is split into three plan cards; each has its
+        own branch and lands alone; the one `--after` the first, and a card of the third that changes the same file,
+        start only once the first is in master; the authorized card wakes when all are live."""
+        from brickyard import plans
+        from brickyard.thread_context import thread_lines
+
+        def post(title, inst, to='elsewhere', **kw):
+            return self.board.post('request', to, 'scripts', title, instance=inst, **kw)
+
+        talk = self.board.post('request', 'elsewhere', 'user', 'plan it', modify=False)['id']
+        auth = self.board.post('request', 'elsewhere', 'user', 'Authorized', refs=[talk], modify=True)['id']
+        self.board.claim(auth, 'elsewhere', 'me')
+        p1 = post('plan 1', 'me', refs=[talk])['id']
+        p2 = post('plan 2', 'me', to='scripts', refs=[talk], after=[p1])['id']
+        p3 = post('plan 3', 'me', refs=[talk])['id']
+        items = self.board.fold()
+        self.assertEqual([items[p]['modify'] for p in (p1, p2, p3)], [True] * 3)      # no second authorization
+        self.assertEqual([plans.plan_of(items, p) for p in (p1, p2, p3)], [p1, p2, p3])
+        brief = '\n'.join(thread_lines(items[auth], items)[0])
+        self.assertIn(f'already split into (R16623): {p1} (open), {p2} (open), {p3} (open)', brief)
+        self.board.wait(auth, 'me', [f'after:{p}' for p in (p1, p2, p3)], 'split', resume=True)
+        self.board.claim(p1, 'elsewhere', 'i1')
+        self.board.claim(p3, 'elsewhere', 'i3')
+        a = post('a', 'i1', to='scripts', parent=p1, touches=['a.txt'])['id']
+        same = post('a too', 'i1', to='scripts', parent=p1, touches=['a.txt'])['id']
+        c = post('c', 'i3', to='scripts', parent=p3, touches=['a.txt'])['id']
+        items = self.board.fold()
+        self.assertEqual(items[same].get('folded_into'), a)                           # one plan: merged
+        self.assertEqual((items[c].get('folded_into'), items[c]['after']), (None, [a]))   # two plans: one after the other
+
+        self.tick()
+        self.assertEqual(self.worker(a)[1]['base'], f'plan/{p1}')
+        self.hand_in(a, 'a.txt', '1\n')
+        self.acts(4)
+        self.board.done(p1, 'i1', 'plan 1 made')
+        self.board.settle()
+        items = self.board.fold()                                                    # done, in plan/<p1>, not live
+        self.assertEqual((self.sha('master'), items[p1]['state'], items[a]['merge']['state']),
+                         (self.master0, 'done', 'merged'))
+        self.assertEqual([(items[i]['state'], items[i].get('instance')) for i in (p2, c)], [('open', None)] * 2)
+        self.assertIn(f'after:{p1} (done, live once plan {p1} lands)', items[auth]['waiting']['pending'])
+        kinds = self.kinds(self.acts(6))
+        self.assertIn('plan_landed', kinds)
+        self.assertNotIn('start', kinds[:kinds.index('plan_landed')])
+        live1 = self.sha('master')
+        for iid, p in ((p2, p2), (c, p3)):                                           # started, on what plan 1 changed
+            wt = self.worker(iid)[1]
+            self.assertEqual(wt['base'], f'plan/{p}')
+            self.assertTrue(os.path.exists(os.path.join(wt['path'], 'a.txt')))
+
+        self.hand_in(p2, 'b.txt', '2\n')
+        self.assertIn('plan_landed', self.kinds(self.acts(6)))                        # plan 2 alone: 3 is not done
+        self.assertEqual(git('-C', self.repo, 'diff', '--name-only', live1, 'master').split(), ['b.txt'])
+        self.assertEqual(self.item(auth)['state'], 'claimed')
+        self.hand_in(c, 'a.txt', '3\n')
+        self.acts(4)
+        self.board.done(p3, 'i3', 'plan 3 made')
+        self.assertIn('plan_landed', self.kinds(self.acts(6)))
+        self.assertEqual(git('-C', self.repo, 'show', 'master:a.txt'), '3')
+        self.assertFalse(any(self.has(f'plan/{p}') for p in (p1, p2, p3)))
+        self.board.settle()
+        self.assertEqual(self.item(auth)['state'], 'open')                           # back, to check the whole
+
     def test_a_part_waiting_for_the_user_holds_the_plan(self):
         pid, parts = self.plan()
         self.in_plan(pid, parts)
