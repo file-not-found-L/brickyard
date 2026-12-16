@@ -45,8 +45,10 @@ import threading
 import time
 
 from . import gitserve, members, memberwork
+from .prompttext import shell_words, texts
 from .winproc import quiet_kw
 
+TEXT = texts(__file__)
 CONFIG = os.path.join('~', '.brickyard', 'runner.json')
 DEFAULTS = {
     'url': members.PUBLIC_URL,     # the owner's console, as members reach it
@@ -68,12 +70,12 @@ DEFAULTS = {
     'turn_timeout_s': 3600,
     'agent': None,
 }
-PRE_PUSH = """#!/bin/sh
+PRE_PUSH = f"""#!/bin/sh
 # brickyard member machine (R9179): this clone pushes only card branches ab/<id>, never master or another branch
 while read local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
     refs/heads/ab/*) ;;
-    *) echo "brickyard: refusing to push $remote_ref (only refs/heads/ab/<card id>)" >&2; exit 1;;
+    *) echo "{shell_words(TEXT('pre-push.refused'), 'remote_ref')}" >&2; exit 1;;
   esac
 done
 exit 0
