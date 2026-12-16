@@ -76,7 +76,9 @@ def guarded(path, cwd=None, env=None):
         return actionrules.render('hook-plan-guard', {'plan-rules': bool(rules)},
                                   {'file': kind, 'plan-rules': rules})[0]
     except Exception:   # the skill cannot be read: the Write is refused all the same, in these few words
-        return f'[brickyard plan guard] {kind} already exists: change it with Edit, not Write.'
+        from brickyard.prompttext import texts
+        TEXT = texts(__file__)
+        return TEXT('exists', kind=kind)
 
 
 def decide(data, env=None):
