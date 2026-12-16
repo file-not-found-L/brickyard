@@ -89,7 +89,7 @@ class PlansTest(unittest.TestCase):
         self.items['R4'].update(state='done')
         self.items['R2'].update(waiting={'pending': ['child:R3 (claimed)']})
         self.assertEqual(plans.status(self.items, 'R2'), {'ready': True, 'blocking': [], 'waiting_user': []})
-        self.items['R5']['waiting'] = {'pending': ['restart:daemon', 'count:board:3']}
+        self.items['R5']['waiting'] = {'pending': ['restart:daemon', 'proc:4242']}
         self.assertEqual(plans.status(self.items, 'R2')['blocking'], ['R2', 'R3', 'R5'])
 
     def test_a_dependency_merged_into_the_plan_frees_only_the_plans_own_cards(self):

@@ -48,11 +48,8 @@ def monitor_rows(view):
             elif g['stage'] == 'paused':
                 if g['resolved'] or g['text'] is None:
                     continue    # met (settled next tick), or `user`: that is under Waiting on you
-                verifying = g['kind'] == 'count'
-                row(it, waits_for(g['on'], g['branch'], g['merge']),
-                    TEXT('monitor.verifying') if verifying else TEXT('monitor.paused'),
-                    g['text'], g['since'], TEXT('monitor.paused-until', at=fmt_t(at)) if at is not None
-                    else ('none' if g['kind'] in ('merges', 'count') else '—'))
+                row(it, waits_for(g['on'], g['branch'], g['merge']), TEXT('monitor.paused'), g['text'], g['since'],
+                    TEXT('monitor.paused-until', at=fmt_t(at)) if at is not None else '—')
     for w in view['workloads']:
         for it in w['waiting']:
             for g in card_waits(items, it):

@@ -252,7 +252,7 @@ def wake_base(fdir):
 
 
 def wait_token(items):
-    """A digest of the waits a head step acts on (claimed cards waiting with a commit or a restart / merges gate):
+    """A digest of the waits a head step acts on (claimed cards waiting with a commit or a restart gate):
     a new or settled one counts as a head event (R10626: '或有新等待'). R12137: so does a waiting card's merge
     record marked merged / dropped (its restart wait is judged by the commit it landed as)."""
     h = hashlib.sha1()
@@ -355,10 +355,6 @@ def due_moments(tick):
         if it.get('state') == 'done' and isinstance(r, dict) and not r.get('fired'):
             ts.append(wait_deadline_at(r, dflt))
             counted = counted or any(str(o).startswith('count:') for o in r.get('on') or ())
-        w = it.get('waiting') if it.get('state') == 'claimed' else None
-        if w and w.get('pending'):
-            counted = counted or any(str(o).startswith('count:') and o not in (w.get('resolved') or ())
-                                     for o in w.get('on') or ())
     ts = [t for t in ts if t is not None]
     if counted:
         ts.append((data.get('gate_waits_t') or 0) + COUNT_EVERY)

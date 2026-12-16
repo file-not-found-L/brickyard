@@ -40,7 +40,7 @@ from .lock import FileLock
 # brickyard.board.<name> (callers, tests and monkeypatches use this module).
 from .board_base import (  # noqa: F401
     AUTO, BROADCAST, CLAIMABLE, COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, DEFAULT_LEASE_S, HUMAN,
-    ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RENAMED, RECHECK_GATES, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
+    ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RENAMED, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
     _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
     _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, has_read, is_discuss,
     PROMPTS, carried_modify, join_modify, is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX,
@@ -143,7 +143,7 @@ from .board_text import (  # noqa: F401
 from .board_waits import (  # noqa: F401
     WaitFacts, _Already, _children_only, awaiting_merge, merge_tracked, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
     card_waits, check_undelivered, child_blocks, claim_questions, children_all_read, count_pattern_error, count_record_text,
-    count_since, delivered_to, dep_met, dep_word, deps_done, merge_holds, merges_after, own_merge_start, pending_waits, unmet_deps, waiting_on,
+    count_since, delivered_to, dep_met, dep_word, deps_done, merge_holds, live_parts, merges_after, own_merge_start, pending_waits, split_recheck, unmet_deps, waiting_on,
     settled_result, shown_items, unread_answer, user_has_read, wait_deadline_at, wait_deadline_s, wait_gate,
     waits_for, woken_by_answers)
 from .plans import plan_id
@@ -569,10 +569,14 @@ class Board:
             elif op == 'wait':
                 if e.get('rewrite'):         # R6617: see done
                     it['given'] = None
-                it['waiting'] = {'on': list(e['on']), 'note': event_text(e, 'note') or '', 'commit': e.get('commit'),
-                                 't': e['t'], 'instance': inst, 'resolved': {},
-                                 'deadline_s': e.get('deadline_s'), 'resume': bool(e.get('resume')),
-                                 'count_pattern': e.get('count_pattern'),
+                todo, gates = split_recheck(e['on'])     # R17724: the one place that tells the two apart
+                it['waiting'] = {'on': todo, 'note': event_text(e, 'note') or '', 'commit': e.get('commit'),
+                                 't': e['t'], 'instance': inst, 'resolved': {}, 'deadline_s': e.get('deadline_s'),
+                                 # with a recheck it ends done (older waits on count: were written with resume)
+                                 'resume': bool(e.get('resume')) and not gates,
+                                 # R2577: `instance`: its gates count from that instance's own merge
+                                 'recheck': {'on': gates, 't': e['t'], 'deadline_s': e.get('deadline_s'),
+                                             'count_pattern': e.get('count_pattern'), 'instance': inst} if gates else None,
                                  **_round(e, 'note')}         # R6927, R7936, R8584, R9109-1
                 it['instance'] = None    # held by the workload now: no instance has to stay alive (or hand it off)
                 if 'commits' in e:       # R2708: a task delivered by `ab wait` (merges:/restart:) records them here
@@ -585,6 +589,8 @@ class Board:
             elif op == 'wait_deadline':      # R2353: a deadline set on a wait already parked (from its start)
                 if it['waiting']:
                     it['waiting']['deadline_s'] = e.get('deadline_s')
+                    if it['waiting'].get('recheck'):
+                        it['waiting']['recheck']['deadline_s'] = e.get('deadline_s')
             elif op == 'grant':              # R3556: the user authorized it in the console (Board.grant)
                 it['modify'] = True
                 it['granted'] = {'t': e['t'], 'via': e.get('via')}
@@ -948,10 +954,9 @@ class Board:
             if op == 'renew':
                 _refuse_handed_off(items, instance, item_id)
             if op == 'done' and not force:
-                live = [c for c in it['children'] if items[c]['state'] in ('open', 'claimed')]
+                live, fu = live_parts(items, it)
                 if live:
                     raise Conflict(TEXT('done.children', card=item_id, children=", ".join(live)))
-                fu = [o['id'] for o in followups(items, it) if o['state'] in LIVE and not o.get('parent')]
                 if fu:   # R1987: the task is done only once what it set off is done too
                     raise Conflict(TEXT('done.followups', card=item_id, followups=", ".join(fu),
                                         gates=' '.join(f'--on after:{x}' for x in fu)))
@@ -1071,8 +1076,8 @@ class Board:
         it up (R184: a re-measure after a restart was settled unmeasured). A `restart:` wait with `resume`
         needs `commit`, else any unrelated restart would meet it.
         `count_pattern` (R2323): the regex of a `count:<source>:<n>` gate (at most one per wait). Such a wait
-        needs a deadline (a pattern that never matches must not hold the card forever) and always resumes:
-        the data is in, so a fresh instance reads it and concludes.
+        needs a deadline. merges: and count: are the card's recheck, not something it waits for (split_recheck):
+        the card closes as soon as the rest is met, and the daemon posts a new card once the data is in.
         `extra` (R2708): more fields for the wait event (gittrack.at_done: the commits made under this claim)."""
         on = [x.strip() for x in on if x and x.strip()]
         bad = [x for x in on if not WAIT_RE.match(x)]
@@ -1089,14 +1094,14 @@ class Board:
                 raise BoardError(why)
             if deadline_s is None:
                 raise BoardError(TEXT('wait.count-deadline'))
-            resume = True
         if deadline_s is None and any(x.startswith('merges:') for x in on):
             # R2353: a merges: wait written as "N merges or N days" with no deadline hung for days when merges
             # were rare (R2183, R2323): the days must be a real --deadline, so it is refused like count:.
             raise BoardError(TEXT('wait.merges-deadline'))
-        if any(x.startswith(RECHECK_GATES) for x in on) and any(_holds_card(x) for x in on):
-            # R2388: a recheck gate closes the card as delivered and runs on as a monitor; a card that still
-            # waits on other items or the user is not delivered yet, so the two do not go into one wait
+        todo, gates = split_recheck(on)
+        if gates and any(_holds_card(x) for x in todo):
+            # R2388: a recheck is of a delivered card; one that still waits on other items or the user is not
+            # delivered yet, so the two do not go into one wait
             raise BoardError(TEXT('wait.recheck-mixed'))
         if resume and any(x.startswith('merges:') for x in on):
             # R8198 (user, R8191): "wait for one merge, then go on" was a merges: gate, which is a recheck and
@@ -1105,7 +1110,7 @@ class Board:
             raise BoardError(TEXT('wait.resume-merges'))
         if resume and not commit and any(x.startswith('restart:') for x in on):
             raise BoardError(TEXT('wait.resume-commit'))
-        self._refuse_met_resume(item_id, instance, on, resume)
+        self._refuse_met_resume(item_id, instance, todo, resume and not gates)
         ev = dict(extra or {})
         ev['on'] = on
         if note is not None or not isinstance(ev.get('fields'), dict):     # R9109-1: fields alone, no text
@@ -1302,44 +1307,13 @@ class Board:
             self.settle()
         return out
 
-    def resolve_gates(self, merges_since, count_since=None, own_start=None):
-        """A `merges:<n>` wait is met once `n` branches have merged since it was posted (its baseline is the
-        wait's timestamp). `merges_since(t)` -> how many merges have landed after time `t` (the daemon counts
-        them cheaply from the action log, no agent). The board then settles the item to done. -> how many met.
-        R2323: a `count:<source>:<n>` wait is met once `count_since(source, pattern, t)` >= n (the daemon counts
-        records of `source` after `t` matching the wait's count_pattern); None skips count gates."""
-        facts = WaitFacts(merges_since, count_since, own_start=own_start)    # R10675: own_start, see WaitFacts
-        return self.resolve_met(gates_met(self.fold(), facts))
-
-    def resolve_met(self, met):
-        """R14985: write the gates `gates_met` found met ([(card id, its `on`)]): each one still waited on is
-        resolved, then the board settles. Split from resolve_gates so a daemon reaching the board through the board
-        service judges the gates on its side (the counts are its records) and only this write crosses. -> how many."""
-        n = 0
-        for iid, on in met:
-            def check(items, iid=iid, on=on):
-                it = items.get(iid) or {}
-                w = it.get('waiting') or {}
-                if it.get('state') != 'claimed' or on not in (w.get('on') or ()) or on in (w.get('resolved') or ()):
-                    raise Conflict(f'{iid} no longer waits on {on}')
-            try:
-                self.append({'op': 'resolve', 'id': iid, 'on': on, 'instance': AUTO}, check)
-            except Conflict:
-                continue
-            n += 1
-        if n:
-            self.settle()
-        return n
-
     def resolve_expired_waits(self, now, default_deadline_s=None):
         """R2885: a wait with a deadline that passes while its conditions are still unmet is released — the
         card drops its wait and goes back to `open`, so a fresh instance re-claims it and concludes from the
-        data it has (or explains / asks the user), instead of waiting forever (e.g. a `merges:6` gate that is
-        never reached). The deadline is the wait's own `deadline_s` (from `ab wait --deadline`); when none was
-        given it falls back to `default_deadline_s` (policy `wait_deadline_default`) — but the fallback applies
-        only to a wait that includes a `merges:` gate, so `user`/`restart`/`children` waits keep their
-        never-lapse semantics unless an explicit deadline is set. Both the expiry and the still-unmet
-        conditions are noted on the card. -> how many released."""
+        data it has (or explains / asks the user), instead of waiting forever. The deadline is the wait's own
+        `deadline_s` (from `ab wait --deadline`); without one a wait never lapses (`default_deadline_s`, policy
+        `wait_deadline_default`, is for rechecks: wait_deadline_s). Both the expiry and the still-unmet conditions
+        are noted on the card. -> how many released."""
         n = 0
         for it in self.fold().values():
             w = it.get('waiting')
@@ -1393,7 +1367,8 @@ class Board:
             if closed:
                 continue                          # fold again: a parent may wait on a card just closed
             ready = [it for it in items.values()
-                     if it['state'] == 'claimed' and it['waiting'] and not it['waiting']['pending']]
+                     if it['state'] == 'claimed' and it['waiting'] and not it['waiting']['pending']
+                     and not it['waiting'].get('recheck')]
             if not ready:
                 return
             for it in ready:
@@ -1447,19 +1422,14 @@ class Board:
                     self.read(it['id'], 'user', instance=AUTO)
 
     def _close_delivered(self, it):
-        """R2388 (the user, R2321: "改完代码就关，验收拿出来"): a claimed card whose wait has only recheck gates
-        (merges:/count:) left pending is delivered: close it as done with its wait note as the result, and keep
-        the gates as `recheck` on the done item, which fire_rechecks watches. Not for a wait that also names
-        children/after/user (Board.wait refuses that mix; old records keep the old path), nor a card with live
-        sub-items (done is refused then, it stays parked). -> True when closed."""
+        """R2388 (the user, R2321: "改完代码就关，验收拿出来"): a claimed card with a recheck (split_recheck) and
+        nothing left to wait for is delivered: close it as done with its wait note as the result, and keep the
+        recheck on the done item, which fire_rechecks watches. -> True when closed."""
         w = it.get('waiting')
-        if not (w and it['state'] == 'claimed' and w.get('pending')):
+        if not (w and it['state'] == 'claimed' and w.get('recheck') and not w.get('pending')):
             return False
-        if any(_holds_card(x) for x in w['on']) or not all(p.startswith(RECHECK_GATES) for p in w['pending']):
-            return False
-        gates = list(w['pending'])
-        rec = {'on': gates, 't': w['t'], 'deadline_s': w.get('deadline_s'), 'count_pattern': w.get('count_pattern'),
-               'instance': w.get('instance')}      # R2577: merges: counts from that instance's own merge
+        rec = w['recheck']
+        gates = rec['on']
         dl = TEXT('delivered.deadline', after=_dur_text(w["deadline_s"])) if w.get('deadline_s') else ''
         if recheck_set(item_rounds(it)[-1]):      # R9109-3: the wait's recheck field
             tail = TEXT('delivered.recheck', gates=", ".join(gates), deadline=dl)
@@ -1571,7 +1541,8 @@ class Board:
     def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None, own_start=None,
                       measure=None):
         """R2388: for each closed card whose recheck (see _close_delivered) has its data in — every gate met,
-        counted like resolve_gates from the wait's own time — or has passed its deadline, post one new request
+        counted from the wait's own time: `merges_since(t)` -> how many merges landed after `t`, `count_since(source,
+        pattern, t)` -> how many records match (R2323), own_start: WaitFacts — or has passed its deadline, post one new request
         to the card's workload (from `daemon`, refs the card: the closed card stays closed) telling a fresh
         worker to count and conclude, and mark the recheck fired. The new card is the closed card's child
         (R3464): its conclusion is noted back there and makes it unread again. `count_since` None leaves count gates unmet
@@ -1820,23 +1791,11 @@ class Board:
             return {'items': len(ids), 'events': len(moved), 'kept': len(kept)}
 
 
-# ---------------------------------------------------------------- R14985: the judging halves of two gate writes
-# Board.resolve_gates and Board.fire_rechecks are judged by the daemon's records (its action log, every family's
-# counts: callables) and written to the board. Split so the daemon, reaching the board through the board service
-# (boardport.RemoteBoard), judges on its side over the cards it folded and sends only the result (resolve_met,
-# apply_rechecks); the Board itself runs both halves in one process, as before.
-
-def gates_met(items, facts):
-    """-> [(card id, its `on`)]: the merges: / count: waits of claimed waiting cards now met and not resolved."""
-    out = []
-    for it in items.values():
-        if not (it.get('waiting') and it['state'] == 'claimed'):
-            continue
-        for g in card_waits(items, it, facts):      # R2667: the shared rule
-            if g['kind'] in ('merges', 'count') and g['met'] and not g['resolved']:
-                out.append((it['id'], g['on']))
-    return out
-
+# ---------------------------------------------------------------- R14985: the judging half of fire_rechecks
+# Board.fire_rechecks is judged by the daemon's records (its action log, every family's counts: callables) and
+# written to the board. Split so the daemon, reaching the board through the board service (boardport.RemoteBoard),
+# judges on its side over the cards it folded and sends only the result (apply_rechecks); the Board itself runs both
+# halves in one process, as before.
 
 def plan_rechecks(items, now, facts, counted=True, default_deadline_s=None, measure=None):
     """-> the steps Board.fire_rechecks writes (its doc), oldest card first: {id, why} with why 'no_line' (no

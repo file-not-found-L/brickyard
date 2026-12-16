@@ -32,9 +32,8 @@ raise NotImplementedError on a member's port: they are the host daemon's global 
 R14985 (R14509-1): the owner's daemon reaches its own board the same way -- owner_port(fdir): a RemoteBoard with
 the owner token on the family's board service (core.Tick's default port, the head thread's view, mark_live,
 selfrestart.pending, the watchdog's notice, loaded.check_now). Its global calls are memberwork.OWNER_CALLS run on
-the service's Board (/api/member/call); the three whose Board method takes a callable are judged on the daemon's
-side (its action log and counts) and only their writes cross: resolve_gates -> board.gates_met + resolve_met,
-fire_rechecks -> board.plan_rechecks + apply_rechecks, resolve_restarts -> the verdicts by wait key
+the service's Board (/api/member/call); the two whose Board method takes a callable are judged on the daemon's
+side (its action log and counts) and only their writes cross: fire_rechecks -> board.plan_rechecks + apply_rechecks, resolve_restarts -> the verdicts by wait key
 (memberwork.resolve_restarts_keyed); an append with a check is a named call (give_back). The port is kept per family
 between ticks, so a load reads only what changed (items {since}: the owner's reply also carries every claim, every
 lease that ran out and every card an event touched; `children` is rebuilt here), and the whole board again every
@@ -44,7 +43,7 @@ import json
 import os
 import time
 
-from ..board import Board, BoardError, Conflict, gates_met, plan_rechecks
+from ..board import Board, BoardError, Conflict, plan_rechecks
 from ..board_base import machine_of
 from ..board_waits import WaitFacts
 from ..boardclient import inproc
@@ -445,13 +444,6 @@ class RemoteBoard:
     def board_records(self, since_t=None):
         """famcount.board_records of this board, read by the service (count: gates)."""
         return self._global('board_records', since_t)
-
-    def resolve_gates(self, merges_since, count_since=None, own_start=None):
-        """Board.resolve_gates: judged here over the cards (the counts are this daemon's records), written there."""
-        if not self.owner:
-            self._host_only('resolve_gates')
-        met = gates_met(self.fold(), WaitFacts(merges_since, count_since, own_start=own_start))
-        return self.owner_call('resolve_met', [list(m) for m in met]) if met else 0
 
     def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None, own_start=None,
                       measure=None):

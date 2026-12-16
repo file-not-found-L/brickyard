@@ -30,8 +30,9 @@ WAIT_RE = re.compile(r'^(restart:[\w.-]+|child:[A-Z]\d+|after:[A-Z]\d+|merges:[1
 COUNT_PATTERN_MAX = 300             # chars; keeps a pathological pattern short
 COUNT_TEXT_MAX = 4000               # chars of each record searched, so a backtracking pattern stays bounded
 COUNT_BOARD_FIELDS = ('title', 'body', 'result', 'text', 'reason')
-# R2388: a wait left with only these pending is a delivered card: the board closes it (done) and the gate runs
-# on as a recheck the daemon watches (console: Monitors); met or expired, a new card goes to a fresh worker.
+# R2388: these conditions of an `ab wait` are no wait but the recheck of a delivered card: told apart where the wait
+# is read (board_waits.split_recheck, R17724) and nowhere else. The card closes once the rest is met; the daemon then
+# watches them (console: Monitors); met or expired, a new card goes to a fresh worker.
 RECHECK_GATES = ('merges:', 'count:')
 # R2735: only a result with a real recheck line ("复查: …" / "recheck: …", see actionrules/recheck) gets a recheck
 # card; `merges:1` is also the plain "lands on merge" wait, and a line saying 不设/none opts out explicitly.

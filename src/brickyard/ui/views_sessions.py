@@ -334,7 +334,7 @@ def proposals_handed(snap):
 
 def monitors(snap):
     """R2889: the pure-Python conditions the daemon watches for a parked card that show nowhere else. One
-    read-only row per machine-decidable wait gate (merges:/restart:/children/child:/after:) across every
+    read-only row per machine-decidable wait gate (restart:/children/child:/after:) across every
     `ab wait` card, plus each ready card nobody
     has claimed yet (kept processes live only in their workload's long-running block, R3379) (kind 'ready', at most 30, with its queue line as `qline`). A row carries: which card
     (id + title), what it waits on, current progress, since when, the deadline + what expiry does (R2885)
@@ -355,7 +355,7 @@ def monitors(snap):
                 # R2388: the card is closed; this row is its recheck, the only place it still shows
                 rows.append(dict(base, kind=g['kind'], on=g['on'], recheck=True,
                                  waits_for=waits_for(g['on'], g['branch']),
-                                 verifying=False, status='card closed · recheck', card=card, since=g['since'],
+                                 status='card closed · recheck', card=card, since=g['since'],
                                  progress=g['text'], done=g['done'], total=g['total'],
                                  deadline={'at': at, 'action': 'then a recheck card is posted'} if at else None,
                                  no_deadline=at is None))
@@ -363,14 +363,11 @@ def monitors(snap):
                 if g['resolved'] or g['text'] is None:
                     continue   # met (settled next tick), or `user`: that lives in the waiting-on-you column
                 deadline = {'at': at, 'action': 'then released to open'} if at is not None else None
-                verifying = g['kind'] == 'count'
-                rows.append(dict(base, kind=g['kind'], on=g['on'], verifying=verifying,
+                rows.append(dict(base, kind=g['kind'], on=g['on'],
                                  waits_for=waits_for(g['on'], g['branch'], g['merge']),   # R13204
-                                 status='delivered · verifying' if verifying else 'paused',
-                                 card=card, since=g['since'],
+                                 status='paused', card=card, since=g['since'],
                                  progress=g['text'], done=g['done'], total=g['total'], deadline=deadline,
-                                 # R2353: a merges:/count: gate with nothing to release it can hang for weeks
-                                 no_deadline=deadline is None and g['kind'] in ('merges', 'count')))
+                                 no_deadline=False))
     # R2541: a card posted with --after whose dependency is not finished yet is the same kind of wait as a
     # paused card's after: gate; it lives here too (it used to be only a 'waiting on deps' count in Queue).
     for w in snap.view['workloads']:
@@ -378,7 +375,7 @@ def monitors(snap):
             for g in card_waits(snap.items, it, facts):
                 if g['stage'] != 'not started' or g['met']:
                     continue
-                rows.append(dict(base, kind='after', on=g['on'], waits_for=waits_for(g['on']), verifying=False,
+                rows.append(dict(base, kind='after', on=g['on'], waits_for=waits_for(g['on']),
                                  status='not started', card={'id': it['id'], 'title': it['title']},
                                  since=g['since'], progress=g['text'],
                                  done=0, total=1, deadline=None, no_deadline=False))
@@ -390,7 +387,7 @@ def monitors(snap):
     if ready:
         qlines = queue_lines(snap)
         for it in ready:
-            rows.append(dict(base, kind='ready', on='ready', waits_for='a session to claim it', verifying=False,
+            rows.append(dict(base, kind='ready', on='ready', waits_for='a session to claim it',
                              status=f'ready, unclaimed · → {it["to"]}',
                              card={'id': it['id'], 'title': it['title']}, since=it.get('queued_t') or it.get('t'), progress='',
                              qline=qlines.get(it['id']), done=0, total=0, deadline=None, no_deadline=False))

@@ -62,8 +62,6 @@ def _wait_kind(snap, it):
         return 'merge' if merge_status(snap, it) in ('queued', 'merging', 'failed', 'in_plan') else 'restart'
     if 'child' in pend or 'after' in pend:
         return 'child'
-    if 'merges' in pend or 'count' in pend:
-        return 'merges'
     return 'other'
 
 

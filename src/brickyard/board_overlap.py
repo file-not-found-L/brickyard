@@ -198,7 +198,7 @@ def fold_into(items, owned, snap, e):
     files = list(e.get('fold_files') or [])
     new.update(state='claimed', by=e['to'], claim_t=e['t'], last_claim_t=e['t'], folded_into=tid)
     new['waiting'] = {'on': [f'after:{tid}'], 'note': fold_note(tid, files), 'commit': None, 't': e['t'],
-                      'instance': None, 'resolved': {}, 'deadline_s': None, 'resume': False, 'count_pattern': None}
+                      'instance': None, 'resolved': {}, 'deadline_s': None, 'resume': False, 'recheck': None}
     if tid not in items:
         return
     if tid in snap and tid not in owned:     # own a copy before writing (as fold does for its own events)

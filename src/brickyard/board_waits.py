@@ -3,8 +3,8 @@ out of board.py (R3063), which re-exports every name."""
 import json
 import re
 
-from .board_base import COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, HUMAN, ITEM_ID_RE, Conflict, _get
-from .board_text import answer_taken, delivered_to, links  # noqa: F401  (delivered_to: re-exported)
+from .board_base import COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, HUMAN, ITEM_ID_RE, RECHECK_GATES, Conflict, _get
+from .board_text import answer_taken, delivered_to, followups, links  # noqa: F401  (delivered_to: re-exported)
 from .plans import holds_outside, in_plan_branch, parked, plan_id, plan_of
 from .prompttext import texts
 
@@ -226,8 +226,25 @@ def count_since(source, records, pattern, t, card=None, until=None):
 
 # ---------------------------------------------------------------- what a card waits on (R2667)
 # One rule set for "what is this card waiting on, and is it met". The board's fold (pending_waits), the daemon's
-# judgements (resolve_gates, fire_rechecks, resolve_expired_waits; daemon/core gate_waits / deadline_waits) and
+# judgements (fire_rechecks, resolve_expired_waits; daemon/core gate_waits / deadline_waits) and
 # the console (ui/views gate_progress, _waiting, wait_short, monitors) all go through card_waits / wait_gate.
+
+def split_recheck(on):
+    """R17724 (the user, R17627): the conditions of an `ab wait` -> (what the card still waits for, the merges: /
+    count: ones: its recheck once it is delivered). Board's replay stores the two apart (`waiting.on`,
+    `waiting.recheck`), for a wait written today and one already in the log alike, so whoever reads a wait sees only
+    unfinished work. While both sat in one list each reader had to know the difference; plans.parked did not, and a
+    plan waited for a count that starts only once the plan is live (R17235)."""
+    on = list(on or ())
+    return [x for x in on if not x.startswith(RECHECK_GATES)], [x for x in on if x.startswith(RECHECK_GATES)]
+
+
+def live_parts(items, it):
+    """What keeps `ab done` from closing card `it`: -> (ids of its live children, ids of the live follow-ups of a
+    user's task posted without --parent, R1987)."""
+    return ([c for c in it['children'] if items[c]['state'] in ('open', 'claimed')],
+            [o['id'] for o in followups(items, it) if o['state'] in ('open', 'claimed') and not o.get('parent')])
+
 
 class WaitFacts:
     """What a wait's judgement needs from outside the board file. Each part is optional; a gate whose fact is
@@ -548,7 +565,11 @@ def waits_for(on, own=None, merge=None):
 def pending_waits(items, it):
     """-> the waits of `it` not met yet, e.g. 'restart:daemon', 'child:R12 (claimed)' (stored state only)."""
     w = it['waiting']
-    return [p for on in w['on'] for p in wait_gate(items, it, on, w)['pending']]
+    out = [p for on in w['on'] for p in wait_gate(items, it, on, w)['pending']]
+    if not out and w.get('recheck'):      # delivered, but a card with live parts is not closed: it waits for them
+        kids, more = live_parts(items, it)
+        out = [f'child:{c} ({items[c]["state"]})' for c in kids] + [f'after:{o} ({items[o]["state"]})' for o in more]
+    return out
 
 
 def claim_questions(items, it):

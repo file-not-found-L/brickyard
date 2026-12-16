@@ -17,7 +17,7 @@ PART_LOG = 1.0    # R16336: a step at least this long logs its parts (`<step>_pa
 class Parts:
     """R16336: seconds per named part of one tick step, measured instead of guessed (R15722 and R15933 each
     guessed where gate_waits spent its 1-5 s and the figure did not move). Parts may nest (a gate's count runs
-    inside resolve_gates): each is the time spent inside it, so nested ones are not to be added up.
+    inside fire_rechecks): each is the time spent inside it, so nested ones are not to be added up.
     `board` (R16669): the step's board port; service() is what its calls cost since."""
 
     def __init__(self, board=None):

@@ -19,12 +19,6 @@ watch: [#monitor_rows]
 
 {at}, then a recheck card is posted
 
-@@ monitor.verifying
-class: interface
-watch: [#monitor_rows]
-
-delivered · verifying
-
 @@ monitor.paused
 class: interface
 watch: [#monitor_rows]

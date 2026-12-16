@@ -744,8 +744,6 @@ def _waiting(snap, it):
         kind, _, ref = on.partition(':')
         text = {'restart': f'restart of the {ref} (merged code is loaded only then)',
                 'child': f'handed on: {ref}', 'after': f'queued after {ref}',
-                'merges': f'{ref} more merges to land',
-                'count': f'acceptance data: {ref.rpartition(":")[2]} matching {ref.partition(":")[0]} records',
                 'user': f'acting on your answer to {ref}' if ref else 'your answer'}.get(kind, p)
         if kind == 'user' and ref and p.endswith('(answered, not acted on)'):
             # R2988: an answered question pinning the card is named as such, not shown as a plain wait
@@ -767,16 +765,9 @@ def _waiting(snap, it):
         held = held_by.get(ref) if kind in ('child', 'after') else None
         if held:                           # R9806: held 2h+ by a card whose branch has not merged: red
             why = '; '.join(x for x in (_hold_line(snap, held), why) if x)
-        prog = gate_progress(snap, it, on) if kind in ('merges', 'count') else None   # R2889: 'merges 1/6'
-        pending.append({'on': on, 'text': text, 'why': why, 'progress': prog['text'] if prog else None,
-                        'held': bool(held)})
-    # R2323: a pending count: gate means the code is delivered and only acceptance data is being collected
-    verifying = any(p['on'].startswith('count:') for p in pending)
-    # R2353: when a merges:/count: wait goes back to open by itself, or that it never will ('no deadline')
-    at = wait_deadline_at(snap, w)
-    gated = any(p['on'].startswith(('merges:', 'count:')) for p in pending)
-    return {'since': w['t'], 'on': w['on'], 'pending': pending, 'verifying': verifying,
-            'deadline_at': at, 'no_deadline': gated and at is None,
+        pending.append({'on': on, 'text': text, 'why': why, 'held': bool(held)})
+    return {'since': w['t'], 'on': w['on'], 'pending': pending,
+            'deadline_at': wait_deadline_at(snap, w),      # R2353: when it goes back to open by itself
             'commit': w.get('commit'), 'result': w.get('note'),
             'by': it.get('by'), 'missing': _wait_set(snap, 'missing', it), 'merge': merge_status(snap, it),
             'unknown': _wait_set(snap, 'unknown', it) or None}     # R12137: why it cannot be told (red)
@@ -1147,11 +1138,6 @@ def wait_short(snap, it):
             bits.append(f'child {ref}' + (' (its commit is not on master)' if lost else _plan_hold(p)))
         elif kind == 'after':
             bits.append(f'after {ref}' + _plan_hold(p))
-        elif kind == 'merges':
-            bits.append(f'{ref} more merges')
-        elif kind == 'count':
-            prog = gate_progress(snap, it, p.split(' ', 1)[0])
-            bits.append(f'code delivered, {prog["text"]}')
         elif kind == 'user' and ref and p.endswith('(answered, not acted on)'):
             bits.append(f'answer to {ref} not acted on yet')   # R2988: name the question that holds it
         elif kind == 'user':

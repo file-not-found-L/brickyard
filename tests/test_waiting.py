@@ -444,10 +444,31 @@ class WaitingTests(unittest.TestCase):
         self.clock.t += 10
         self.b.wait(rid, 'i1', ['restart:daemon', 'merges:3'], 'x\n' + V, commit='abc1234', deadline_s=86400)
         it = self.b.fold()[rid]
-        self.assertEqual((it['state'], it['waiting']['pending']), ('claimed', ['restart:daemon', 'merges:3']))
+        self.assertEqual((it['state'], it['waiting']['on'], it['waiting']['pending'], it['waiting']['recheck']['on']),
+                         ('claimed', ['restart:daemon'], ['restart:daemon'], ['merges:3']))
         self.assertEqual(self.b.resolve_restarts('daemon', self.clock.t, loaded=lambda c: True), 1)
         it = self.b.fold()[rid]
         self.assertEqual((it['state'], it['recheck']['on']), ('done', ['merges:3']))
+
+    def test_a_card_with_a_recheck_waits_for_its_live_parts(self):
+        """R17724: the close is refused while a child is live: the wait says which child, not 'nothing pending'."""
+        rid = self.user_item()
+        c = self.b.post('request', 'w', 'w', 'part', parent=rid)['id']
+        self.b.wait(rid, 'i1', ['merges:3'], 'x\n' + V, deadline_s=86400)
+        it = self.b.fold()[rid]
+        self.assertEqual((it['state'], it['waiting']['pending']), ('claimed', [f'child:{c} (open)']))
+        self.b.claim(c, 'w', 'i2')
+        self.b.done(c, 'i2', 'part made')
+        it = self.b.fold()[rid]
+        self.assertEqual((it['state'], it['recheck']['on']), ('done', ['merges:3']))
+
+    def test_wait_cli_says_the_recheck_starts_after_the_restart(self):
+        rid = self.user_item()
+        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'restart:daemon,merges:3', '--commit', 'abc1234',
+                     *fields(self.dir, explain='x', recheck=RV), '--deadline', '3d')
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f'{rid} waits on restart:daemon; once met it closes as done, and its recheck (merges:3)', out)
+        self.assertNotIn('goes back to open', out)
 
     def test_recheck_gate_closes_a_child_and_its_parent_comes_back(self):
         """R2388: the cards this was made for (R2321 waiting on its child R2323, parked on a count gate)."""
@@ -1129,14 +1150,15 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(self.b.resolve_expired_waits(wt + 10 ** 6, default_deadline_s=3600), 0)
         self.assertEqual(self.b.fold()[rid]['state'], 'claimed')
 
-    def test_policy_default_deadline_releases_merges_gate(self):
+    def test_policy_default_deadline_fires_an_old_merges_recheck(self):
         rid = self.user_item()
         self.clock.t += 10
         wt = self.clock.t
         self.b._owner_op('wait', rid, 'i1', {'note': 'stats\n' + V, 'on': ['merges:6']})   # pre-R2353: none
-        self.assertEqual(self.b.resolve_expired_waits(wt + 1800, default_deadline_s=3600), 0)   # before default
-        self.assertEqual(self.b.resolve_expired_waits(wt + 3601, default_deadline_s=3600), 1)   # after default
-        self.assertEqual(self.b.fold()[rid]['state'], 'open')
+        self.b.settle()
+        self.assertEqual(self.b.fire_rechecks(wt + 1800, lambda t, i=None: 0, default_deadline_s=3600), [])
+        fired = self.b.fire_rechecks(wt + 3601, lambda t, i=None: 0, default_deadline_s=3600)
+        self.assertEqual([(c, why) for c, _, why in fired], [(rid, 'expired')])
 
     def test_policy_wait_deadline_default_parsed(self):
         from brickyard.daemon.policy import load_policy
@@ -1439,58 +1461,47 @@ class MonitorsViewTests(unittest.TestCase):
         self.assertEqual(self.b.fold()[rid]['state'], 'done')
         self.assertFalse(any(r['card'] and r['card']['id'] == rid for r in views.monitors(self._snap())))
 
-    def test_card_waiting_line_shows_merges_progress(self):
+    def test_a_recheck_to_come_is_no_wait_of_the_card(self):
+        """R17724: the card waits for the restart alone; its recheck shows (Monitors) once it is closed."""
         from brickyard.ui import views
         rid = self._claim_wait('stats', ['restart:daemon', 'merges:6'], commit='abc1234', deadline_s=86400)
         mt = self.b.fold()[rid]['waiting']['t']
         s = self._snap(merged_after=[mt + 1, mt + 2])
         card = next(c for c in views.tasks(s)['tasks'] if c['id'] == rid)
-        prog = [p['progress'] for p in card['waiting']['pending'] if p['on'] == 'merges:6']
-        self.assertEqual(prog, ['merged 2/6'])
-        self.assertEqual((card['waiting']['deadline_at'], card['waiting']['no_deadline']), (mt + 86400, False))
+        self.assertEqual([p['on'] for p in card['waiting']['pending']], ['restart:daemon'])
+        self.assertEqual(card['waiting']['deadline_at'], mt + 86400)
+        self.assertEqual([r['on'] for r in views.monitors(s) if r['card'] and r['card']['id'] == rid], ['restart:daemon'])
+        self.assertTrue(views.wait_short(s, self.b.fold()[rid]).startswith('restart daemon'))
+        self.b.resolve_restarts('daemon', self.clock.t, loaded=lambda c: True)
+        s = self._snap(merged_after=[mt + 1, mt + 2])
+        row = next(r for r in views.monitors(s) if r['card'] and r['card']['id'] == rid)
+        self.assertEqual((row['on'], row['recheck'], row['done'], row['total']), ('merges:6', True, 2, 6))
 
-    def test_merges_wait_without_deadline_shows_no_deadline_until_backfilled(self):
-        """R2353: an old merges: wait parked with no deadline says 'no deadline' on the card and in Monitors;
-        `ab wait-deadline` sets one counted from the wait's start, and both then show when it goes back."""
-        from brickyard.ui import views
+    def test_wait_deadline_backfilled_holds_for_the_recheck_too(self):
+        """R2353: a wait parked with no deadline takes one later, counted from its start; its recheck goes by it."""
         rid = self.b.post('request', 'w', 'user', 'stats')['id']
         self.b.claim(rid, 'w', 'i1')
         self.clock.t += 10
-        self.b._owner_op('wait', rid, 'i1', {'note': 'n\n' + V, 'on': ['merges:30']})   # a pre-R2353 record
+        self.b._owner_op('wait', rid, 'i1', {'note': 'n\n' + V, 'on': ['restart:daemon', 'merges:30']})
         mt = self.b.fold()[rid]['waiting']['t']
-        card = next(c for c in views.tasks(self._snap())['tasks'] if c['id'] == rid)
-        self.assertEqual((card['waiting']['deadline_at'], card['waiting']['no_deadline']), (None, True))
-        row = next(r for r in views.monitors(self._snap()) if r['card'] and r['card']['id'] == rid)
-        self.assertTrue(row['no_deadline'])
         self.clock.t += 100
         rc, out = ab(self.dir, 'w', 'i9', 'wait-deadline', rid, '3d')
         self.assertEqual(rc, 0, out)
-        self.assertEqual(self.b.fold()[rid]['waiting']['deadline_s'], 3 * 86400)
-        row = next(r for r in views.monitors(self._snap()) if r['card'] and r['card']['id'] == rid)
-        self.assertEqual((row['deadline']['at'], row['no_deadline']), (mt + 3 * 86400, False))
+        w = self.b.fold()[rid]['waiting']
+        self.assertEqual((w['deadline_s'], w['recheck']['deadline_s'], w['recheck']['t']), (3 * 86400, 3 * 86400, mt))
         self.assertEqual(self.b.resolve_expired_waits(mt + 3 * 86400 + 1), 1)   # the backfilled deadline acts
         self.assertEqual(self.b.fold()[rid]['state'], 'open')
         rc, out = ab(self.dir, 'w', 'i9', 'wait-deadline', rid, '3d')     # no longer waiting: refused
         self.assertNotEqual(rc, 0, out)
 
-    def test_count_gate_shows_delivered_verifying_with_progress(self):
+    def test_an_old_recheck_without_deadline_says_so_in_monitors(self):
         from brickyard.ui import views
-        rid = self.b.post('request', 'w', 'user', 'recheck')['id']
+        rid = self.b.post('request', 'w', 'user', 'stats')['id']
         self.b.claim(rid, 'w', 'i1')
-        self.clock.t += 10
-        self.b.wait(rid, 'i1', ['restart:daemon', 'count:actions:4'], 'n\n' + V, commit='abc1234', deadline_s=86400,
-                    count_pattern='daemon_restart')                   # still parked: its restart is pending
-        wt = self.b.fold()[rid]['waiting']['t']
-        s = self._snap()
-        s._actions = [{'t': wt + 1, 'action': 'daemon_restart'}, {'t': wt - 1, 'action': 'daemon_restart'}]
-        row = next(r for r in views.monitors(s) if r['card'] and r['card']['id'] == rid and r['kind'] == 'count')
-        self.assertTrue(row['verifying'])
-        self.assertEqual((row['done'], row['total']), (1, 4))
-        self.assertIn('1/4', row['progress'])
-        card = next(c for c in views.tasks(s)['tasks'] if c['id'] == rid)
-        self.assertTrue(card['waiting']['verifying'])
-        self.assertIn('1/4', next(p for p in card['waiting']['pending'] if p['on'].startswith('count:'))['progress'])
-        self.assertIn('code delivered', views.wait_short(s, self.b.fold()[rid]))
+        self.b._owner_op('wait', rid, 'i1', {'note': 'n\n' + V, 'on': ['merges:30']})   # a pre-R2353 record
+        self.b.settle()
+        row = next(r for r in views.monitors(self._snap()) if r['card'] and r['card']['id'] == rid)
+        self.assertTrue(row['no_deadline'])
 
     def test_closed_card_recheck_shows_in_monitors_with_progress(self):
         """R2388: the card is done (not in In progress); its count shows as a Monitors row until it fires."""

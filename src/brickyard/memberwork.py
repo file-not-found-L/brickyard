@@ -1131,8 +1131,8 @@ OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadli
                'assign', 'host_off',      # host_off: R16744, the daemon's (core_hostrun)
                # R14985: the daemon's global steps (core.Tick over boardport.RemoteBoard owner mode): authorizations,
                # wakes and user waits, gate / deadline / restart waits (judged on the daemon's side, written here:
-               # resolve_met, apply_rechecks), merge records, board upkeep (R14986: `ab compact` too)
-               'grant', 'reopen', 'release_user_wait', 'settle', 'resolve_met', 'apply_rechecks',
+               # apply_rechecks), merge records, board upkeep (R14986: `ab compact` too)
+               'grant', 'reopen', 'release_user_wait', 'settle', 'apply_rechecks',
                'resolve_expired_waits', 'release_dropped_waits', 'mark_merge', 'land_plan', 'compact', 'resolve_proc',
                'retire_alive')
 

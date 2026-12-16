@@ -548,7 +548,6 @@ class OwnerPortTests(unittest.TestCase):
         self.board.claim(rid, 'scripts', 'w1')
         self.board.wait(rid, 'w1', ['merges:1'], 'faster\n复查: 耗时 | 现在 3s | 预期 1s | 何时 1 次合并\n'
                         '怎么验证: 控制台 Tasks 里看', deadline_s=86400)    # a recheck: the card closes at once
-        self.assertEqual(self.port.resolve_gates(lambda t, inst=None: 1), 0)
         fired = self.port.fire_rechecks(self.now, lambda t, inst=None: 1)     # judged here, written there
         self.assertEqual([(c, w) for c, _, w in fired], [(rid, 'met')])
         self.assertEqual(self.fresh()[fired[0][1]]['parent'], rid)

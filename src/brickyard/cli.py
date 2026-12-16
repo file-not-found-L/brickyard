@@ -619,7 +619,8 @@ def main(argv=None):
             it = b.fold()[a.id]
             left = ', '.join((it.get('waiting') or {}).get('pending') or []) if it['state'] == 'claimed' else ''
             if left:
-                return _out(a, ev, TEXT('wait.said', id=a.id, left=left, resumes=dep or a.count_pattern))
+                return _out(a, ev, TEXT('wait.said', id=a.id, left=left, resumes=dep,
+                                        recheck=", ".join((it['waiting'].get('recheck') or {}).get('on') or [])))
             if it['state'] == 'open':
                 return _out(a, ev, TEXT('wait.met', id=a.id))
             if it.get('recheck'):     # R2388

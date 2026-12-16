@@ -61,7 +61,7 @@ class PlanLandingTest(Base):
         self.assertTrue(a, f'{iid} was not started')
         return a, self.inst(a)['worktree']
 
-    def hand_in(self, iid, name, text, wait=None, **extra):
+    def hand_in(self, iid, name, text, wait=None, note='made it', wait_args=None, **extra):
         """The worker of `iid` commits file `name` and hands the card in (`wait`: waits on that instead of done)."""
         a, wt = self.worker(iid)
         msg = f'{iid}: {name}'
@@ -70,7 +70,7 @@ class PlanLandingTest(Base):
                'AB_WORKTREE_BRANCH': wt['branch']}
         extra = dict(extra, merge=gittrack.merge_record({wt['path']: [[sha, msg]]}, env))
         if wait:
-            self.board.wait(iid, a, [wait], 'made it', sha, extra=extra)
+            self.board.wait(iid, a, wait.split(','), note, sha, extra=extra, **(wait_args or {}))
         else:
             self.board.done(iid, a, 'made it', extra=extra)
         self.rt.finish(a)
@@ -197,6 +197,31 @@ class PlanLandingTest(Base):
         self.assertIn('plan_landed', self.kinds(acts))
         m = self.item(a)['merge']
         self.assertEqual((m['base'], m['landed']), ('master', self.sha('master')))
+
+    def test_a_recheck_does_not_hold_the_plan_whose_landing_it_counts_from(self):
+        """R17724 (R17235): a part waited on a restart and, after it, on a count of records. The plan waited for the
+        count, and the count starts only once the plan is live: neither moved for five hours. The whole way: the plan
+        lands, the restart closes the part, its count fires the recheck card."""
+        pid, (a,) = self.plan(1)
+        self.board.wait(pid, 'me', ['children'], 'waiting for the parts')
+        self.tick()
+        self.hand_in(a, 'p0.txt', '0\n', wait='restart:daemon,count:board:1',
+                     note='made it\n复查: 数 zebra 卡 | 现在 0 | 预期 1 | 何时 1 张',
+                     wait_args={'count_pattern': r'zebra \d', 'deadline_s': 10 * 86400})
+        self.assertIn('plan_landed', self.kinds(self.acts(6)))
+        self.assertEqual(self.item(a)['state'], 'claimed')               # live in master, not loaded yet
+        w = self.item(a)['waiting']
+        self.assertEqual((w['on'], w['recheck']['on']), (['restart:daemon'], ['count:board:1']))
+        self.assertEqual(self.board.resolve_restarts('daemon', self.now, loaded=lambda it: True), 1)
+        it = self.item(a)
+        self.assertEqual((it['state'], it['recheck']['on'], it['recheck']['fired']), ('done', ['count:board:1'], None))
+        self.assertEqual(self.item(pid)['state'], 'done')
+        self.acts(2)
+        self.assertIsNone(self.item(a)['recheck']['fired'])
+        self.board.post('notice', 'user', 'elsewhere', 'zebra 1')
+        fired = [e for e in self.acts(2) if e['action'] == 'recheck_fired']
+        self.assertEqual([(e['item'], e['why']) for e in fired], [(a, 'met')])
+        self.assertEqual(self.item(fired[0]['card'])['parent'], a)
 
     def test_a_plan_card_without_commits_comes_back_once_the_landed_plan_is_loaded(self):
         """R17142 (R16733): it waited on a restart with the plan branch's commit; the train rebased that commit away,

@@ -652,7 +652,7 @@ watch: [#main, #dependency_waits]
 class: interface
 watch: [#main, #dependency_waits]
 
-{id} waits on {left}{if resumes}; once met it goes back to open and a fresh instance reads the results and writes the user the final answer (R601){end}
+{id} waits on {left}{if resumes}; once met it goes back to open and a fresh instance reads the results and writes the user the final answer (R601){end}{if recheck}; once met it closes as done, and its recheck ({recheck}) starts{end}
 
 @@ wait.met
 class: interface

@@ -1161,14 +1161,12 @@ function taskCard(t, drawer) {
   const subLive = t.state === 'done' && t.progress && t.progress.live.length;   // R1987: done only once its follow-ups are
   const state = t.unrouted ? 'unrouted' : (fu.length && (t.state === 'done' || t.state === 'cancelled')) ? 'open' : subLive ? 'working' : t.waiting ? 'waiting' : t.stage === 'queued' ? 'queued' : t.state;
   // R2086: in the merged In progress bucket this badge is what tells queued / working / waiting apart
-  // R2323: a card waiting only on acceptance data (count: gate) is delivered, not stuck
   // R8198: done on a branch the merge queue has not landed yet: delivered, not live
   // R9168: a member's card never runs on this machine: it waits for that member's runner
   const stateBadge = (state === 'queued' && t.assignee) ? memberBadge(t.assignee, t.queue && t.queue.stuck && t.queue.executor) : state === 'queued' ? badge('queued', 'open')
     : (state === 'done' && t.merge === 'pending') ? badge('delivered · awaiting merge', 'waiting')
     : (state === 'done' && t.merge === 'failed') ? badge('delivered · merge failed', 'error')
     : (state === 'done' && t.in_plan) ? badge(`merged into plan ${t.in_plan} (not live)`, 'waiting')   // R16254
-    : (state === 'waiting' && t.waiting.verifying) ? badge('delivered · verifying', 'done')
     : t.kind === 'notice' ? '' : badge(state);   // R2053: a notice stays 'open' forever: no state badge
   const own = t.own !== false;
   // R5379/R5407: every card has the toggle and starts folded in every column; S.openCards = the ones you unfolded
@@ -1221,15 +1219,13 @@ function taskCard(t, drawer) {
   // not live yet (board R300): handed on, half done, or merged and waiting for a restart
   if (t.waiting) {
     const w = t.waiting;
-    const wHead = w.verifying ? `${badge('verifying', 'done')} <b>code delivered · collecting acceptance data</b>`
-      : `${badge('waiting', 'question')} <b>not live yet</b>`;
-    // R2353: when a merges:/count: wait goes back to open by itself, or that nothing will release it
-    const wDl = w.deadline_at != null ? ` · back to open ${tk('due', w.deadline_at)} if unmet`
-      : w.no_deadline ? ' · <b>no deadline</b>' : '';
+    const wHead = `${badge('waiting', 'question')} <b>not live yet</b>`;
+    // R2353: when a wait with a deadline goes back to open by itself
+    const wDl = w.deadline_at != null ? ` · back to open ${tk('due', w.deadline_at)} if unmet` : '';
     out.push(`<div class="waitbox">${wHead} · since ${age(w.since)} ago${wDl}` +
       `${w.commit ? ' · ' + mergeBadge(w.merge) + ' <code>' + esc(w.commit) + '</code>' : ''}` +
       // R9806: held 2h+ by a card whose branch has not merged: the line is red and names that card
-      `<ul>${w.pending.map(p => `<li${p.held ? ' class="err"' : ''}>waiting on ${esc(p.text)}${p.progress ? ` <b>(${esc(p.progress)})</b>` : ''}${p.why ? ` <span class="why">· ${esc(p.why)}</span>` : ''}</li>`).join('') || '<li>nothing pending; settles on the next board write</li>'}</ul>` +
+      `<ul>${w.pending.map(p => `<li${p.held ? ' class="err"' : ''}>waiting on ${esc(p.text)}${p.why ? ` <span class="why">· ${esc(p.why)}</span>` : ''}</li>`).join('') || '<li>nothing pending; settles on the next board write</li>'}</ul>` +
       // R579: the commit it waits for never reached master (and no rebased / redone copy of it was found)
       ((w.missing || []).length ? `<div class="err"><b>Awaited commit ${w.missing.map(s => `<code>${esc(s)}</code>`).join(', ')} is not on master</b>: not merged, and no rewritten or redone commit found; this item will not go live by itself</div>` : '') +
       // R12137: nothing exact says whether the running code has this card's change: listed, never guessed
@@ -1842,12 +1838,12 @@ function monitorsCard(s) {
     const who = m.card
       ? `<b>${esc(m.card.id)}</b> ${esc(m.card.title.length > 64 ? m.card.title.slice(0, 64) + '…' : m.card.title)}`
       : `${esc(m.workload || '')} · ${esc(m.label || ('pid ' + m.pid))}${m.on_exit ? ` <span class="muted">→ ${esc(m.on_exit)}</span>` : ''}`;
-    // R2353: a merges:/count: gate without a deadline says so, so a long wait does not look stuck by mistake
+    // R2353: a recheck without a deadline says so, so a long wait does not look stuck by mistake
     const dl = m.deadline
       ? `<br><span class="small muted">deadline ${tk('due', m.deadline.at)} ·${esc(m.deadline.action)}</span>`
       : m.no_deadline ? '<br><span class="small muted">no deadline · waits until met</span>' : '';
     // R2541: first column = what it waits for, one phrasing for every kind; under it the card's status
-    // (paused = parked by ab wait, not started = posted with --after, card closed · recheck, delivered · verifying)
+    // (paused = parked by ab wait, not started = posted with --after, card closed · recheck)
     const st = m.status ? `<br><span class="small muted">${esc(m.status)}</span>` : '';
     const prog = m.qline ? queueLine(m.qline)
       : `<br><span class="small">${esc(m.progress)}${m.since ? ' · for ' + age(m.since) : ''}</span>`;

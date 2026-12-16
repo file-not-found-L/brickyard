@@ -193,16 +193,14 @@ class WaitSteps:
         headclock.apply_restart_waits(self, headclock.plan_restart_waits(self))
 
     def gate_waits(self):
-        """An item waiting on `merges:<n>` (board) is met once n branches have merged since the wait was posted,
-        counted cheaply from the action log — no agent is spun up during the wait. R2388: a card with only such
-        gates left is closed at once and the gate lives on as its recheck (Board.fire_rechecks, below); the
-        resolve_gates path is left for a gate met while the card still waits on a restart."""
+        """The rechecks of closed cards (merges:<n> / count:, R2388): counted cheaply from the action log and the
+        boards, no agent is spun up meanwhile; met or expired, a new card goes out (Board.fire_rechecks)."""
         if self.dry:
             return
         data = getattr(self.reg, 'data', None)       # (a test's stand-in registry may have none)
         if isinstance(data, dict):
             data['gate_waits_t'] = self.now          # R14987: the next count over other families (clocks.COUNT_EVERY)
-        # R16336: where its seconds go, measured (note_parts): the top-level parts (families, resolve_gates, settle,
+        # R16336: where its seconds go, measured (note_parts): the top-level parts (families, settle,
         # fire_rechecks) and, inside them, the action log reads, each count: source, measure and own_start
         parts = Parts(getattr(self, 'board', None))
         try:
@@ -307,12 +305,8 @@ class WaitSteps:
                 except Exception as e:
                     self.log('count_gate_error', source='own_merge', error=repr(e)[:200])
                     return t, '?'
-            with parts.part('resolve_gates'):
-                n = self.board.resolve_gates(merges_since, count_since, own_start)
-            if n:
-                self.log('gate_waits_met', n=n)
-            # R2388: a card left waiting only on merges:/count: is delivered: the board closes it (also the ones
-            # parked before this rule), and its recheck is watched here; met or expired -> a new card
+            # R2388: a card with a recheck and nothing left to wait for is closed by the board (also one the writer of
+            # its last wait left unsettled), and its recheck is watched here; met or expired -> a new card
             with parts.part('settle'):
                 self.board.settle()
             with parts.part('fire_rechecks'):
@@ -324,8 +318,7 @@ class WaitSteps:
             self.log('gate_waits_error', error=repr(e)[:200])
 
     def deadline_waits(self):
-        """R2885: a wait with a deadline (`ab wait --deadline`, or policy `wait_deadline_default` for a
-        `merges:` gate) that has passed with its conditions still unmet is released back to open, so a fresh
+        """R2885: a wait with a deadline (`ab wait --deadline`) that has passed with its conditions still unmet is released back to open, so a fresh
         instance concludes from what it has instead of waiting forever. Pure Python each tick, no agent spun
         up during the wait (like gate_waits)."""
         if self.dry:
@@ -357,7 +350,7 @@ class WaitSteps:
                         and 'user' not in (w.get('resolved') or {})):
                     continue
                 if any(not _user_pending(p) for p in (w.get('pending') or [])):
-                    continue   # a non-user wait (children/restart/merges) is still unmet
+                    continue   # a non-user wait (children/restart) is still unmet
                 if w.get('instance') in live:
                     continue   # the asking instance is still running; wakes() delivers the answer in-turn
                 wl = it.get('to')
