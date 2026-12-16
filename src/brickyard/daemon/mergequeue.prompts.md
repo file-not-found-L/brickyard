@@ -160,7 +160,7 @@ class:
   - interface: the rest
 watch: [#item_text]
 
-{nl}{nl}修的时候只跑上面失败的测试和你改的文件对应的测试，不要跑全量：这些失败的测试已记在这个工作树里，ab done 的预检会连同守卫测试、改动文件对应的测试一起再跑一遍；全量由合并队列跑（R9754-3）。
+{nl}{nl}修的时候只跑上面失败的测试和你改的文件对应的测试，不要跑全量：全量由合并队列跑（R9754-3）。
 
 @@ item.refused.title
 class: interface

@@ -710,7 +710,7 @@ class MergeTrainTest(unittest.TestCase):
 
     def test_quick_stage_failure_skips_the_full_suite(self):
         """R9754-3: the stack's changed test file fails in the quick stage: handed back without a full run, the
-        failed tests recorded in its worktree for the fixer's precheck, the item says so."""
+        failed tests recorded in its worktree for the fixer's precheck; the item says not to run the full suite."""
         from brickyard import precheck
         self.with_tests(1)
         commit(self.infos[0]['path'], 'tests/test_x.py', 'def test_x():\n    pass  # changed\n')
@@ -727,6 +727,7 @@ class MergeTrainTest(unittest.TestCase):
         self.assertIn('快速轮测试没过', title)
         self.assertIn('失败在快速轮里', body)
         self.assertIn('不要跑全量', body)
+        self.assertNotIn('已记在这个工作树里', body)       # R17595: not so on a plan's repair card (its tree is gone)
 
     def test_quick_stage_passing_then_only_the_rest(self):
         """R13200: the quick stage passes: only the test files it did not run follow, not the whole suite."""
