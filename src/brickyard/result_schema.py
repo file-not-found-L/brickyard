@@ -10,27 +10,41 @@ no item of the list, two to-dos changing one file) is checked here too, still by
 
 `brief_lines` is the field list of the brief's "Handing in the result" (the start skill `start-fields`, its
 value `{result-fields}`), one line per key from the schema's `x-brief`, so the words are the schema's own.
+
+R17288: the words are in result_schema.prompts.md, like this module's own (prompttext.py): a string
+`"@@ <section>"` in result_schema.json stands for that section, and schema() puts it in. Read the fields through
+schema(), never the file itself.
 """
 import json
 import os
 import re
 
 from . import causegate
-from .prompttext import texts
+from .prompttext import fill, texts
 
 TEXT = texts(__file__)
 _PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'result_schema.json')
 _SCHEMA = None
 _TYPES = {'object': dict, 'array': list, 'string': str}
+WORDS = '@@ '
 
 
 def schema():
-    """The parsed result_schema.json (read once)."""
+    """The parsed result_schema.json with its words put in (read once)."""
     global _SCHEMA
     if _SCHEMA is None:
         with open(_PATH, encoding='utf-8') as fh:
-            _SCHEMA = json.load(fh)
+            _SCHEMA = with_words(json.load(fh), TEXT.sections)
     return _SCHEMA
+
+
+def with_words(v, sections):
+    """Parsed JSON `v` with the text of section <name> for every string `@@ <name>` in it."""
+    if isinstance(v, dict):
+        return {k: with_words(x, sections) for k, x in v.items()}
+    if isinstance(v, list):
+        return [with_words(x, sections) for x in v]
+    return fill(sections[v[len(WORDS):]].body, {}) if isinstance(v, str) and v.startswith(WORDS) else v
 
 
 def keys():

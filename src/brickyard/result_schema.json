@@ -1,22 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "brickyard:result-fields",
-  "title": "The result of one round, handed in with `ab done <id> --fields-file <path>` / `ab wait <id> --on <condition> --fields-file <path>` (R9109-2)",
-  "description": "The one definition of a result's fields: their keys and order (board_text.RESULT_FIELDS follows it), what is checked (result_schema.validate) and what the brief says of each (result_schema.brief_lines: `x-brief`, shown when `x-show` holds; `x-when` says when the field is needed; `x-refused` is added when that field is refused).",
+  "title": "@@ schema.title",
+  "description": "@@ schema.description",
   "type": "object",
   "additionalProperties": false,
   "required": ["conclusion", "explain", "basis", "knowledge"],
   "properties": {
     "conclusion": {
       "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\n]*$",
-      "x-when": "always",
-      "x-brief": "the answer in one sentence (one line, at most 200 chars); a parent, a later card and the console's rows show only this line."
+      "x-when": "@@ field.always",
+      "x-brief": "@@ field.conclusion.brief"
     },
     "explain": {
       "type": "string", "minLength": 1,
-      "x-name": "阐述", "x-when": "always",
-      "x-brief": "for the user to read, only what no other field holds: each thing the item asked, the answer itself in plain words (not just a pointer) until it is clear (checked from first-hand records: commit, result file, child results); what is missing, where you did it another way or read the user's words narrower or wider, a choice you made for them and why; what the user does next. A number says what it counts, a small sample is \"preliminary\". Not retold (the user reads them too): this card's conclusion, basis and to-do list, this card's `given`, a result in Thread so far (name its id, write what is new). No records in it (refused): file and function names, commit ids and test lists go in a basis item's `from` or in `changes`; a path or command the user is to open or type goes in a fenced code block.",
-      "x-refused": "A record is a line labelled sources / recheck / knowledge / commits / tests, or the name of a file, a function or a commit that the card's own words do not use: say what the thing is or does, and put its name in `changes` (you changed it) or a basis item's `from` (you read it)."
+      "x-name": "@@ field.explain.name", "x-when": "@@ field.always",
+      "x-brief": "@@ field.explain.brief",
+      "x-refused": "@@ field.explain.refused"
     },
     "acceptance": {
       "type": "array",
@@ -30,9 +30,9 @@
           "evidence": {"type": "string", "minLength": 1, "maxLength": 300}
         }
       },
-      "x-when": "the card that carries out a plan, when it closes", "x-show": "acceptance",
-      "x-brief": "the user's acceptance and limits checked one by one (R16517), before the user judges them: one `{\"id\", \"state\", \"evidence\"}` for each acceptance and each limit of the plan's checklist, all of them. Check each yourself against its `decided` words, on the real thing (run it, open it, count it); a to-do card that says done is no evidence. `state`: `met`; `unmet`; `unverified`: it cannot be checked yet, or the user's words on this card left its to-dos for later. `evidence` (at most 300 chars, plain words, the user reads it): what you did and saw, with its numbers; for `unverified` why not yet and what will show it. What you could check now is never `unverified`.",
-      "x-refused": "An `unmet` one means the plan is not finished: post what is still to do under it as a card (`ab post --parent <this card>`, the body starting `<acceptance id> | <what to do>`; the board adds the acceptance and the limits), `ab wait <id> --on children`, and check again when it comes back. Only when the acceptance itself cannot be met as it stands, so the user would have to change it: ask the user (`ab post --to user`) and `ab wait <id> --on after:<its id>`."
+      "x-when": "@@ field.acceptance.when", "x-show": "acceptance",
+      "x-brief": "@@ field.acceptance.brief",
+      "x-refused": "@@ field.acceptance.refused"
     },
     "basis": {
       "type": "array", "minItems": 1, "maxItems": 6,
@@ -46,9 +46,9 @@
           "overturns": {"type": "string", "pattern": "^R\\d+"}
         }
       },
-      "x-when": "always",
-      "x-brief": "the facts the conclusion rests on, each `{\"fact\", \"from\"}` (at most 6 of 250 chars). `fact`: a premise, number or assumption (not what you did), as what this round adds to or overturns in the cards it builds on, with their ids (`\"overturns\": \"<id>\"` for one it overturns); a first round too. `from`: a card id, file:line, commit, log, link or tool name (a design question: look first and name it); never \"given 1\". Later cards carry every round's conclusion and facts. No fact (e.g. relaying the user): `[{\"fact\": \"none (<why>)\", \"from\": \"none\"}]`.",
-      "x-refused": "A question about the current state: `from` is the first-hand record you read (file:line, commit, log, item id), not an old conclusion."
+      "x-when": "@@ field.always",
+      "x-brief": "@@ field.basis.brief",
+      "x-refused": "@@ field.basis.refused"
     },
     "checklist": {
       "type": "array",
@@ -76,9 +76,9 @@
           }
         }
       },
-      "x-when": "a Plan card: always", "x-show": "checklist",
-      "x-brief": "the plan as one tree (R16513), a flat array whose order is the reading order. The frame on top is the user's: `{\"id\", \"kind\": \"acceptance\", \"what\", \"decided\", \"open\"}`, what the user will see when it is good, and `\"kind\": \"limit\"` (same keys), what no to-do may break. `decided`: the user's own words or picks behind it, one per entry (at most 80 chars), each ending with the card where the user said it in brackets, e.g. `(R413)`; a Quote alone is not a yes (R12651). `open`: the question to the user that is still unanswered, when the item or a part of it is only your draft. Each needs `decided` or `open` (or both); a later round that changes a choice replaces that entry. Below hang your to-dos: `{\"id\", \"kind\": \"todo\", \"what\", \"under\", \"files\", \"cause\"}`. `under`: the id of the one acceptance it mainly serves, or `\"shared\"` for preparation they all need; `\"also\": [<ids>]` the other acceptances it serves (written once, never twice). `what` (every kind) is one sentence (at most 100 chars); steps, files, functions and tests are in none: the card that does the to-do decides those (R12662). `files` (R17100, a to-do only): the files it changes, as you found them in the code: an array of repo paths, e.g. `[\"src/app/server.py\"]` (`<repo>:<path>` outside the family's main repo), without tests and docs that only follow the change; `[]`: it changes no file. Two to-dos that share a file are refused: they are one to-do, changed and tested once. The user is not shown them. `cause` (R12148-3, a to-do only): one that fixes code that gives a wrong result: `{\"wrong\": which judgment is wrong, for what input, \"first\": who first knows the right answer for sure, at which moment, \"lost\": why it does not reach the judgment, \"delete\": what the fix removes, \"repro\": a command or test that fails now and its failing output}`, copied from the four answers you wrote in `explain` before listing items; any other (a new ability): `{\"not_a_fix\": why}`. The card that does it inherits it and runs the repro before changing code. Plus `\"after\": [<to-do ids>]` only for one that cannot start without those to-dos' output (one where only the check or one part waits: two items, R8929). The id is `R<this card>-<n>` for a new item of any kind, the earlier id for one carried on. Nothing known yet: `[]`.",
-      "x-refused": "A `what` over 100 chars holds choices or steps: move each choice of the user to a `decided` entry of the acceptance or limit it belongs to and delete the steps; a `decided` entry over 80 chars holds more than one choice: split it. A to-do has no `decided`: what the user settled is an acceptance or a limit (an old flat list: turn its `decided` entries into those, and keep the item's id on the to-do). A to-do that fits under no acceptance is superfluous (drop it), or the user left out an acceptance (add it with `open`). A `cause` is all five of wrong / first / lost / delete / repro, or `not_a_fix` alone. Two to-dos with the same file: keep one id, let its `what` say both, put the other acceptance in `also` and both causes in its `cause` (one is a fix: the five fields), and drop the other to-do (an id of an earlier list: in `dropped`, covered by the one kept); never leave a file out to get past this. Only when the user wants the two to go live apart: the limit with those words of theirs names both to-dos' ids."
+      "x-when": "@@ field.checklist.when", "x-show": "checklist",
+      "x-brief": "@@ field.checklist.brief",
+      "x-refused": "@@ field.checklist.refused"
     },
     "dropped": {
       "type": "array",
@@ -91,23 +91,23 @@
           "why": {"type": "string", "minLength": 1}
         }
       },
-      "x-when": "a Plan card", "x-show": "checklist",
-      "x-brief": "each item of the earlier list not carried on in `checklist`: `{\"id\", \"why\"}`, the why naming the card that did it, overturned its premise or covers it; `[]` when none."
+      "x-when": "@@ field.dropped.when", "x-show": "checklist",
+      "x-brief": "@@ field.dropped.brief"
     },
     "changes": {
       "type": "string",
-      "x-when": "a change",
-      "x-brief": "the commit ids, the files and functions changed, the tests run and what they showed."
+      "x-when": "@@ field.changes.when",
+      "x-brief": "@@ field.changes.brief"
     },
     "recheck": {
       "type": "string",
-      "x-when": "a recheck you set",
-      "x-brief": "`<what is counted, where> | now <n> | expected <n> | when <merges or days>`, or `none (<why>)`."
+      "x-when": "@@ field.recheck.when",
+      "x-brief": "@@ field.recheck.brief"
     },
     "knowledge": {
       "type": "string", "minLength": 1,
-      "x-when": "always", "x-show": "plan",
-      "x-brief": "the knowledge entry you added or changed (its file name without .md, or its title), or `none`. Record what the item taught: {knowledge-pointer}."
+      "x-when": "@@ field.always", "x-show": "plan",
+      "x-brief": "@@ field.knowledge.brief"
     }
   }
 }

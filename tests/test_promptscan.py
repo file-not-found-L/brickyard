@@ -2,6 +2,7 @@
 review goes through, and a `modify: prompts` card may change their words only."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ sys.path.insert(0, os.path.join(ROOT, 'src'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
 import moved_text  # noqa: E402  (next to this file)
-from brickyard import actionrules, codemap, promptclass, prompttext, promptscan as ps  # noqa: E402
+from brickyard import actionrules, codemap, promptclass, prompttext, promptscan as ps, result_schema  # noqa: E402
 from brickyard.control import memreview  # noqa: E402
 
 HOW = (f'\nSay in {ps.INDEX} what each is. An instance reads it (a refusal, a card body, a brief or hook line): a row '
@@ -110,6 +111,8 @@ class Moved(unittest.TestCase):
                     self.assertTrue(u.own, 'its `watch:` names no function of the program file (`#<symbol>`)')
                     self.assertEqual(self.bad_watch(u.own + u.watch), [], '`watch:` names code that is not there')
 
+    SCHEMA = 'src/brickyard/result_schema.json'
+
     def test_program_and_text_file_fit(self):
         for rel in self.files():
             secs, used = prompttext.parse(self.read(prompttext.path_of(rel))), set()
@@ -118,19 +121,27 @@ class Moved(unittest.TestCase):
                     self.assertIn(name, secs, 'no such section (its name is a plain string in the call)')
                     self.assertEqual(prompttext.names(secs[name].body) - values, set(), 'a value it names is not given')
                 used.add(name)
+            if prompttext.path_of(rel) == prompttext.path_of(self.SCHEMA):
+                # R17288: the result fields' words are named in the JSON file, result_schema.schema puts them in
+                named = set(re.findall(r'"@@ ([^"]*)"', self.read(self.SCHEMA)))
+                self.assertEqual(sorted(named - set(secs)), [], f'{self.SCHEMA} names no section of the text file')
+                self.assertEqual([n for n in sorted(named) if prompttext.names(secs[n].body)], [], 'gets no values')
+                used |= named
             self.assertEqual(sorted(set(secs) - used), [], f'{rel} uses none of these sections')
 
     def test_no_text_for_an_instance_is_left_in_the_program(self):
-        left = [x for rel in self.files() for x in ps.left_in(ROOT, rel)]
+        left = [x for rel in [*self.files(), self.SCHEMA] for x in ps.left_in(ROOT, rel)]
         self.assertEqual(left, [], '\nMove it to the text file. Only the user, the log or nobody reads it: a comment '
                                    '`# not-prompt: <who reads it>` on its line.')
+
+    def git(self, *args):
+        p = subprocess.run(['git', '-C', ROOT, *args], capture_output=True, text=True, encoding='utf-8')
+        return p.stdout if p.returncode == 0 else None
 
     def test_the_move_changed_no_word(self):
         """Each file at the commit that brought its text file, against the commit before (not committed yet: the
         working tree against HEAD)."""
-        def git(*args):
-            p = subprocess.run(['git', '-C', ROOT, *args], capture_output=True, text=True, encoding='utf-8')
-            return p.stdout if p.returncode == 0 else None
+        git = self.git
         if git('rev-parse', 'HEAD') is None:
             self.skipTest('no git history here')
         for rel in self.files():
@@ -142,6 +153,18 @@ class Moved(unittest.TestCase):
             after, text = (git('show', f'{sha}:{r}') if sha else self.read(r) for r in (rel, text_rel))
             with self.subTest(rel):
                 self.assertEqual('\n'.join(moved_text.differences(before, after, prompttext.parse(text))), '')
+
+    def test_the_move_changed_no_word_of_the_result_schema(self):
+        """R17288: the same for the JSON file (moved_text reads programs only): what result_schema.schema makes of it
+        at the commit that took its words out equals the file before. Goes with moved_text."""
+        if self.git('rev-parse', 'HEAD') is None:
+            self.skipTest('no git history here')
+        sha = (self.git('log', '-S"@@ schema.title"', '--format=%H', '--', self.SCHEMA) or '').split()[-1:]
+        before = self.git('show', f'{sha[0]}^:{self.SCHEMA}' if sha else f'HEAD:{self.SCHEMA}')
+        after, text = (self.git('show', f'{sha[0]}:{r}') if sha else self.read(r)
+                       for r in (self.SCHEMA, prompttext.path_of(self.SCHEMA)))
+        got = result_schema.with_words(json.loads(after), prompttext.parse(text))
+        self.assertEqual(json.dumps(got, indent=1), json.dumps(json.loads(before), indent=1))
 
 
 class OnlyText(unittest.TestCase):
