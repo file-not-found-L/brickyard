@@ -32,7 +32,9 @@ import re
 import time
 from datetime import datetime, timezone
 
+from .prompttext import texts
 
+TEXT = texts(__file__)
 HEAD = 'Knowledge entries that may bear on it'
 NEW_HEAD = 'best first'            # R3403's heading; older briefs lack it
 WEAK = 'Weaker matches, titles only:'
@@ -664,52 +666,49 @@ def report(recs, since=None, anchor_of=None):
     out = []
     for label, g in groups:
         s = summarize(g, anchor_of)
-        out.append(f'{label}: {s["instances"]} instances'
-                   + (f' (first {min(r["time"] for r in g)[:16]} .. last {max(r["time"] for r in g)[:16]})'
+        out.append(TEXT('group', label=label, n=s["instances"])
+                   + (TEXT('group.span', first=min(r["time"] for r in g)[:16], last=max(r["time"] for r in g)[:16])
                       if g else ''))
         for src in ('strong', 'weak', 'hook'):
             x = s[src]
             per = '-' if x['per_instance'] is None else f'{x["per_instance"]:.2f}'
-            out.append(f'  {src:6} listed {x["listed"]} ({per}/instance, {x["instances_with"]} instances); '
-                       f'opened/edited {x["used"]} = precision {_pct(x["precision"])}')
+            out.append(TEXT('source', src=f'{src:6}', listed=x["listed"], per=per, having=x["instances_with"],
+                            used=x["used"], precision=_pct(x["precision"])))
         a, w = s['hook_anchor'], s['hook_watch']
-        out.append(f'    hook anchored {a["listed"]}, opened/edited {a["used"]} = {_pct(a["precision"])}; '
-                   f'watching {w["listed"]}, opened/edited {w["used"]} = {_pct(w["precision"])}')
-        out.append(f'    not in the brief: anchored {a["fresh"]}, opened/edited {a["fresh_used"]} = '
-                   f'{_pct(a["fresh_precision"])}; watching {w["fresh"]}, opened/edited {w["fresh_used"]} = '
-                   f'{_pct(w["fresh_precision"])}')
+        out.append(TEXT('hook', a_listed=a["listed"], a_used=a["used"], a_share=_pct(a["precision"]),
+                        w_listed=w["listed"], w_used=w["used"], w_share=_pct(w["precision"])))
+        out.append(TEXT('hook.fresh', a_listed=a["fresh"], a_used=a["fresh_used"], a_share=_pct(a["fresh_precision"]),
+                        w_listed=w["fresh"], w_used=w["fresh_used"], w_share=_pct(w["fresh_precision"])))
         if 'hook_symbol' in s:
             y, f = s['hook_symbol'], s['hook_file']
-            out.append(f'    anchored on a symbol {y["listed"]}, opened/edited {y["used"]} = {_pct(y["precision"])} '
-                       f'(not in the brief {y["fresh"]}/{y["fresh_used"]}); on the file {f["listed"]}, opened/edited '
-                       f'{f["used"]} = {_pct(f["precision"])} (not in the brief {f["fresh"]}/{f["fresh_used"]})')
-        out.append(f'  touched {s["touched"]} entries in {s["instances_touching"]} instances (edited {s["edited"]}, '
-                   f'new {s["created"]} not counted); '
-                   f'listed before touched {s["touched_listed"]} = recall {_pct(s["recall"])}')
+            out.append(TEXT('hook.symbol', y_listed=y["listed"], y_used=y["used"], y_share=_pct(y["precision"]),
+                            y_fresh=y["fresh"], y_fresh_used=y["fresh_used"], f_listed=f["listed"], f_used=f["used"],
+                            f_share=_pct(f["precision"]), f_fresh=f["fresh"], f_fresh_used=f["fresh_used"]))
+        out.append(TEXT('touched', n=s["touched"], instances=s["instances_touching"], edited=s["edited"],
+                        created=s["created"], listed=s["touched_listed"], recall=_pct(s["recall"])))
         fb = s['touched_first_by']
-        out.append(f'    listed first by: strong {fb["strong"]}, weak {fb["weak"]}, hook anchored {fb["hook"]}, '
-                   f'hook watching {fb["hook_watch"]}')
-        out.append(f'  consulted (read for reference: never edited, or read before its first code edit) '
-                   f'{s["consulted"]} in {s["instances_consulting"]} instances, listed before {s["consulted_listed"]} '
-                   f'= recall {_pct(s["consult_recall"])}; write-back only (edited, not consulted) {s["writeback"]}')
-        out.append('    consulted / listed: ' + ', '.join(
+        out.append(TEXT('touched.first-by', strong=fb["strong"], weak=fb["weak"], hook=fb["hook"],
+                        hook_watch=fb["hook_watch"]))
+        out.append(TEXT('consulted', n=s["consulted"], instances=s["instances_consulting"],
+                        listed=s["consulted_listed"], recall=_pct(s["consult_recall"]), writeback=s["writeback"]))
+        out.append(TEXT('consulted.share', shares=', '.join(
             f'{src} {s[src]["consulted"]}/{s[src]["listed"]} = {_pct(s[src]["consult_precision"])}'
-            for src in ('strong', 'weak', 'hook')))
+            for src in ('strong', 'weak', 'hook'))))
         fpi = '-' if s['finds_per_instance'] is None else f'{s["finds_per_instance"]:.2f}'
         gpi = '-' if s['greps_per_instance'] is None else f'{s["greps_per_instance"]:.2f}'
-        out.append(f'  knowledge find/list calls {s["finds"]} ({fpi}/instance, '
-                   f'{s["instances_finding"]} instances); searches of knowledge/ (Grep tool, shell grep) '
-                   f'{s["greps"]} ({gpi}/instance, {s["instances_grepping"]} instances)')
+        out.append(TEXT('finds', finds=s["finds"], fpi=fpi, finding=s["instances_finding"], greps=s["greps"], gpi=gpi,
+                        grepping=s["instances_grepping"]))
         m = by_item(g)
         if m:
             k = summarize(m)
-            out.append(f'  per item ({len(m)} items, {len(g) / len(m):.2f} instances/item; an entry counts as '
-                       f'opened when any instance on the item opened it): strong {k["strong"]["used"]}/'
-                       f'{k["strong"]["listed"]} = {_pct(k["strong"]["precision"])}, weak {k["weak"]["used"]}/'
-                       f'{k["weak"]["listed"]} = {_pct(k["weak"]["precision"])}; consulted: strong '
-                       f'{k["strong"]["consulted"]}/{k["strong"]["listed"]} = '
-                       f'{_pct(k["strong"]["consult_precision"])}, weak {k["weak"]["consulted"]}/'
-                       f'{k["weak"]["listed"]} = {_pct(k["weak"]["consult_precision"])}')
+            out.append(TEXT('per-item', items=len(m), per=f'{len(g) / len(m):.2f}',
+                            s_used=k["strong"]["used"], s_listed=k["strong"]["listed"],
+                            s_share=_pct(k["strong"]["precision"]), w_used=k["weak"]["used"],
+                            w_listed=k["weak"]["listed"], w_share=_pct(k["weak"]["precision"]),
+                            s_consulted=k["strong"]["consulted"],
+                            s_consult_share=_pct(k["strong"]["consult_precision"]),
+                            w_consulted=k["weak"]["consulted"],
+                            w_consult_share=_pct(k["weak"]["consult_precision"])))
     return out
 
 
