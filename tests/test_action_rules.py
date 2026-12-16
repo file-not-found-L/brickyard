@@ -155,6 +155,28 @@ class ActionRulesHook(unittest.TestCase):
         # the refused step is said before the call only: after it nothing more
         self.assertIsNone(self.call('Bash', env=dict(self.env, AB_INSTANCE='r9'), command='rm -rf build'))
 
+    def test_refused_rule_on_a_tag_made_or_deleted_not_on_tags_listed(self):
+        """R16902: only making, moving or deleting a tag is refused; listing or verifying tags, or a git command that
+        only has the word `tag` in it, is not, and does not use the topic up early."""
+        pre = 'PreToolUse'
+        env = dict(self.env, AB_INSTANCE='t')
+        for cmd in ('git -C x tag -l', 'git tag', 'git tag --list "v1*"', 'git -C x tag | head', 'git tag 2>/dev/null',
+                    'git tag > out.txt', 'echo $(git tag)', 'git tag && git status', 'git tag\ngit status',
+                    'git tag -n', 'git tag -n5', 'git tag --contains HEAD', 'git tag --no-contains HEAD',
+                    'git tag --merged main', 'git tag --sort=-creatordate', 'git tag --sort -v:refname -l',
+                    'git tag --points-at HEAD', 'git tag --format="%(refname)"', 'git tag --column', 'git tag -v v1',
+                    'git log --grep tag', 'git -C x log --grep "tag v1"', 'git show tag', 'git -C x/tag status',
+                    'git -C "x tag y" status', 'git grep tag src', 'git describe --tags', 'git for-each-ref refs/tags'):
+            self.assertIsNone(self.call('Bash', pre, env=env, command=cmd), cmd)
+        for n, cmd in enumerate(('git tag v1', 'git -C x tag v1 HEAD', 'git -C "x y" -c a.b=c tag "v1"',
+                                 'git --no-pager tag v1', 'git --git-dir x/.git tag v1', 'git tag -a v1 -m "x -l"',
+                                 'git tag -am x v1', 'git tag -s v1', 'git tag -u key v1', 'git tag -f v1',
+                                 'git tag -m x v1', 'git tag -F msg v1', 'git tag -d v1', 'git tag --delete v1',
+                                 'git tag --annotate v1', 'git tag --force v1', 'git tag --message=x v1', 'git tag $v',
+                                 'git status && git tag v1', 'git push origin v1', 'git -C x push --tags')):
+            t = self.call('Bash', pre, env=dict(self.env, AB_INSTANCE=f't{n}'), command=cmd)
+            self.assertIn('refused for good', t or '', cmd)
+
     def test_a_sub_agent_call_is_never_held_back(self):
         # R7212: the `subagent` gate (R2007) held back the first sub-agent call once; it never turned one into a
         # card, so it is gone: no topic answers an Agent/Task call, before or after it
