@@ -631,12 +631,10 @@ watch: [#main, brickyard:src/brickyard/board_text.py#knowledge_missing]
 knowledge is empty (R1025).
 
 @@ done.tests-failed
-class:
-  - habit: the tests you ran this turn must end with 0 failures
-  - interface: the rest
+class: interface
 watch: [#main, brickyard:src/brickyard/turnaudit.py#gate]
 
-not done: {why} (R315/R532: the tests you ran this turn must end with 0 failures; the full suite is run by the merge queue, not by you)
+not done: {why} (R315/R532; the full suite is run by the merge queue, not by you)
 
 @@ no-item
 class: interface
@@ -716,7 +714,7 @@ class:
   - interface: the rest
 watch: [#main, brickyard:src/brickyard/control/knowstale.py#unnamed_entries]
 
-{id} lists {n} knowledge entr{if one}y{end}{if no one}ies{end} the result does not name: {names}. Write one line per listed entry, its file name first: `<file>: keep | rewrite | delete — <reason>` (R13311-1)
+{id} lists {n} entr{if one}y{end}{if no one}ies{end} the result does not name: {names}. Write one line per listed entry, its name first: `<name>: keep | rewrite | delete | asked <card id> — <reason>` (R13311-1)
 
 @@ done.commits
 class: interface
@@ -870,7 +868,7 @@ class:
   - interface: the rest
 watch: [#_prompts_only, brickyard:src/brickyard/promptscope.py#outside]
 
-{id} may change only prompts and the tests about them (`modify: prompts`), and its commits change {files}. Put those back (`git -C <worktree> checkout {base} -- <file>`, commit) and hand in again. If the prompt cannot be right without them: ask the user with a question card that says what and why (`ab post --to user --kind request --needs-changes …`); an answer with Allow changes lifts this limit.
+{id} may change only prompts and the tests about them (`modify: prompts`), and its commits change {files}. Put those back (`git -C <worktree> restore --source {base}... --staged --worktree -- <file>`, commit) and hand in again. If the prompt cannot be right without them: ask the user with a question card that says what and why (`ab post --to user --kind request --needs-changes …`); an answer with Allow changes lifts this limit.
 
 @@ repeat-question
 class:
