@@ -32,7 +32,9 @@ import os
 from . import promptscope
 from .board import Board
 from .board_base import may_modify
+from .prompttext import texts
 
+TEXT = texts(__file__)
 OPEN_SUBDIRS = ('knowledge', '_scratch')
 MAINTAINED = ('skills',)   # R3994: in each family folder, not code but maintained (R4805: no policy.json)
 
@@ -151,10 +153,7 @@ def reference_refusal(path, family_dir=None, cwd=None):
     ref = next((r for r in reference_repos(family_dir) if inside(full, _norm(r))), None)
     if ref is None:
         return ''
-    return (f'[brickyard modify guard] this write to {path} is refused: it is inside the Reference repo '
-            f'{ref.replace(chr(92), "/")}, which is kept whole as upstream has it, read-only for every instance '
-            f'(authorized or not). Do not get around it with a shell command or a script. Put the change in your own '
-            f'code outside it; to change the Reference itself the user must register it as Code first.')
+    return TEXT('reference', path=path, ref=ref.replace(chr(92), "/"))
 
 
 def family_dirs(family_dir):
@@ -225,17 +224,17 @@ def prompt_refusal(full, family_dir, plan_dir=None, board_dir=None, change=None)
         return ''
     users = [os.path.join(h, *sub, f) for h in own for sub in ((), (HOME_DIR,)) for f in (SPEC_FILE, APPROVAL_FILE)]
     if any(full == _norm(p) for p in users + [userprefs.path()]):
-        return 'it is a config or the preferences only the user decides on (propose the change in a question card)'
+        return TEXT('prompts.users-own')
     kept = next((m for m in maintained_paths(family_dir, plan_dir) if inside(full, _norm(m))), None)
     if kept:
-        return f'it is {kept.replace(chr(92), "/")}: another family\'s skills, or the policy file'
+        return TEXT('prompts.kept', kept=kept.replace(chr(92), "/"))
     root = next((r for r in all_code_repos(family_dir) if inside(full, _norm(r))), None) \
         or worktree_checkout(full, family_dir)
     if root is None or any(inside(full, _norm(r)) for r in open_roots(board_dir, family_dir, plan_dir)):
         return ''
     if not promptscope.outside(root, [os.path.relpath(full, _norm(root))], change and (lambda _f: change())):
         return ''
-    return f'it changes other code in {root.replace(chr(92), "/")}'
+    return TEXT('prompts.other-code', root=root.replace(chr(92), "/"))
 
 
 def worktree_checkout(full, family_dir):
@@ -321,28 +320,19 @@ def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None,
     if not ids:
         where = prompt_refusal(full, family_dir, plan_dir, board_dir,
                                (lambda: edit_change(full, tool_input)) if tool_input else None)
-        return where and (
-            f'[brickyard modify guard] {", ".join(prompts)} may change only prompts (`modify: prompts`: this plan\'s '
-            f'skills/; in the brickyard code {", ".join(promptscope.PROMPT_FILES + promptscope.TEST_FILES)} and '
-            f'{promptscope.PROGRAM}), so this '
-            f'write to {path} is refused: {where}. Do not get around it with a shell command or a script. If the '
-            f'prompt cannot be right without it, ask the user (`ab post --to user --kind request --needs-changes …`: '
-            f'the file, what, why); an answer with Allow changes lifts this limit.')
+        return where and TEXT('refusal.prompts', ids=", ".join(prompts),
+                              files=", ".join(promptscope.PROMPT_FILES + promptscope.TEST_FILES),
+                              program=promptscope.PROGRAM, path=path, where=where)
     kept = next((m for m in maintained_paths(family_dir, plan_dir) if inside(full, _norm(m))), None)
     if kept:
-        where = f'it is {kept.replace(chr(92), "/")}, which a family maintains (skills, policy)'
+        where = TEXT('refusal.where-kept', kept=kept.replace(chr(92), "/"))
     else:
         repo = (next((r for r in all_code_repos(family_dir) if inside(full, _norm(r))), None)
                 or worktree_checkout(full, family_dir))
         if repo is None or any(inside(full, _norm(r)) for r in open_roots(board_dir, family_dir, plan_dir)):
             return ''
-        where = f'it is inside the code repo {repo.replace(chr(92), "/")}'
-    return (f'[brickyard modify guard] {", ".join(ids)} is not authorized to modify what this family maintains '
-            f'(its code, runbooks, skills, policy), so this write to {path} is refused: {where}. Outside the '
-            f'families\' code repos, skills and policy files you may write. Do not get around it with '
-            f'a shell command or a script. Put the change you would make (file, what, why) in your explain or in a '
-            f'question to the user; the user authorizes it by ticking Allow changes with the answer (or on a '
-            f'Quote), and an authorized worker then makes it.')
+        where = TEXT('refusal.where-code', repo=repo.replace(chr(92), "/"))
+    return TEXT('refusal', ids=", ".join(ids), path=path, where=where)
 
 
 def same_repo_warnings(family_dir, plan_dir=None):
