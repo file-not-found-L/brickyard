@@ -309,15 +309,18 @@ class Backend:
         timer = threading.Timer(self.probe["timeout"], give_up)
         timer.daemon = True
         timer.start()
+        resp = None
         try:
             resp = self._request_tool(self.probe["tool"], self.probe.get("arguments"))
         except Exception:
             if not late.is_set():
                 raise
-            raise RuntimeError("not ready within %s s. %s" % (
-                self.probe["timeout"], self.probe.get("hint") or "")) from None
         finally:
             timer.cancel()
+            timer.join()     # R17200: a kill under way ends first, else the next call reuses the dying backend
+        if late.is_set():                        # also when the answer came as it was being killed
+            raise RuntimeError("not ready within %s s. %s" % (
+                self.probe["timeout"], self.probe.get("hint") or ""))
         failed = "error" in resp or (resp.get("result") or {}).get("isError")
         return resp if failed else None
 
