@@ -22,7 +22,10 @@ import os
 from .. import knowcheck
 from .. import knowledge as kn
 from .. import plans
+from ..prompttext import texts
 from . import worktrees
+
+TEXT = texts(__file__)
 
 LAND, DROP, WAIT = 'land', 'drop', 'wait'
 
@@ -191,17 +194,16 @@ def take_member(plan_dir, iid, ns, sha, run=worktrees.git):
     not at `sha`."""
     repo = kn.knowledge_repo(plan_dir)
     if not repo:
-        raise ValueError('this board has no knowledge repository to take knowledge into')
+        raise ValueError(TEXT('take.no-repo'))
     rc, got = run(['-C', repo, 'rev-parse', '--verify', '-q', member_ref(ns, iid) + '^{commit}'])
     if rc != 0 or got.strip().lower() != sha.lower():
-        raise ValueError(f'the host has ab/{iid} of your knowledge clone at {got.strip()[:10] or "nothing"}, not '
-                         f'{sha[:10]}: push it again (`ab done` does)')
+        raise ValueError(TEXT('take.not-at', iid=iid, got=got.strip()[:10] or TEXT('take.nothing'), sha=sha[:10]))
     br = kn.CARD_BRANCH + iid
     rc, _ = run(['-C', repo, 'rev-parse', '--verify', '-q', 'refs/heads/' + br])
     if rc != 0:
         rc, out = run(['-C', repo, 'branch', br, sha])
         if rc != 0:
-            raise ValueError(f'git branch {br}: {out[-300:]}')
+            raise ValueError(TEXT('take.branch-failed', br=br, out=out[-300:]))
         return 'taken'
     rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', sha, 'refs/heads/' + br])
     if rc == 0:
@@ -209,7 +211,7 @@ def take_member(plan_dir, iid, ns, sha, run=worktrees.git):
     path = ensure(plan_dir, iid, run)
     ok, out = commit_left(path, iid, run)
     if not ok:
-        raise ValueError(f'commit in {path}: {out[-300:]}')
+        raise ValueError(TEXT('take.commit-failed', path=path, out=out[-300:]))
     rc, _ = run(['-C', path, 'merge', '--no-ff', '--no-edit', '-m', f'{iid}: knowledge the member pushed (R12075)',
                  sha])
     if rc != 0:
@@ -220,29 +222,16 @@ def take_member(plan_dir, iid, ns, sha, run=worktrees.git):
 
 def conflict_body(repo, iid, files):
     """The knowledge-only card a conflicting merge goes to (posted once per card)."""
-    return (f'卡 {iid} 的知识分支 {kn.CARD_BRANCH}{iid} 合进知识仓库 {repo} 时冲突（两张卡改了同一条知识）：'
-            f'{", ".join(files) or "?"}。已撤销这次合并，{iid} 的知识暂时没进主干。\n\n'
-            f'在你自己的知识工作目录里（brief 里写的 knowledge/ 所在的文件夹）运行 '
-            f'`git -C <那个文件夹> merge {kn.CARD_BRANCH}{iid}`，按两边的意思合好这些条目并提交。'
-            f'你的卡 done 后 daemon 把你的分支合进主干，{kn.CARD_BRANCH}{iid} 随之合入并删除。只改知识，不碰代码。')
+    return TEXT('conflict', iid=iid, br=f'{kn.CARD_BRANCH}{iid}', repo=repo, files=", ".join(files) or "?")
 
 
 def member_conflict_body(iid, ns):
     """R12075: the knowledge-only card when a member's pushed knowledge of `iid` conflicts with the card/<iid> the
     host already had (take_member; posted by memberwork.done)."""
-    return (f'成员交卡 {iid} 时推来的知识（知识仓库里的 {member_ref(ns, iid)}）和主机上这张卡原有的知识分支 '
-            f'{kn.CARD_BRANCH}{iid} 冲突，已撤销合并，成员的那份暂时没进 {kn.CARD_BRANCH}{iid}。\n\n'
-            f'在卡 {iid} 的知识工作目录（计划文件夹下 _runtime/kwt/{iid}）里运行 `git merge {member_ref(ns, iid)}`，'
-            f'按两边的意思合好冲突的条目并提交；卡 {iid} 生效时 daemon 把 {kn.CARD_BRANCH}{iid} 合进知识主干。'
-            f'只改知识，不碰代码。')
+    return TEXT('member-conflict', iid=iid, ref=member_ref(ns, iid), br=f'{kn.CARD_BRANCH}{iid}')
 
 
 def rejected_body(repo, iid, problems):
     """R11968-3: the knowledge-only card a merge the repository's check refused goes to (posted once per card)."""
     lines = '\n'.join(f'- {p}' for p in problems[:20]) or '- ?'
-    return (f'卡 {iid} 的知识分支 {kn.CARD_BRANCH}{iid} 合进知识仓库 {repo} 时，仓库的提交检查拒收了它'
-            f'（技能文件的文件头读不出来，或知识条目不合规；R11968-3）。已撤销这次合并，{iid} 的知识暂时没进主干。'
-            f'检查报的问题：\n{lines}\n\n'
-            f'在你自己的知识工作目录里（brief 里写的 knowledge/ 所在的文件夹）运行 '
-            f'`git -C <那个文件夹> merge {kn.CARD_BRANCH}{iid}`（同一个检查会再报一遍），改好这些文件再提交。'
-            f'你的卡 done 后 daemon 把你的分支合进主干，{kn.CARD_BRANCH}{iid} 随之合入并删除。只改知识，不碰代码。')
+    return TEXT('rejected', iid=iid, br=f'{kn.CARD_BRANCH}{iid}', repo=repo, lines=lines)
