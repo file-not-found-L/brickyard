@@ -28,6 +28,10 @@ code --install-extension brickyard-vscode-0.1.0.vsix
 npm 10.9 and later check the Node version against `devEngines` in `vscode/package.json` and stop with an error on
 an older Node. After pulling a newer checkout, run the same steps again.
 
+The side bar reads the console with this computer's token (`<family>/_runtime/owner.token`, docs/ui.md). An extension
+built before that (R16741) sends none: its side bar says the console is not reachable until it is built and installed
+again. The console tab itself keeps working.
+
 ## Set up a project
 
 Run "Brickyard: Set Up Workspace" in the project's window and enter a family name; a new plan also asks for a

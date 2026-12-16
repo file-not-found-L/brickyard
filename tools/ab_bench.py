@@ -280,11 +280,11 @@ def _free_port():
         return s.getsockname()[1]
 
 
-def _get(port, path, etag=None, timeout=120):
+def _get(port, path, token, etag=None, timeout=120):
     import http.client
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
     try:
-        conn.request('GET', path, headers={'If-None-Match': etag} if etag else {})
+        conn.request('GET', path, headers=dict({'Authorization': 'Bearer ' + token}, **({'If-None-Match': etag} if etag else {})))
         r = conn.getresponse()
         r.read()
         return r.status, r.getheader('ETag')
@@ -308,6 +308,9 @@ def console_bench(source, reps, src=None, siblings=8, family='brickyard', start_
         open(os.path.join(d, '_board', 'board.jsonl'), 'w').close()
         with open(os.path.join(d, 'task_plan.md'), 'w', encoding='utf-8') as fh:
             fh.write(f'# sib{i}\n')
+    sys.path.insert(0, os.path.join(REPO, 'src'))
+    from brickyard import members
+    token = members.owner_token(family_dir)        # R16741: the console answers a token only
     env = dict(child_env(family_dir, 'ab-bench-console'), PYTHONPATH=src, BRICKYARD_LAUNCHER='0')
     procs = []
     times = {'state_full': [], 'state_304': [], 'families': []}
@@ -322,7 +325,7 @@ def console_bench(source, reps, src=None, siblings=8, family='brickyard', start_
         end = time.time() + start_timeout_s
         while True:                                  # the console up and its board service answering
             try:
-                if _get(port, '/api/state', timeout=30)[0] == 200:
+                if _get(port, '/api/state', token, timeout=30)[0] == 200:
                     break
             except OSError:
                 pass
@@ -331,13 +334,13 @@ def console_bench(source, reps, src=None, siblings=8, family='brickyard', start_
             time.sleep(0.5)
         for n in range(reps + 1):                    # the first round warms caches: not timed
             t = time.perf_counter()
-            code, tag = _get(port, '/api/state')
+            code, tag = _get(port, '/api/state', token)
             full = time.perf_counter() - t
             t = time.perf_counter()
-            _get(port, '/api/state', etag=tag)
+            _get(port, '/api/state', token, etag=tag)
             cond = time.perf_counter() - t
             t = time.perf_counter()
-            _get(port, '/api/families')
+            _get(port, '/api/families', token)
             fams = time.perf_counter() - t
             if code != 200:
                 raise SystemExit(f'/api/state answered {code}')

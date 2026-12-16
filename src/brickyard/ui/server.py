@@ -87,11 +87,11 @@ code its two reads are answered so that it reloads itself with what is typed kep
 R8635-1 (Cooperate, plan R8524; brickyard.members):
 GET  /api/own_devices  owner only, R16743: the "My devices" switch, one for this machine (members.own_devices_status):
                       {enabled, pending, state: public|lan|off|other|unknown, address, missing, url, last}
-POST /api/own_devices  {op: enable|disable} owner only, at this machine (remote: 403): records the wish, a daemon turns it
+POST /api/own_devices  {op: enable|disable} this computer only (LOCAL_ONLY): records the wish, a daemon turns it
 GET  /api/cooperate   owner only: {enabled, code, public_url, pending, approved, owner, members, funnel} (no
                       hashes/tokens); R16742: owner.devices and each member's devices, one entry per token
 POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke|set, id?, name?, role?, key?, value?} owner
-                      only (remote: 403); R16744: set turns a member's switch (name, key, value);
+                      at this computer only; R16744: set turns a member's switch (name, key, value);
                       R9104-1: enable/disable only record the request (`switching`), the daemon turns it;
                       R16742: approve needs role owner | member
 POST /api/join/info   {} -> {via, code_needed}  no token: R16742, what the registration page must ask for
@@ -155,7 +155,7 @@ R14736 (R14532-2): GET /api/runner/sessions | /api/runner/attach?instance= | /ap
 only, no family: the instances of that executor's family folder (memberhome.console_family_dir: home/<family>) as
 /api/sessions, /api/attach and /api/steps show the owner's own (views.sessions / attach_view / turn_steps), read
 only. Answered by this machine's console from this machine's files; nothing goes to the host, and the host's console
-refuses every remote caller (a member token too) these routes, as /api/runner.
+refuses a member these routes, as /api/runner.
 """
 import hashlib
 import json
@@ -1286,6 +1286,10 @@ def make_handler(fams):
             token, route = self._token(), self._route()
             if not token:
                 return self._refuse('a board call needs Authorization: Bearer <member or owner token>', 401)
+            try:    # here too: a service not yet restarted onto this code knows only the mark 'remote'
+                callers.refuse_owner_route(token, route)
+            except members.MemberError as e:
+                return self._refuse(str(e), e.http)
             if self.headers.get('X-AB-UI') != '1':
                 return self._refuse('missing X-AB-UI header')
             n = int(self.headers.get('Content-Length') or 0)

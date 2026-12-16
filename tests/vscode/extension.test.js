@@ -630,3 +630,25 @@ test('shared board server: the next start asks for the same port and gets it whe
     host.close();
   }
 });
+
+test('the console is asked with this computer\'s token, read again for each call (R16741)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-token-'));
+  const fam = { name: 'fam', dir };
+  const seen = [];
+  const srv = http.createServer((req, res) => { seen.push(req.headers.authorization); res.end('{}'); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const c = new ConsoleClient(`http://127.0.0.1:${srv.address().port}/`, undefined, () => files.ownerToken(fam));
+    await c.get('/api/state');
+    fs.mkdirSync(path.join(dir, '_runtime'));
+    fs.writeFileSync(path.join(dir, '_runtime', 'owner.token'), 'abo_x\n');
+    await c.get('/api/state');
+    await c.post('/api/read', { id: 'R1' });
+    await new Promise((r) => c.listen(() => {}, r));
+    assert.deepStrictEqual(seen, [undefined, 'Bearer abo_x', 'Bearer abo_x', 'Bearer abo_x']);
+  } finally {
+    srv.close();
+    srv.closeAllConnections();
+    fs.rmSync(dir, { recursive: true });
+  }
+});

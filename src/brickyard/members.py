@@ -2,8 +2,9 @@
 family's coordinator address.
 
 A board stays on its owner's host (R8173/R8187). Others reach the owner's console through a tunnel (Tailscale
-Funnel, R8202); such a request is "remote" (ui/server.is_remote) and must carry `Authorization: Bearer <token>`
-of a member of the family it asks about. The owner on the host itself (loopback, no proxy headers) needs none.
+Funnel, R8202); such a request must carry `Authorization: Bearer <token>`
+of a member of the family it asks about. R16741: the owner too goes by a token, this computer's (owner_token) or
+another device's; who may do what: ui/server, the way a request came in: callers.
 
 Files (under `_runtime/`, never in git):
 - `_runtime/members.json`: {"members": [{"id", "name" (the person), "device", "role", "sha256", "created",
@@ -371,7 +372,7 @@ def check(fdir, token, now=None):
 # R14782 (R14508-1): the owner's own token, the same kind of identity as a member's (a Bearer token checked here),
 # but its scope is the whole board and nothing is cut (memberwork's owner mode). One per family, in the family's
 # _runtime/ (the owner's own profile; 0600 where the OS has modes); the owner's executor and `ab` read it from there.
-# Taken only from a loopback caller: the board service refuses it on a request the console forwarded from outside.
+# Taken only at this computer or inside the tailnet (callers.OWNER_ROUTES).
 # R16738: it is the device "this computer" (LOCAL_ID): it never expires and cannot be revoked. The owner's other
 # devices are members.json rows with role `owner`; is_owner_token is False for those.
 def owner_token_path(fdir):

@@ -59,8 +59,8 @@ targets (NSIS; AppImage + deb; dmg + zip) and Electron fuses, without its signin
 macOS packages need a Mac and Apple signing; not built yet. `build/make-icon.js` draws `icons/icon.png`.
 - `--runtime` is resolved exactly like the daemon's (`--runtime`, else `runtime.adapter` in `policy.json`).
   With neither, the attach pane is disabled and says why. `--no-attach` never loads one.
-- Binds to `127.0.0.1` by default. `--host` other than loopback prints a warning: anyone who can reach
-  the port can post and approve.
+- Binds to `127.0.0.1` by default. `--host` other than loopback prints a warning: the tokens then travel unencrypted.
+  An owner's token is refused on such a direct connection from another machine (below).
 
 ## Try it without agents
 ```
@@ -349,15 +349,33 @@ only the newest page (`limit`, 30) of Done (read cancelled cards included; an ol
 `/api/answer {id, text}`, `/api/cancel {id, reason?}`, `/api/decide {id, decision, note?}`, `/api/reconcile`,
 `/api/attach {instance, text}`. Errors: `{"error": …}` with 400 (usage), 404 (not found), 409 (conflict:
 lost CAS, a turn in flight, the daemon mid-tick).
-Every POST needs the header `X-AB-UI: 1` (a page on another origin cannot add it without a CORS preflight,
-which is never answered) and every request a loopback `Host` (DNS-rebinding guard).
+Every POST needs the header `X-AB-UI: 1` (a page on another origin cannot add it without a CORS preflight, which is
+never answered). Every call needs `Authorization: Bearer <token>` (R16741): who you are and what you may do depends
+on the token alone, also at the computer itself. Without one there are only the page files, the two join calls and
+the hand-over below.
 
-Members (R8369, step 1 of sharing a board, R8195): a request from a tunnel or proxy (a header such as
-`X-Forwarded-For` or `Tailscale-Funnel-Request`), from another machine, or with a non-loopback `Host` must carry
-`Authorization: Bearer <token>` of a member of that family, and may only read cards (`/api/state`, `tasks`,
-`waiting`, `card`, `titles`, `route`, `workloads`) and post / quote / answer / mark read. Everything else
-(settings, accounts, power, instances, rewind, family admin) stays with the owner at the machine itself. What a
-member sends carries `member=<name>` in its trigger record.
+| Token | May |
+|---|---|
+| this computer's (`<family>/_runtime/owner.token`, made when the console starts) | everything |
+| another device of the owner | see all the owner sees; post, quote, answer (Allow changes too), route, cancel, rewind, mark read, talk to / stop / clear an instance, run a skill. Everything else answers 403: approvals, sharing and devices, accounts, settings, memory, assigning a card, families, power, worktree cleanup, opening a file in the file manager |
+| a member of that family (R8369) | read cards (`/api/state`, `tasks`, `waiting`, `card`, `titles`, `route`, `workloads`, `events`), post / quote / answer / mark read; what they send carries `member=<name>` in its trigger record |
+| an executor | nothing here |
+
+An owner's token is good for every family the console serves, but only at the computer itself or through
+`tailscale serve` inside the owner's tailnet: one that comes over Funnel, another proxy or a direct connection from
+another machine is refused (403). How the way in is told, and why the Tailscale headers can be believed:
+`src/brickyard/reqroute.py`.
+
+Nobody types a token at the computer: a page opened at a loopback address asks `POST /api/local_token` for this
+computer's one. Only the console's own page in a browser on this computer gets it (loopback connection and `Host`, no
+proxy header, its own `Origin`). It is kept in memory, never in the browser's storage. The desktop app shows the same
+page; the VS Code extension reads the token file. For a script:
+
+```
+curl -H "Authorization: Bearer $(cat <family>/_runtime/owner.token)" http://127.0.0.1:8765/api/state
+```
+
+On another device the page keeps that device's token in its browser; the buttons for what is refused there are hidden.
 
 Cooperate (R8635, plan R8524): the owner shares a board from the ⚙ drawer's **Cooperate** section (shown only on
 the owner's own page, never on one opened with a member token):
@@ -405,7 +423,8 @@ token in that browser and opens the board (`?family=<name>` picks the family, no
 Tailscale network no code is needed and sharing may be off (My devices is then what keeps the address open): approving
 on the computer is the check, with at most 10 such requests waiting, 3 from one device. From the public address the
 page also asks for the code. Which way a request
-came is decided in `brickyard/reqroute.py`. A browser holds one token per family; a closed page goes on waiting when
+came is decided in `brickyard/reqroute.py`. A browser holds one token per family (the owner's own device needs only
+one: it works for every family of this console); a closed page goes on waiting when
 it is opened again.
 
 Where things live (R9045, R11095-1, R11547-1, R12045). Code lives in each code repository, knowledge and family
@@ -587,8 +606,8 @@ Leading `#type` tags set the item type. Human workloads are never targets.
 - `ab ui` = `python -m brickyard.ui` (same arguments).
 - Static files are read from the package folder; a wheel build would need `package-data` for
   `brickyard/ui/static/*` in `pyproject.toml` (running from the repo or an editable install works).
-- At the machine itself: no authentication beyond loopback + the header check. From anywhere else only members
-  with a token (above), and only the queue actions; put it behind an https tunnel (Tailscale Funnel), not a bare LAN port.
+- A program running on the owner's computer is trusted: it can ask for the token as the page does. Other machines go
+  through https (Tailscale serve or Funnel), not a bare LAN port.
 - Cards are capped (live ones + the 60 most recent); older items stay in `board.md` / `ab list --state all`.
 - The attach pane drives daemon-managed instances only; a session the user runs in some app has no runtime
   handle here.
