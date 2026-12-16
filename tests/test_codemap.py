@@ -109,6 +109,7 @@ def test_no_repos():
     text, code = codemap.render({})
     assert code == 2
     assert 'no code repos' in text
+    assert '`code_repos`/`worktrees`' in text                # the keys knowledge.repos() reads, not `repos`
 
 
 def test_unknown_repo(repo):

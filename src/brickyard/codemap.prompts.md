@@ -14,9 +14,9 @@ watch: [#_split_target]
 
 @@ no-repos
 class: interface
-watch: [#render, #repo_map, #resolve_plan_dir]
+watch: [#render, #repo_map, #resolve_plan_dir, brickyard:src/brickyard/knowledge.py#repos]
 
-ab code map: no code repos (policy.json `repos`/`worktrees`, or AB_WORKTREE); pass --plan-dir or run inside a plan family.
+ab code map: no code repos (policy.json `code_repos`/`worktrees`, or AB_WORKTREE); pass --plan-dir or run inside a plan family.
 
 @@ name-a-repo
 class: interface
