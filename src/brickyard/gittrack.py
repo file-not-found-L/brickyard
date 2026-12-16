@@ -16,8 +16,10 @@ import os
 import re
 import subprocess
 
+from .prompttext import texts
 from .winproc import quiet_kw
 
+TEXT = texts(__file__)
 ID_RE = re.compile(r'\b([RI]\d+)\b')
 MAX_COMMITS = 200
 
@@ -165,7 +167,7 @@ def at_done(item, autocommit_left=True, shared=()):
         try:
             if autocommit_left and _key(repo) in set(shared):
                 if _git(repo, 'status', '--porcelain').strip():
-                    errs.append(f'{repo}: left uncommitted changes alone (another instance works in this repo)')
+                    errs.append(TEXT('done.left-alone', repo=repo))
             elif autocommit_left:
                 autocommit(repo, item['id'], item.get('title') or '')
             whole = item.get('repairs') or item.get('carries')      # R16536: or the repair of a plan's landing
