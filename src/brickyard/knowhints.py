@@ -26,7 +26,9 @@ import os
 import re
 
 from . import knowledge as kn
+from .prompttext import texts
 
+TEXT = texts(__file__)
 LIMIT = 4
 HEAD_W = 3.0            # a term in title / slug / anchor / keywords vs. one in the body
 TITLE_W = 2.0           # a term of the item's title vs. one of its body
@@ -299,11 +301,10 @@ def nearest_text(plan_dir, it=None, text='', items=None):
     if not kn.knowledge_dir(plan_dir):
         return ''
     rows = nearest(plan_dir, it, text, items=items)
-    head = ('Closest existing entries (merge into one when it is on the same point: rewrite it with Edit, keep '
-            'one entry per anchor):' if rows else 'No existing entry is close: a new entry is the choice, if any.')
+    head = TEXT('near.some') if rows else TEXT('near.none')
     lines = [head] + [f'  knowledge/{r["name"]}\t{r["title"]}\t[{r["score"]:.2f}: {" ".join(r["shared"][:5])}]'
                       for r in rows]
-    lines.append('Choose one: merge into an entry above / add a new entry / no entry (`"knowledge": "none"`).')
+    lines.append(TEXT('near.choose'))
     return '\n'.join(lines)
 
 
