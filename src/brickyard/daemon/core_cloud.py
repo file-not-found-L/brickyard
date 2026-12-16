@@ -73,7 +73,7 @@ class CloudSteps:
         if not op:
             return False
         if op == 'disable':
-            names = {m['name'].lower() for m in members.listing(self.family_dir) if not m.get('revoked')}
+            names = {n.lower() for n in members.people(self.family_dir)}
             held = sorted(it['id'] for it in self.items.values()
                           if it.get('state') == 'claimed' and str(it.get('by') or '').lower() in names)
             if held:

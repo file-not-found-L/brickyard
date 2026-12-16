@@ -45,6 +45,100 @@ class MembersFileTest(unittest.TestCase):
         self.assertEqual(members.check(self.f, tok2), 'alice')
         self.assertEqual([bool(m['revoked']) for m in members.listing(self.f)], [True, False])
 
+    def _raw(self):
+        with open(members.members_path(self.f), encoding='utf-8') as fh:
+            return json.load(fh)['members']
+
+    def test_rows_from_before_devices(self):
+        """R16738: an old members.json works as it is: a member's token, no device, no expiry, revocable by id."""
+        members._write(members.members_path(self.f), {'members': [
+            {'name': 'alice', 'sha256': members._hash('abm_old'), 'created': 1.0},
+            {'name': 'bob', 'sha256': members._hash('abm_gone'), 'created': 1.0, 'revoked': 2.0}]})
+        before = self._raw()
+        who = members.identify(self.f, 'abm_old', now=1e12)
+        self.assertEqual((who['person'], who['device'], who['role'], who['local']), ('alice', '', 'member', False))
+        self.assertEqual(members.check(self.f, 'abm_old'), 'alice')
+        self.assertIsNone(members.check(self.f, 'abm_gone'))
+        self.assertEqual(self._raw(), before)                       # looking it up rewrites nothing
+        self.assertEqual(members.listing(self.f)[0]['id'], who['id'])
+        members.add(self.f, 'alice', device='phone')
+        self.assertTrue(members.revoke(self.f, id=who['id']))
+        self.assertIsNone(members.check(self.f, 'abm_old'))
+        self.assertEqual(members.people(self.f), {'alice'})
+
+    def test_two_devices_one_revoked(self):
+        pc, phone = (members.add(self.f, 'alice', now=t, device=d) for t, d in ((100.0, 'pc'), (200.0, 'phone')))
+        with self.assertRaises(members.MemberError):
+            members.add(self.f, 'alice', now=200.0, device='Phone')         # one usable token per device
+        ids = {m['device']: m['id'] for m in members.listing(self.f)}
+        self.assertFalse(members.revoke(self.f, 'bob', id=ids['pc']))       # not bob's
+        st = members._people_rows(self.f)                                   # a person counts once
+        self.assertEqual([(m['name'], len(m['devices'])) for m in st], [('alice', 2)])
+        self.assertEqual(list(members.executor_state(self.f)), ['alice'])
+        self.assertEqual(members.joined(self.f, 'alice'), 100.0)
+        self.assertTrue(members.revoke(self.f, id=ids['pc']))
+        self.assertIsNone(members.check(self.f, pc, now=300.0))
+        self.assertEqual(members.check(self.f, phone, now=300.0), 'alice')
+        self.assertIsNone(members._people_rows(self.f)[0]['revoked'])
+        members.add(self.f, 'alice', now=300.0, device='box', role='executor')
+        self.assertTrue(members.revoke(self.f, 'alice'))                    # by person: all of them
+        self.assertTrue(all(m['revoked'] for m in members.listing(self.f)))
+        self.assertEqual(members.people(self.f), set())
+
+    def test_expiry_moves_on_with_use(self):
+        day, idle = 86400, members.IDLE_S
+        tok = members.add(self.f, 'alice', now=1000.0, device='pc')
+        with mock.patch.object(members, '_write', side_effect=AssertionError('written')):
+            self.assertEqual(members.check(self.f, tok, now=1000.0 + 60), 'alice')      # throttled
+        self.assertEqual(members.check(self.f, tok, now=1000.0 + 80 * day), 'alice')
+        self.assertEqual(self._raw()[0]['expires'], 1000.0 + 80 * day + idle)
+        self.assertEqual(members.check(self.f, tok, now=1000.0 + 160 * day), 'alice')   # past the first date
+        end = 1000.0 + 160 * day + idle
+        self.assertIsNone(members.check(self.f, tok, now=end))
+        self.assertIsNone(members.check(self.f, tok, now=end + day))                    # a refused use renews nothing
+        self.assertTrue(members.listing(self.f, now=end)[0]['expired'])
+        self.assertEqual(members.people(self.f), {'alice'})                             # still a member
+        new = members.add(self.f, 'alice', now=end, device='pc')                        # the same device again
+        self.assertEqual(members.check(self.f, new, now=end), 'alice')
+        box = members.add(self.f, 'alice', now=1000.0, device='box', role='executor')
+        self.assertEqual(members.identify(self.f, box, now=1e12)['role'], 'executor')   # never expires
+
+    def test_renewal_that_cannot_be_written_still_answers(self):
+        tok = members.add(self.f, 'alice', now=1000.0)
+        for err in (PermissionError(13, 'denied'), members.LockTimeout('busy')):
+            with mock.patch.object(members, '_write', side_effect=err):
+                self.assertEqual(members.check(self.f, tok, now=1000.0 + 86400), 'alice')
+
+    def test_roles_are_not_mixed_up(self):
+        local = members.owner_token(self.f)
+        phone = members.add(self.f, members.OWNER, device='phone', role='owner')
+        box = members.add(self.f, members.OWNER, device='box', role='executor')
+        self.assertEqual(members.identify(self.f, local), {
+            'person': members.OWNER, 'device': '', 'role': 'owner', 'id': members.LOCAL_ID, 'local': True})
+        who = members.identify(self.f, phone)
+        self.assertEqual((who['person'], who['device'], who['role'], who['local']),
+                         (members.OWNER, 'phone', 'owner', False))
+        self.assertTrue(phone.startswith('abo_') and box.startswith('abe_'))
+        for tok in (local, phone, box):
+            self.assertIsNone(members.check(self.f, tok))                   # none of them is a member
+        self.assertEqual([members.is_owner_token(self.f, t) for t in (local, phone, box)], [True, False, False])
+        self.assertEqual((members.people(self.f), members._people_rows(self.f)), (set(), []))
+        with self.assertRaises(members.MemberError):
+            members.revoke(self.f, id=members.LOCAL_ID)
+        members.revoke(self.f, members.OWNER)
+        self.assertIsNone(members.identify(self.f, phone))
+        self.assertTrue(members.is_owner_token(self.f, local))
+        for name, kw in (('alice', {'role': 'owner', 'device': 'x'}), (members.OWNER, {}),
+                         (members.OWNER, {'role': 'owner'}), ('alice', {'role': 'boss'}),
+                         ('alice', {'device': 'x' * 41})):
+            with self.assertRaises(members.MemberError):
+                members.add(self.f, name, **kw)
+        # a row whose role is not its token's prefix, or unknown, opens nothing
+        for role in ('owner', 'boss'):
+            members._write(members.members_path(self.f), {'members': [
+                {'name': 'alice', 'role': role, 'sha256': members._hash('abm_t'), 'created': 1.0}]})
+            self.assertIsNone(members.identify(self.f, 'abm_t'))
+
     def test_cli(self):
         import contextlib
         import io

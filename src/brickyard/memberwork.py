@@ -1216,7 +1216,7 @@ def owner_call(fdir, member, body):
 def assign(fdir, item_id, member, now=None):
     """The owner's POST /api/assign: name a current member (None/'' = back to the owner's daemon)."""
     member = (member or '').strip() or None
-    if member and member not in {m['name'] for m in members.listing(fdir) if not m['revoked']}:
+    if member and member not in members.people(fdir):
         raise MemberApiError(f'no member {member} on this board', 404)
     b = _board(fdir)
     it = _item(b.fold(), item_id)

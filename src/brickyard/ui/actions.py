@@ -408,7 +408,7 @@ def assign(fdir, item_id, member, now=None):
     """The owner's POST /api/assign (R9163): name a current member (None/'' = back to the owner's daemon)."""
     from .. import members
     member = (member or '').strip() or None
-    if member and member not in {m['name'] for m in members.listing(fdir) if not m['revoked']}:
+    if member and member not in members.people(fdir):
         raise ControlError(f'no member {member} on this board')
     cid = str(item_id or '').strip().upper()
     if cid not in _snap(fdir, now).items:

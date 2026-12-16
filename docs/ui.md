@@ -507,8 +507,13 @@ There is no address box and no "add member by hand" button: the command line kee
 
 ```
 python -m brickyard.members --family-dir <family> add alice        # prints alice's token once
-python -m brickyard.members --family-dir <family> list | revoke alice
+python -m brickyard.members --family-dir <family> add alice --device phone   # a second device of alice's
+python -m brickyard.members --family-dir <family> list | revoke alice | revoke --id <id from list>
 ```
+
+Each token belongs to one device of one person (R16738): `revoke --id` ends that device only, `revoke alice` every
+one of alice's. A device unused for 90 days stops working and has to be added again; every use moves that date on.
+Tokens handed out before this keep working and have no such date.
 
 Someone given a token this way (not through the join flow, so with no console of their own) can open the host's page
 in a browser at `https://<public address>/?family=<name>#token=<token>`, typed by hand (the page keeps the token in

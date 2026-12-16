@@ -798,7 +798,7 @@ def make_handler(fams):
                 return None, (401, 'not a member of that board')
             name = members.check(app.fdir, token)
             if not name:
-                return None, (401, 'not a member of that board (unknown or revoked token)')
+                return None, (401, 'not a member of that board (unknown, expired or revoked token)')
             return name, None
 
         def _send(self, code, body, ctype='application/json; charset=utf-8', etag=None, headers=None):

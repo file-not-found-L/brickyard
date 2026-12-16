@@ -1,18 +1,22 @@
-"""Members of a shared board (R8369, step 1 of R8195/R8202): one token per person, and the family's coordinator address.
+"""Members of a shared board (R8369, step 1 of R8195/R8202): one token per person and device (R16738), and the
+family's coordinator address.
 
 A board stays on its owner's host (R8173/R8187). Others reach the owner's console through a tunnel (Tailscale
 Funnel, R8202); such a request is "remote" (ui/server.is_remote) and must carry `Authorization: Bearer <token>`
 of a member of the family it asks about. The owner on the host itself (loopback, no proxy headers) needs none.
 
 Files (under `_runtime/`, never in git):
-- `_runtime/members.json`: {"members": [{"name", "sha256", "created", "revoked"?}]}. Only the token's SHA-256 is
-  kept; the token itself is printed once by `add`. A revoked member stays listed (who sent what stays readable).
+- `_runtime/members.json`: {"members": [{"id", "name" (the person), "device", "role", "sha256", "created",
+  "expires", "revoked"?}]}, one row per token (R16738). Only the token's SHA-256 is kept; the token itself is
+  printed once by `add`. A revoked row stays listed (who sent what stays readable). A row from before R16738 has
+  no id / device / role / expires: a member's, device unnamed, never expires, id derived from its hash.
 - `_runtime/coordinator.json`: this family's coordinator address on this terminal:
   {"public_url": …} on the owner's host = the address members use (what `register` will publish, step 4);
   {"url": …, "token": …} on a member's terminal = the owner's console and this person's token (the runner of
   step 2 reads it). Neither = local (the default: board and daemon on this machine).
 
-CLI: python -m brickyard.members --family-dir <dir> add <name> | list | revoke <name>
+CLI: python -m brickyard.members --family-dir <dir> add <name> [--device <d>] [--role member|owner|executor]
+     | list | revoke <name> | revoke --id <id>
      | coordinator [show | public <url> | join <url> <token> | local]
 """
 import argparse
@@ -26,10 +30,20 @@ import sys
 import threading
 import time
 
-from .lock import FileLock
+from .lock import FileLock, LockTimeout
 
 NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,39}')
 TOKEN_PREFIX = 'abm_'
+OWNER = '@owner'             # the person of an owner token, the `member` value of its calls (NAME_RE never matches '@')
+OWNER_PREFIX = 'abo_'
+EXECUTOR_PREFIX = 'abe_'
+PREFIXES = {'owner': OWNER_PREFIX, 'member': TOKEN_PREFIX, 'executor': EXECUTOR_PREFIX}     # role -> token prefix
+LOCAL_ID = 'local'           # the id of this computer's own owner token (_runtime/owner.token): never in members.json
+DEVICE_MAX = 40
+# R16738: an owner's or a member's device unused this long stops working; each use moves the date on. An executor's
+# token does not expire (a machine that stays off must come back by itself): only revoking ends it.
+IDLE_S = 90 * 86400
+RENEW_EVERY_S = 3600         # the moved date is written at most once per token per this long
 
 
 class MemberError(Exception):
@@ -95,15 +109,41 @@ def _rows(fdir):
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
-def listing(fdir):
-    """-> [{name, created, revoked}] (no hashes)."""
-    return [{'name': r.get('name'), 'created': r.get('created'), 'revoked': r.get('revoked')} for r in _rows(fdir)]
+def _role(r):
+    return r.get('role') or 'member'
+
+
+def _row_id(r):
+    """A row's id; one from before R16738 has none: derived from its hash, so it is the same on every read."""
+    return r.get('id') or _hash('id:' + str(r.get('sha256') or ''))[:12]
+
+
+def _expired(r, now):
+    """Unused past its date. A date that is no number counts as past (never as 'does not expire')."""
+    e = r.get('expires')
+    return e is not None and (isinstance(e, bool) or not isinstance(e, (int, float)) or now >= e)
+
+
+def listing(fdir, now=None):
+    """-> [{id, name, device, role, created, expires, expired, revoked}], one per token (no hashes): a person with
+    two devices is there twice (people() for names). This computer's own owner token (LOCAL_ID) is not a row."""
+    now = time.time() if now is None else now
+    return [{'id': _row_id(r), 'name': r.get('name'), 'device': r.get('device') or '', 'role': _role(r),
+             'created': r.get('created'), 'expires': r.get('expires'), 'expired': _expired(r, now),
+             'revoked': r.get('revoked')} for r in _rows(fdir)]
+
+
+def people(fdir):
+    """R16738: -> the current members' names, each once: whoever has a member token that is not revoked. One whose
+    devices have all expired is still a member (their cards and name stay theirs) until the owner revokes them."""
+    return {r['name'] for r in _rows(fdir) if r.get('name') and _role(r) == 'member' and not r.get('revoked')}
 
 
 def joined(fdir, name):
     """R10192: when `name` first became a member of this board (the earliest `created` of its rows), else None.
     A card finished before then counts as read for them (board_base.has_read)."""
-    ts = [r.get('created') for r in _rows(fdir) if r.get('name') == name and r.get('created')]
+    ts = [r.get('created') for r in _rows(fdir)
+          if r.get('name') == name and _role(r) == 'member' and r.get('created')]
     return min(ts) if ts else None
 
 
@@ -149,10 +189,7 @@ def executor_state(fdir, now=None):
     seen = _read(seen_path(fdir), {}).get('seen')
     seen = seen if isinstance(seen, dict) else {}
     out = {}
-    for r in _rows(fdir):
-        name = r.get('name')
-        if not name or r.get('revoked'):
-            continue
+    for name in sorted(people(fdir)):
         t = seen.get(name)
         t = t if isinstance(t, (int, float)) and not isinstance(t, bool) else None
         out[name] = {'state': 'never' if t is None else 'online' if now - t < EXECUTOR_STALE_S else 'offline',
@@ -172,29 +209,56 @@ def executor_text(name, st, now=None):
     return f"{name}'s executor is offline (no contact for {gone}): their cards wait until it runs again"
 
 
-def add(fdir, name, now=None):
-    """A new member; -> the token (shown only now). A name already active is refused (revoke it first)."""
-    _check_name(name)
-    token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+def _check_device(device, role):
+    device = ' '.join(str(device or '').split())
+    if len(device) > DEVICE_MAX or not device.isprintable():
+        raise MemberError(f'device name: at most {DEVICE_MAX} printable characters')
+    if not device and role != 'member':
+        raise MemberError(f'an {role} token needs a device name')
+    return device
+
+
+def add(fdir, name, now=None, device='', role='member'):
+    """A new token for one device of person `name`; -> the token (shown only now). role: 'member'; 'owner' (another
+    device of the owner: name = OWNER); 'executor' (a machine; name = whom it works for, a member or OWNER).
+    Refused while that person has a usable token of this role under the same device name (revoke it first)."""
+    if role not in PREFIXES:
+        raise MemberError(f'role must be one of {", ".join(PREFIXES)}')
+    if role == 'owner' and name != OWNER:
+        raise MemberError(f'an owner token is the owner\'s own: its name is {OWNER}')
+    if name != OWNER or role == 'member':
+        _check_name(name)
+    device = _check_device(device, role)
+    now = now or time.time()
+    token = PREFIXES[role] + secrets.token_urlsafe(32)
     path = members_path(fdir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with FileLock(path + '.lock'):
         rows = _rows(fdir)
-        if any(r.get('name') == name and not r.get('revoked') for r in rows):
-            raise MemberError(f'{name} is already a member (revoke first to issue a new token)')
-        rows.append({'name': name, 'sha256': _hash(token), 'created': now or time.time()})
+        if any(r.get('name') == name and _role(r) == role and not r.get('revoked') and not _expired(r, now)
+               and str(r.get('device') or '').lower() == device.lower() for r in rows):
+            raise MemberError(f'{name} already has a token for the device {device!r} (revoke it first)' if device else
+                              f'{name} is already a member (name another device, or revoke first to issue a new token)')
+        rows.append({'id': secrets.token_hex(6), 'name': name, 'device': device, 'role': role, 'sha256': _hash(token),
+                     'created': now, 'expires': None if role == 'executor' else now + IDLE_S})
         _write(path, {'members': rows})
     return token
 
 
-def revoke(fdir, name, now=None):
-    """Revoke a member's active token; -> True when one was revoked."""
+def revoke(fdir, name=None, now=None, id=None):
+    """Revoke one token (`id`; with `name` too, only if it is that person's) or all of a person's (`name`: their
+    devices and executors); -> True when one was revoked. This computer's own owner token cannot be revoked."""
+    if id == LOCAL_ID:
+        raise MemberError('this computer is the owner\'s own: it cannot be revoked')
+    if not id and not name:
+        return False
     path = members_path(fdir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with FileLock(path + '.lock'):
         rows = _rows(fdir)
         hit = False
         for r in rows:
-            if r.get('name') == name and not r.get('revoked'):
+            if (not id or _row_id(r) == id) and (not name or r.get('name') == name) and not r.get('revoked'):
                 r['revoked'] = now or time.time()
                 hit = True
         if hit:
@@ -202,26 +266,58 @@ def revoke(fdir, name, now=None):
     return hit
 
 
-def check(fdir, token):
-    """-> the member name whose active token this is, else None (constant-time compare per row)."""
-    if not token or not token.startswith(TOKEN_PREFIX):
+def _renew(fdir, rid, now):
+    """A use of token `rid` moves its expiry on. A failed write never fails the call: the next use tries again."""
+    path = members_path(fdir)
+    try:
+        with FileLock(path + '.lock', timeout=1.0):
+            rows = _rows(fdir)
+            for r in rows:
+                if _row_id(r) == rid and not r.get('revoked') and r.get('expires') is not None:
+                    r['expires'] = max(r['expires'], now + IDLE_S)
+                    _write(path, {'members': rows})
+                    return
+    except (OSError, LockTimeout):
+        pass
+
+
+def identify(fdir, token, now=None):
+    """R16738: the one lookup of a token. -> {person, device, role, id, local}, or None (unknown, revoked, expired,
+    or a prefix that is not its role's). `local` is True only for this computer's own owner token. A use moves the
+    expiry on (written at most once per RENEW_EVERY_S). Constant-time compare per row."""
+    if not isinstance(token, str) or not token.startswith(tuple(PREFIXES.values())):
         return None
+    if token.startswith(OWNER_PREFIX):
+        have = owner_token(fdir, create=False)
+        if have and hmac.compare_digest(have.encode('utf-8'), token.encode('utf-8')):
+            return {'person': OWNER, 'device': '', 'role': 'owner', 'id': LOCAL_ID, 'local': True}
+    now = time.time() if now is None else now
     h = _hash(token)
-    found = None
-    for r in _rows(fdir):
-        if hmac.compare_digest(str(r.get('sha256') or ''), h) and not r.get('revoked'):
-            found = r.get('name')
-    return found
+    r = None
+    for x in _rows(fdir):
+        if hmac.compare_digest(str(x.get('sha256') or '').encode('utf-8'), h.encode('ascii')):
+            r = x
+    if r is None or r.get('revoked') or _expired(r, now) or _role(r) not in PREFIXES \
+            or not token.startswith(PREFIXES[_role(r)]):
+        return None
+    if r.get('expires') is not None and now + IDLE_S - r['expires'] >= RENEW_EVERY_S:
+        _renew(fdir, _row_id(r), now)
+    return {'person': r.get('name'), 'device': r.get('device') or '', 'role': _role(r), 'id': _row_id(r),
+            'local': False}
+
+
+def check(fdir, token, now=None):
+    """-> the member name whose usable member token this is, else None (an owner's device and an executor too)."""
+    who = identify(fdir, token, now)
+    return who['person'] if who and who['role'] == 'member' else None
 
 
 # R14782 (R14508-1): the owner's own token, the same kind of identity as a member's (a Bearer token checked here),
 # but its scope is the whole board and nothing is cut (memberwork's owner mode). One per family, in the family's
 # _runtime/ (the owner's own profile; 0600 where the OS has modes); the owner's executor and `ab` read it from there.
 # Taken only from a loopback caller: the board service refuses it on a request the console forwarded from outside.
-OWNER = '@owner'             # the `member` value of an owner-token call (NAME_RE never matches '@')
-OWNER_PREFIX = 'abo_'
-
-
+# R16738: it is the device "this computer" (LOCAL_ID): it never expires and cannot be revoked. The owner's other
+# devices are members.json rows with role `owner`; is_owner_token is False for those.
 def owner_token_path(fdir):
     return os.path.join(fdir, '_runtime', 'owner.token')
 
@@ -256,11 +352,9 @@ def owner_token(fdir, create=True):
 
 
 def is_owner_token(fdir, token):
-    """-> True when `token` is this family's owner token (constant-time; never makes one)."""
-    if not token or not token.startswith(OWNER_PREFIX):
-        return False
-    have = owner_token(fdir, create=False)
-    return bool(have) and hmac.compare_digest(have, token)
+    """-> True when `token` is this computer's own owner token (never makes one)."""
+    who = identify(fdir, token)
+    return bool(who and who['local'])
 
 
 def bearer(header):
@@ -711,6 +805,26 @@ def funnel_sync(fdir, run=_run_tailscale, now=None):
     return res
 
 
+def _people_rows(fdir):
+    """R16738: the Members list, one entry per person however many devices: {name, created, revoked, executor?,
+    devices: their listing() rows}. `revoked` only when no member token of theirs is left."""
+    ex = executor_state(fdir)       # R14501: each active member's executor online / offline / never
+    by = {}
+    for r in listing(fdir):
+        if r['name'] and r['name'] != OWNER:
+            by.setdefault(r['name'], []).append(r)
+    out = []
+    for name, rows in by.items():
+        mine = [r for r in rows if r['role'] == 'member']
+        if not mine:
+            continue
+        live = [r for r in mine if not r['revoked']]
+        row = {'name': name, 'created': min((r['created'] or 0) for r in live or mine),
+               'revoked': None if live else max(r['revoked'] for r in mine), 'devices': rows}
+        out.append(dict(row, executor=ex.get(name)) if live else row)
+    return out
+
+
 def cooperate_status(fdir):
     """The owner's view: switch, code, address, pending / approved-not-claimed requests and members (no hashes,
     no tokens), Funnel state."""
@@ -718,13 +832,11 @@ def cooperate_status(fdir):
 
     def row(r):
         return {k: r.get(k) for k in ('id', 'name', 'created', 'decided')}
-    ex = executor_state(fdir)       # R14501: each active member's executor online / offline / never
-    mem = [dict(m, executor=ex.get(m['name'])) if not m.get('revoked') else m for m in listing(fdir)]
     return {'enabled': c['enabled'], 'code': c.get('code') if c['enabled'] else None, 'public_url': PUBLIC_URL,
             'switching': switch_pending(fdir), 'last_switch': c.get('last_switch'),      # R9104-1
             'pending': [row(r) for r in c['requests'] if r.get('state') == 'pending'],
             'approved': [row(r) for r in c['requests'] if r.get('state') == 'approved'],
-            'members': mem, 'funnel': funnel_status(), 'max_pending': MAX_PENDING,
+            'members': _people_rows(fdir), 'funnel': funnel_status(), 'max_pending': MAX_PENDING,
             'funnel_auto': _read(funnel_auto_path(fdir), None)}                 # R10169: the daemons' last try
 
 
@@ -738,7 +850,7 @@ def cooperate_brief(fdir):
 
 def cooperate_op(fdir, op, rid=None, name=None, now=None):
     """POST /api/cooperate: enable | disable (R9104-1: a request the daemon carries out) | regen | approve | reject
-    (id) | revoke (name). -> the new status."""
+    (id) | revoke (name: all of that person's tokens; id: that one token). -> the new status."""
     if op in ('enable', 'disable'):
         request_switch(fdir, op, now)
     elif op == 'regen':
@@ -746,8 +858,8 @@ def cooperate_op(fdir, op, rid=None, name=None, now=None):
     elif op in ('approve', 'reject'):
         decide(fdir, rid or '', op == 'approve', now)
     elif op == 'revoke':
-        if not revoke(fdir, name or '', now):
-            raise MemberError(f'no active member {name}')
+        if not revoke(fdir, name, now, id=rid):
+            raise MemberError(f'no active token {rid}' if rid else f'no active member {name}')
     else:
         raise MemberError('op must be enable, disable, regen, approve, reject or revoke')
     return cooperate_status(fdir)
@@ -1007,10 +1119,13 @@ def main(argv=None):
     ap.add_argument('--family-dir', default=os.environ.get('AB_PLAN_DIR') or '.')
     sub = ap.add_subparsers(dest='cmd', required=True)
     a = sub.add_parser('add', help='new member; prints the token once')
-    a.add_argument('name')
+    a.add_argument('name', help=f'the person ({OWNER} = the owner)')
+    a.add_argument('--device', default='', help='which of their devices it is for')
+    a.add_argument('--role', default='member', choices=list(PREFIXES))
     sub.add_parser('list')
-    r = sub.add_parser('revoke')
-    r.add_argument('name')
+    r = sub.add_parser('revoke', help='a person (all their tokens), or one token by --id')
+    r.add_argument('name', nargs='?')
+    r.add_argument('--id', help='the one token to revoke (from `list`)')
     c = sub.add_parser('coordinator', help='show / set this family\'s coordinator address')
     c.add_argument('op', nargs='?', default='show', choices=['show', 'public', 'join', 'local'])
     c.add_argument('args', nargs='*')
@@ -1018,17 +1133,19 @@ def main(argv=None):
     f = ns.family_dir
     try:
         if ns.cmd == 'add':
-            print(add(f, ns.name))
+            print(add(f, ns.name, device=ns.device, role=ns.role))
             print(f'(token for {ns.name}: give it to them privately; it is not stored and cannot be shown again)',
                   file=sys.stderr)
         elif ns.cmd == 'list':
             for m in listing(f):
-                state = 'revoked ' + time.strftime('%Y-%m-%d', time.localtime(m['revoked'])) if m['revoked'] else 'active'
-                print(f"{m['name']}\t{state}\tsince {time.strftime('%Y-%m-%d', time.localtime(m['created'] or 0))}")
+                state = 'revoked ' + time.strftime('%Y-%m-%d', time.localtime(m['revoked'])) if m['revoked'] else \
+                    'expired' if m['expired'] else 'active'
+                print(f"{m['name']}\t{state}\tsince {time.strftime('%Y-%m-%d', time.localtime(m['created'] or 0))}"
+                      f"\t{m['role']}\t{m['device'] or '-'}\t{m['id']}")
         elif ns.cmd == 'revoke':
-            if not revoke(f, ns.name):
-                raise MemberError(f'no active member {ns.name}')
-            print(f'revoked {ns.name}')
+            if not revoke(f, ns.name, id=ns.id):
+                raise MemberError(f'no active token {ns.id}' if ns.id else f'no active member {ns.name}')
+            print(f'revoked {ns.id or ns.name}')
         else:
             if ns.op == 'public':
                 if len(ns.args) != 1:

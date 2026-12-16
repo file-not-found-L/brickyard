@@ -110,7 +110,7 @@ def who(fdir, token, forwarded_remote):
         return members.OWNER
     name = members.check(fdir, token)
     if not name:
-        raise members.MemberError('not a member of that board (unknown or revoked token)', 401)
+        raise members.MemberError('not a member of that board (unknown, expired or revoked token)', 401)
     return name
 
 
