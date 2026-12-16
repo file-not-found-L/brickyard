@@ -11,10 +11,13 @@ from ..handoff import PRED_ENV, handoffs, successor_pending
 from .. import board_repair, hostrun, knowledge as kn, members
 from ..membertext import posted_by
 from ..accounts import CLI_DEFAULT_MODEL
+from ..prompttext import texts
 from . import briefs, mergequeue, worktrees
 from .policy import CLASS_OF_KIND, read_policy_raw
 from .registry import plan_limit_current, runtime_dir
 from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, MODEL_BLOCK_S, RESIDENT_KEYS, _posix, plan_dir_for)
+
+TEXT = texts(__file__)
 
 
 class StartSteps:
@@ -375,7 +378,7 @@ class StartSteps:
         tip = next((t for t in (mergequeue._sha(self.git, m['repo'], ref) for ref in
                                 [m['branch']] + list(m.get('shas') or [])[-1:]) if t), None)
         if not tip:
-            raise RuntimeError(f'the failed branch {m["branch"]} and its commits are gone from {m["repo"]}')
+            raise RuntimeError(TEXT('repair.gone', branch=m["branch"], repo=m["repo"]))
         root, pid = cfg['base'], plans.plan_id(m.get('base'))
         info = worktrees.create(dict(cfg, repo=m['repo'], base=m.get('base') or root), inst, wl, run=self.git,
                                 start=tip)
@@ -608,9 +611,8 @@ class StartSteps:
             return False
         if not self.board.give_back(iid, holder):     # R14985: memberwork.give_back (the board service's)
             return False
-        self.board.note(iid, f'持有它的实例 {holder} 失联，用户批准接管：'
-                             f'守护进程把它放回队列（{iso(self.now)}），由新实例接着做。', instance=AUTO)
-        self.log('stale_given_back', id=iid, instance=holder, reason='approved stale: holder not live')
+        self.board.note(iid, TEXT('given-back', holder=holder, now=iso(self.now)), instance=AUTO)
+        self.log('stale_given_back', id=iid, instance=holder, reason='approved stale: holder not live')     # not-prompt: the log
         return True
     # ------------------------------------------------------------ actuation primitives
     def idlest(self, recs):
