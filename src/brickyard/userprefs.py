@@ -21,20 +21,18 @@ A missing file, section or key falls back to the built-in default, which is the 
 import os
 
 from . import confdir
+from .prompttext import texts
 
 try:
     import tomllib
 except ImportError:  # pragma: no cover
     tomllib = None
 
+TEXT = texts(__file__)
 LANG_NAMES = {'zh': 'Chinese', 'en': 'English', 'ja': 'Japanese', 'ko': 'Korean', 'de': 'German', 'fr': 'French',
               'es': 'Spanish'}
-ASK_TEXT = {
-    'scope': 'it changes the goal or scope',
-    'permissions': 'widens permissions or touches hooks / home config',
-    'irreversible': 'is irreversible (deleting data or history, publishing, sending)',
-    'money': 'spends money',
-}
+ASK_TEXT = {'scope': TEXT('ask.scope'), 'permissions': TEXT('ask.permissions'),
+            'irreversible': TEXT('ask.irreversible'), 'money': TEXT('ask.money')}
 DEFAULTS = {
     'language': 'item',
     'explain_in': 'result',
@@ -82,15 +80,14 @@ def load(p=None):
 def language_text(prefs):
     lang = prefs['language']
     if lang == 'item':
-        return ("write results and questions in the item's language (a Chinese item gets a Chinese answer, even "
-                "when the material is English)")
-    return f'write results and questions in {LANG_NAMES.get(lang, lang)}, whatever the language of the material'
+        return TEXT('language.item')
+    return TEXT('language.fixed', language=LANG_NAMES.get(lang, lang))
 
 
 def explain_text(prefs):
     if prefs['explain_in'] == 'file':
-        return 'longer explanations and summaries may go in a file; name it in explain'
-    return 'explanations and summaries go in explain, not in a new .md file, unless a file is asked for'
+        return TEXT('explain.file')
+    return TEXT('explain.result')
 
 
 def prefs_text(prefs=None):
@@ -108,7 +105,7 @@ def ask_user_text(prefs=None, texts=None):
     prefs = prefs or load()
     parts = [(texts or {}).get(k) or ASK_TEXT.get(k, k) for k in prefs['ask_user_for']]
     if not parts:
-        return 'nothing: decide everything yourself and write the reason'
+        return TEXT('ask.nothing')
     return ', '.join(parts[:-1]) + (' or ' if len(parts) > 1 else '') + parts[-1]
 
 
