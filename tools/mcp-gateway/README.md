@@ -157,7 +157,9 @@ it to `backends.json` and edit.
 
 ## Files
 
-- `mcp_gateway.py` — the gateway (serve + `--status`).
+- `mcp_gateway.py` — the gateway (serve + `--status`). Run it from its place in the repository, not from a copy:
+  it reads its texts with `../../src/brickyard/prompttext.py`.
+- `mcp_gateway.prompts.md` — the words it gives a session (instructions, tool descriptions, refusals).
 - `stub_backend.py` — minimal echo MCP backend, for acceptance.
 - `backends.example.json` — config template.
 - `../../tests/test_mcp_gateway.py` — acceptance test (lazy start, reuse, state).

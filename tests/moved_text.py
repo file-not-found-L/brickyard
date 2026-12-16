@@ -10,6 +10,7 @@ comments, the import of prompttext and `TEXT = texts(...)`.
 
 Goes when all of them are moved (the last to-do of R17242)."""
 import ast
+import re
 
 from brickyard import prompttext
 
@@ -54,6 +55,10 @@ class _Text:
             return self.val(f'{self.of(n.value)}!{n.conversion}:{spec}')
         if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
             return str.__str__(self.of(n.left)) + str.__str__(self.of(n.right))
+        if _percent(n):         # R17289: '%s and %r' % (a, b)
+            args = iter(n.right.elts if isinstance(n.right, ast.Tuple) else [n.right])
+            return re.sub('%[sdr%]', lambda m: '%' if m.group() == '%%' else str.__str__(
+                self.repr(next(args)) if m.group() == '%r' else self.of(next(args))), n.left.value)
         if isinstance(n, ast.IfExp):
             return self.of(n.body if self.truth(n.test) else n.orelse)
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not):
@@ -65,7 +70,13 @@ class _Text:
                                                                             for k in n.keywords})
             if n.func.id in ('str', 'bool') and len(n.args) == 1 and not n.keywords:
                 return self.of(n.args[0])
+            if n.func.id == 'repr' and len(n.args) == 1 and not n.keywords:
+                return self.repr(n.args[0])
         return self.val(self.dump(n))
+
+    def repr(self, n):
+        """`repr(x)`, the same as `{x!r}` in an f-string and `%r`."""
+        return self.val(f'{self.of(n)}!{ord("r")}:')
 
     def truth(self, n):
         v = self.of(n)
@@ -91,6 +102,16 @@ class _Text:
 
 def _plain(v):
     return isinstance(v, ast.FormattedValue) and v.conversion == -1 and not v.format_spec
+
+
+def _percent(n):
+    """`'...' % values` with plain %s, %d (of a whole number) and %r only, a value for each."""
+    if not (isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod) and isinstance(n.left, ast.Constant)
+            and isinstance(n.left.value, str)):
+        return False
+    marks = re.findall('%.?', n.left.value, re.S)
+    given = len(n.right.elts) if isinstance(n.right, ast.Tuple) else 1
+    return set(marks) <= {'%s', '%d', '%r', '%%'} and len([m for m in marks if m != '%%']) == given
 
 
 def _cases(a, b, sections):

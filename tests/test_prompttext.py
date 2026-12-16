@@ -102,6 +102,16 @@ class SameWords(unittest.TestCase):
             with self.subTest(str(kw)):
                 self.assertEqual(len(self.diff(**kw)), 1)
 
+    def test_percent(self):
+        """R17289: a text put together with `%` (the gateway's) is compared too."""
+        before = 'def f(a, b):\n    return "no %r, 100%% of %s (%d)" % (a, b or "none", len(b))\n'
+        after = 'def f(a, b):\n    return TEXT("w", a=repr(a), b=b or "none", n=len(b))\n'
+        body = '@@ w\nclass: wish\n\nno {a}, 100% of {b} ({n})\n'
+        self.assertEqual(moved_text.differences(before, after, pt.parse(body)), [])
+        for a, b in ((after.replace('repr(a)', 'a'), body), (after.replace('"none"', '"-"'), body),
+                     (after, body.replace('100%', '100%%')), (after, body.replace('{a}, ', '{b}, '))):
+            self.assertEqual(len(moved_text.differences(before, a, pt.parse(b))), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -52,6 +52,12 @@ import subprocess
 import sys
 import threading
 
+# The gateway runs from its place in the repository (README.md, "Launch command"), also under `python -I`, which
+# puts no folder of the script on the path: the package is found from here.
+SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+
 SCHEMA_VERSION = 1
 PROTOCOL_VERSION = "2024-11-05"
 GATEWAY_NAME = "mcp-gateway"
