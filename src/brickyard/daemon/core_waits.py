@@ -7,10 +7,13 @@ from ..board import AUTO, Conflict, answer_taken, claim_questions, delivered_to,
 from ..board_waits import START_ACTIONS
 from ..control.status import MARK_KEEP_S, mark_keepers, retire_marks
 from .. import famcount, memsnap
+from ..prompttext import texts
 from . import headclock
 from .clocks import COUNT_EVERY
 from .core_lib import Parts, _user_pending, note_parts
 from .registry import action, day_of
+
+TEXT = texts(__file__)
 
 
 class WaitSteps:
@@ -281,7 +284,7 @@ class WaitSteps:
                 source = g.split(':')[1]
                 start, branch = own_start(r.get('t'), r.get('instance'))
                 if branch:
-                    return {'text': f'改动的分支 {branch} 还没合进主分支，改后没有数可比。', 'figures': None}
+                    return {'text': TEXT('measure.not-merged', branch=branch), 'figures': None}
                 if not fresh:
                     fresh.append(families(None) if keep else fams)
                 try:
@@ -378,7 +381,7 @@ class WaitSteps:
                         continue
                     res = '；'.join(f'{f["id"]} {f["state"]}: {(f.get("result") or f.get("reason") or "").strip()}'
                                    for f in fwd)
-                    self.board.done(it['id'], AUTO, f'用户的回答由 {", ".join(f["id"] for f in fwd)} 接着处理：{res}',
+                    self.board.done(it['id'], AUTO, TEXT('answer.forwarded', ids=", ".join(f["id"] for f in fwd), res=res),
                                     force=True)
                     self.log('user_wait_closed_by_forward', id=it['id'], forward=[f['id'] for f in fwd])
                     n += 1
