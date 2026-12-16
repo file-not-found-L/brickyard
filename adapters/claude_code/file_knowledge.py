@@ -23,14 +23,15 @@ import os
 import tempfile
 import time
 
+from brickyard.prompttext import texts      # src is on the path: action_rules_hook puts it there, and skips this part
+                                            # when the import fails
+TEXT = texts(__file__)
 TOOLS = ('Read', 'Edit', 'Write', 'MultiEdit')
 WATCH_MAX = 3           # of the watching entries over the bar, per call
 HOOK_MIN = 0.15         # = knowhints.HOOK_MIN (kept here so the hook imports no matcher on the hot path)
 REPO_TTL = 600          # seconds: policy.json (repo map) changes rarely
 # R13998-1 (check on use): an entry with a stale mark that still holds is tagged '(stale)', and this line follows
-STALE_NOTE = ('(stale): a commit touched its anchor since it was stamped. If you read that code this turn, compare '
-              'the entry with it sentence by sentence: still right, stamp it; wrong, rewrite it (then stamp and '
-              'commit it as the knowledge rules say). Did not read that code: leave it, rely on it with care.')
+STALE_NOTE = TEXT('stale-note')
 
 
 def state_dir(env):
@@ -167,13 +168,11 @@ def recheck_lines(rm, target, seen):
     rows = [r for r in (rm.get('files') or {}).get(target) or () if f'recheck:{r.get("id")}' not in seen]
     if not rows:
         return [], []
-    lines = [f'[brickyard] Pending recheck on {target}: the card below changed this file and closed; the daemon '
-             f'will post a recheck card that judges that change by its old result. If your change makes what it '
-             f'counts meaningless, withdraw it (`ab recheck cancel <id> --reason "<why>"`); if it still means '
-             f'something but you change its premise, say so in your result (name the card):']
+    lines = [TEXT('recheck', target=target)]
     for r in rows:
         on = f' [{", ".join(r.get("on") or [])}]' if r.get('on') else ''
-        lines.append(f'- {r.get("id")} ({r.get("title") or ""}){on}: counts "{r.get("recheck") or ""}"')
+        lines.append(TEXT('recheck.row', id=r.get("id"), title=r.get("title") or "", on=on,
+                          recheck=r.get("recheck") or ""))
     return lines, [f'recheck:{r.get("id")}' for r in rows]
 
 
@@ -244,15 +243,13 @@ def _knowledge(path, env, sd, inst, seen=None):
     _mark(sd, inst, sorted(shown) + ([count_key] if more else []))
     p = plan.replace('\\', '/').rstrip('/')
     kd = kn.knowledge_dir(plan).replace('\\', '/').rstrip('/')     # R9083-2: plan folder or <repo>/.brickyard
-    lines = [f'[brickyard] Knowledge entries on {target} (files under {kd}/; each named once per '
-             f'instance; read the ones that fit):']
+    lines = [TEXT('entries', target=target, kd=kd)]
     st = _stale(plan, kd, shown)
-    tag = lambda n: '  (stale)' if n in st else ''      # noqa: E731  R13998-1: as knowhints.STALE_TAG
+    tag = lambda n: TEXT('entries.stale-tag') if n in st else ''      # noqa: E731  R13998-1: as knowhints.STALE_TAG
     lines += [f'- {n} — {t}{tag(n)}' for n, t in a_new + s_new]
-    lines += [f'- {n} (watches it) — {t}{tag(n)}' for n, t in w_new]
+    lines += [TEXT('entries.watching', name=n, title=t, tag=tag(n)) for n, t in w_new]
     if st:
         lines.append(STALE_NOTE)
     if more:
-        lines.append(f'- {more} more on parts of it or watching it, not matching your task: '
-                     f'`ab plan knowledge find "{p}" {target}`')
+        lines.append(TEXT('entries.more', more=more, plan=p, target=target))
     return '\n'.join(lines)
