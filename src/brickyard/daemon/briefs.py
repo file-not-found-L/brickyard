@@ -21,8 +21,11 @@ from .. import actionrules
 from .. import knowhints
 from .. import knowledge as kn
 from .. import userprefs
+from ..prompttext import texts
 from . import worktrees
 from .policy import AGENT_CLASSES, agent_rules
+
+TEXT = texts(__file__)
 
 
 def _ab(cmds, board_root, workload):
@@ -79,13 +82,10 @@ def _modify_of(preclaim):
 # R585: the user's list of what goes to them ([user] ask_user_for) and the family policy's (require_approval) name
 # the same four things. Where both name one, the brief says it once, with the detail of both.
 _BOTH = {
-    'scope': ('direction', 'it changes the goal, scope or direction (the spec, cancelling a branch of work)'),
-    'permissions': ('install', 'widens permissions, or installs or reconfigures tools, hooks or anything under '
-                    'the user\'s home config'),
-    'irreversible': ('irreversible', 'is irreversible (merging to a shared main branch, and what your system '
-                     'prompt calls hard to reverse)'),        # R6228: the runtime's prompt lists the rest
-    'money': ('spend_over_budget', 'spends money beyond what the task states (paid runs or purchases: '
-              'API/GPU/cloud spend)'),
+    'scope': ('direction', TEXT('both.scope')),
+    'permissions': ('install', TEXT('both.permissions')),
+    'irreversible': ('irreversible', TEXT('both.irreversible')),        # R6228: the runtime's prompt lists the rest
+    'money': ('spend_over_budget', TEXT('both.money')),
 }
 
 
@@ -99,7 +99,7 @@ def needs_user_text(pol):
     keys = userprefs.load()['ask_user_for']
     merged = {k: t for k, (c, t) in _BOTH.items() if k in keys and c in classes}
     rest = [AGENT_CLASSES[c] for c in classes if c not in {_BOTH[k][0] for k in merged}]
-    return userprefs.ask_user_text(texts=merged) + (' (family policy: ' + '; '.join(rest) + ')' if rest else '')
+    return userprefs.ask_user_text(texts=merged) + (TEXT('needs-user.policy', rest='; '.join(rest)) if rest else '')
 
 
 # R2472: no principles step any more (neither [user] principles nor task_plan.md `## Principles`): a judgment a
@@ -121,7 +121,7 @@ def _start(pol, cmds, setup, family, workload, board_root, plan_dir, handoff=Fal
     more = pre.get('more') or []        # R3403: titles over the lower bar (knowhints.related)
     line = lambda n, t: f'- {n}' + (f' — {t}' if t else '')
     hint_text = '\n'.join([line(n, t) for n, t in hints]
-                          + (['Weaker matches, titles only:'] if more and hints else [])
+                          + ([TEXT('hints.weaker')] if more and hints else [])
                           + [line(n, t) for n, t in more])
     asks = agent_rules(pol) if handoff else []      # a fresh worker's sort step lists what needs the user
     know = bool(plan_dir and kn.knowledge_dir(plan_dir))
@@ -245,8 +245,7 @@ def wake_text(cmds, board_root, workload, lines, held=()):
     held = list(held)
     return _sent('daemon-wake', cmds, board_root, workload, None,
                  **{'wake-lines': ''.join(f'\n- {x}' for x in lines),
-                    'held': (', '.join(held) + (', the cards' if len(held) > 1 else ', the card')
-                             if held else 'the card') + ' you hold'})
+                    'held': TEXT('wake.held', held=held, ids=', '.join(held), many=len(held) > 1)})
 
 
 def rotate_text(cmds, board_root, workload, plan_dir, why):

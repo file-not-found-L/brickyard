@@ -1,0 +1,44 @@
+The words briefs.py gives an instance (the brief itself is the start skills, actionrules/start-*/RULE.md). How this
+file is written: prompttext.py.
+
+@@ both.scope
+class: wish
+watch: [#_BOTH, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+
+it changes the goal, scope or direction (the spec, cancelling a branch of work)
+
+@@ both.permissions
+class: wish
+watch: [#_BOTH, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+
+widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config
+
+@@ both.irreversible
+class: wish
+watch: [#_BOTH, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+
+is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse)
+
+@@ both.money
+class: wish
+watch: [#_BOTH, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+
+spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend)
+
+@@ needs-user.policy
+class: wish
+watch: [#needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+
+ (family policy: {rest})
+
+@@ hints.weaker
+class: interface
+watch: [#_start, brickyard:src/brickyard/knowhints.py#related]
+
+Weaker matches, titles only:
+
+@@ wake.held
+class: interface
+watch: [#wake_text, brickyard:src/brickyard/daemon/core_handover.py#HandoverSteps.deliver]
+
+{if held}{ids}{if many}, the cards{end}{if no many}, the card{end}{end}{if no held}the card{end} you hold
