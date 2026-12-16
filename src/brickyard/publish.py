@@ -33,7 +33,10 @@ import subprocess
 import sys
 
 from .board import HUMAN, Board
+from .prompttext import texts
 from .winproc import quiet_kw
+
+TEXT = texts(__file__)
 
 CLOUD_URL = re.compile(r'^(?:https?|ssh|git)://|^[\w.-]+@[\w.-]+:')
 
@@ -46,7 +49,7 @@ def git(repo, *args, timeout=180, env=None, input=None):
         p = subprocess.run(['git', '-C', repo, *args], capture_output=True, timeout=timeout, env=e,
                            input=None if input is None else input.encode('utf-8'), **quiet_kw())
     except subprocess.TimeoutExpired:
-        return 124, '', f'git {args[0]} timed out after {timeout}s'
+        return 124, '', TEXT('git.timeout', cmd=args[0], timeout=timeout)
     dec = lambda b: b.decode('utf-8', 'replace').replace('\r\n', '\n')   # noqa: E731  (as text mode did)
     return p.returncode, dec(p.stdout), dec(p.stderr)
 
@@ -93,10 +96,9 @@ def privacy_scan(plan_dir, repo, rng, run=git, home=None):
         guard['home'] = home
     hits, err = mq.guard_check(mq_run, {'guard': guard, 'repo': repo}, rng)
     if err:
-        raise Refused(f'privacy scan failed, nothing pushed: {err}')
+        raise Refused(TEXT('privacy.broken', err=err))
     if hits:
-        raise Refused(f'privacy scan ({mq.PUSH_GUARD} words, home path, email) found {len(hits)} hit(s), nothing '
-                      'pushed:\n  ' + '\n  '.join(hits))
+        raise Refused(TEXT('privacy.hits', guard=mq.PUSH_GUARD, n=len(hits), hits='\n  '.join(hits)))
 
 
 def remote_branch(repo, remote, run=git):
@@ -109,7 +111,7 @@ def remote_branch(repo, remote, run=git):
 
 
 CHANGELOG = 'CHANGELOG.md'
-CHANGELOG_MARK = '<!-- ab publish adds the newest section below this line -->'
+CHANGELOG_MARK = TEXT('changelog.mark')
 CHANGELOG_SUBJECT = 'changelog: '      # its own commits; never listed in a section
 TASK_PREFIX = re.compile(r'^R\d+:\s*')  # the board's item id: private, means nothing on GitHub
 
@@ -121,7 +123,7 @@ def changelog_section(repo, rtip, ltip, run=git, today=None):
     import datetime
     rc, out, err = run(repo, 'log', '--no-merges', '--reverse', '--format=%h%x09%s', f'{rtip}..{ltip}')
     if rc != 0:
-        raise Refused(f'changelog: git log failed: {err.strip()}')
+        raise Refused(TEXT('changelog.failed', step='git log', err=err.strip()))
     lines = []
     for ln in out.splitlines():
         sha, _, subj = ln.partition('\t')
@@ -162,19 +164,19 @@ def changelog_commit(repo, base, rtip, ltip, item_id, run=git, today=None):
         return '', ''
     rc, blob, err = run(repo, 'hash-object', '-w', '--stdin', input=new)
     if rc != 0:
-        raise Refused(f'changelog: hash-object failed: {err.strip()}')
+        raise Refused(TEXT('changelog.failed', step='hash-object', err=err.strip()))
     rc, ls, err = run(repo, 'ls-tree', '-z', ltip)
     if rc != 0:
-        raise Refused(f'changelog: ls-tree failed: {err.strip()}')
+        raise Refused(TEXT('changelog.failed', step='ls-tree', err=err.strip()))
     entries = [e for e in ls.split('\0') if e and e.split('\t', 1)[-1] != CHANGELOG]
     entries.append(f'100644 blob {blob.strip()}\t{CHANGELOG}')
     rc, tree, err = run(repo, 'mktree', '-z', input='\0'.join(entries) + '\0')
     if rc != 0:
-        raise Refused(f'changelog: mktree failed: {err.strip()}')
+        raise Refused(TEXT('changelog.failed', step='mktree', err=err.strip()))
     msg = f'{CHANGELOG_SUBJECT}GitHub {rtip[:7]}..{ltip[:7]} ({item_id})'
     rc, sha, err = run(repo, 'commit-tree', tree.strip(), '-p', ltip, '-m', msg)
     if rc != 0 or not sha.strip():
-        raise Refused(f'changelog: commit-tree failed: {err.strip()}')
+        raise Refused(TEXT('changelog.failed', step='commit-tree', err=err.strip()))
     return sha.strip(), section
 
 
@@ -205,112 +207,105 @@ def publish_tag(repo, name, remote, branch, rtip, tag, dry_run=False, run=git):
     """R15903: one annotated tag `tag` on rtip (the remote branch tip) pushed to remote (module doc)."""
     rc, out, err = run(repo, 'ls-remote', '--tags', remote, f'refs/tags/{tag}')
     if rc != 0:
-        raise Refused(f'git ls-remote {remote} failed: {err.strip()[-300:]}')
+        raise Refused(TEXT('tag.ls-remote-failed', remote=remote, err=err.strip()[-300:]))
     if out.strip():
-        raise Refused(f'{remote} already has tag {tag} ({out.split()[0][:7]}): a tag is never moved; pick a new name')
+        raise Refused(TEXT('tag.exists', remote=remote, tag=tag, sha=out.split()[0][:7]))
     rc, have, _ = run(repo, 'rev-parse', '-q', '--verify', f'refs/tags/{tag}^{{commit}}')
     have = have.strip() if rc == 0 else ''
     if have and have != rtip:
-        raise Refused(f'a local tag {tag} names {have[:7]}, not {remote}/{branch} {rtip[:7]}: '
-                      'nothing pushed; pick a new name')
-    what = f'{name} annotated tag {tag} on {remote}/{branch} {rtip[:7]} -> {remote}'
+        raise Refused(TEXT('tag.local-differs', tag=tag, have=have[:7], remote=remote, branch=branch, rtip=rtip[:7]))
+    what = TEXT('tag.what', name=name, tag=tag, remote=remote, branch=branch, rtip=rtip[:7])
     if dry_run:
-        return 'dry run, nothing pushed: would push ' + what
+        return TEXT('dry-run', what=what)
     if not have:
         rc, _, err = run(repo, 'tag', '-a', tag, '-m', tag, rtip)
         if rc != 0:
-            raise Refused(f'git tag failed, nothing pushed: {err.strip()[-300:]}')
+            raise Refused(TEXT('tag.failed', err=err.strip()[-300:]))
     rc, _, err = run(repo, 'push', remote, f'refs/tags/{tag}:refs/tags/{tag}')     # never --force / +refspec
     if rc != 0:
-        raise Refused(f'git push of tag {tag} failed (not forced; nothing changed on {remote}; the local tag stays '
-                      f'and is reused): {err.strip()[-600:]}')
-    return 'pushed ' + what
+        raise Refused(TEXT('tag.push-failed', tag=tag, remote=remote, err=err.strip()[-600:]))
+    return TEXT('pushed', what=what)
 
 
 def publish(plan_dir, items, wl, inst, name, item_id, remote=None, branch=None, dry_run=False, run=git, home=None,
             changelog=True, today=None, tag=None):
     """-> a one-paragraph report of what was (or would be) pushed. Raises Refused with the reason."""
     if tag is not None and not TAG_NAME.match(tag):
-        raise Refused(f'tag {tag!r} is not vX.Y.Z (e.g. v0.3.0)')
+        raise Refused(TEXT('tag.name', tag=f'{tag!r}'))
     it = items.get(item_id)
     if not it:
-        raise Refused(f'{item_id}: no such item')
+        raise Refused(TEXT('no-item', i=item_id))
     if not asked_by_user(items, item_id):
-        raise Refused(f'{item_id} was not posted by the user (nor any item up its --parent chain): publish only '
-                      'when the user asked for a push on the board')
+        raise Refused(TEXT('not-asked', i=item_id))
     if it.get('state') != 'claimed' or it.get('instance') not in (inst, None) or (wl and it.get('by') != wl):
-        raise Refused(f'{item_id} is not claimed by you')
+        raise Refused(TEXT('not-claimed', i=item_id))
     repos = change_repos(plan_dir)
     if name not in repos:
-        raise Refused(f'{name!r} is not one of this family\'s Code repos ({", ".join(sorted(repos)) or "none"})')
+        raise Refused(TEXT('not-our-repo', name=f'{name!r}', repos=", ".join(sorted(repos)) or "none"))
     repo, base = repos[name]
     rc, out, err = run(repo, 'remote')
     remotes = out.split() if rc == 0 else []
     if not remotes:
-        raise Refused(f'{name} has no remote: nothing to publish to')
+        raise Refused(TEXT('no-remote', name=name))
     if remote is None:
         remote = 'origin' if 'origin' in remotes else (remotes[0] if len(remotes) == 1 else None)
         if remote is None:
-            raise Refused(f'{name} has several remotes ({", ".join(remotes)}): pass --remote')
+            raise Refused(TEXT('several-remotes', name=name, remotes=", ".join(remotes)))
     elif remote not in remotes:
-        raise Refused(f'{name} has no remote {remote!r} ({", ".join(remotes)})')
+        raise Refused(TEXT('no-such-remote', name=name, remote=f'{remote!r}', remotes=", ".join(remotes)))
     rc, url, _ = run(repo, 'remote', 'get-url', '--push', remote)
     url = url.strip()
     if rc != 0 or not CLOUD_URL.match(url):
-        raise Refused(f'{name} remote {remote} is not a cloud URL ({url or "unreadable"})')
+        raise Refused(TEXT('not-cloud', name=name, remote=remote, url=url or "unreadable"))
     rc, _, err = run(repo, 'fetch', remote)
     if rc != 0:
-        raise Refused(f'git fetch {remote} failed: {err.strip()[-400:]}')
+        raise Refused(TEXT('fetch-failed', remote=remote, err=err.strip()[-400:]))
     branch = branch or remote_branch(repo, remote, run)
     if not branch:
-        raise Refused(f'cannot tell {remote}\'s default branch: pass --branch')
+        raise Refused(TEXT('no-default-branch', remote=remote))
     rc, rtip, _ = run(repo, 'rev-parse', '--verify', '-q', f'refs/remotes/{remote}/{branch}')
     rtip = rtip.strip()
     if rc != 0 or not rtip:
-        raise Refused(f'{remote}/{branch} does not exist: the first publish of a branch is the user\'s, by hand')
+        raise Refused(TEXT('first-publish', remote=remote, branch=branch))
     if tag is not None:
         return publish_tag(repo, name, remote, branch, rtip, tag, dry_run, run)
     rc, ltip, err = run(repo, 'rev-parse', '--verify', f'{base}^{{commit}}')
     ltip = ltip.strip()
     if rc != 0:
-        raise Refused(f'no local {base}: {err.strip()}')
+        raise Refused(TEXT('no-base', base=base, err=err.strip()))
     if ltip == rtip:
-        return f'{name}: {remote}/{branch} is already at {base} ({ltip[:7]}); nothing to push'
+        return TEXT('already-at', name=name, remote=remote, branch=branch, base=base, ltip=ltip[:7])
     if run(repo, 'merge-base', '--is-ancestor', ltip, rtip)[0] == 0:
-        return f'{name}: {remote}/{branch} already contains {base} ({ltip[:7]}); nothing to push'
+        return TEXT('already-contains', name=name, remote=remote, branch=branch, base=base, ltip=ltip[:7])
     if run(repo, 'merge-base', '--is-ancestor', rtip, ltip)[0] != 0:
-        raise Refused(f'{remote}/{branch} ({rtip[:7]}) is not an ancestor of {base} ({ltip[:7]}): the histories have '
-                      'diverged; publish never forces: join them first (the push thread / Cooperate do), nothing pushed')
+        raise Refused(TEXT('diverged', remote=remote, branch=branch, rtip=rtip[:7], base=base, ltip=ltip[:7]))
     rc, stat, _ = run(repo, 'diff', '--shortstat', rtip, ltip)
-    stat = stat.strip() or 'no file changes'
+    stat = stat.strip() or TEXT('no-changes')
     sha, section = ltip, ''
     if changelog:
         # R3598: the section for this upload goes up with it (one commit on base), not one upload later
         csha, section = changelog_commit(repo, base, rtip, ltip, item_id, run, today)
         sha = csha or ltip
     privacy_scan(plan_dir, repo, f'{rtip}..{sha}', run, home)     # the changelog commit too
-    what = (f'{name} {base} {ltip[:7]} -> {remote}/{branch} (was {rtip[:7]}), its new commits; {stat}; '
-            'privacy scan clean')
+    what = TEXT('what', name=name, base=base, ltip=ltip[:7], remote=remote, branch=branch, rtip=rtip[:7], stat=stat)
     if sha != ltip:
         n = section.count('\n- ')
-        what += f'; plus a {CHANGELOG} section of {n} line(s)'
+        what += TEXT('what.changelog', changelog=CHANGELOG, n=n)
         if dry_run:
-            return 'dry run, nothing pushed: would push ' + what + ':\n' + section
+            return TEXT('dry-run', what=what) + ':\n' + section
         rc, head, _ = run(repo, 'symbolic-ref', '--short', 'HEAD')
         if head.strip() != base:
-            raise Refused(f'the checkout {repo} is not on {base}, cannot add the {CHANGELOG} commit; '
-                          'nothing pushed (or pass --no-changelog)')
+            raise Refused(TEXT('not-on-base', repo=repo, base=base, changelog=CHANGELOG))
         rc, _, err = run(repo, 'merge', '--ff-only', '-q', sha)   # local base first: never ahead remotely
         if rc != 0:
-            raise Refused(f'{base} could not take the {CHANGELOG} commit ({err.strip()[-300:]}); '
-                          'nothing pushed: run ab publish again')
-        what += f' (commit {sha[:7]} on {base})'
+            raise Refused(TEXT('changelog-not-taken', base=base, changelog=CHANGELOG, err=err.strip()[-300:]))
+        what += TEXT('what.commit', sha=sha[:7], base=base)
     if dry_run:
-        return 'dry run, nothing pushed: would push ' + what
+        return TEXT('dry-run', what=what)
     rc, _, err = run(repo, 'push', remote, f'{sha}:refs/heads/{branch}')   # never --force / +refspec
     if rc != 0:
-        raise Refused(f'git push failed (not forced; nothing changed on {remote}): {err.strip()[-600:]}')
-    return 'pushed ' + what
+        raise Refused(TEXT('push-failed', remote=remote, err=err.strip()[-600:]))
+    return TEXT('pushed', what=what)
 
 
 def main(a, who):
@@ -328,20 +323,12 @@ def main(a, who):
 
 
 def add_parser(sub):
-    s = sub.add_parser('publish', help='R1464: push a Repos-to-change repo\'s merged base to its cloud remote, only '
-                       'for an item the user posted asking for it (never forced; the push thread\'s push_guard scan; '
-                       '`ab publish <repo> --item <id> [--dry-run]`). The commit still only on your branch? '
-                       '`ab done <id> --after-merge "ab publish <repo> --item <id>"`: the board posts that step as '
-                       'a new card under it once your branch merges (R8198); never close it as "someone pushes '
-                       'later" without it (R6469)')
-    s.add_argument('repo', help='folder name of one of the family\'s Code repos (e.g. brickyard)')
-    s.add_argument('--item', required=True, help='the item (posted by the user) that asks for the push')
-    s.add_argument('--remote', help='default: origin, or the only remote')
-    s.add_argument('--branch', help="the remote branch; default: the remote's default branch")
-    s.add_argument('--dry-run', action='store_true', help='everything but the push')
-    s.add_argument('--no-changelog', action='store_true',
-                   help=f'do not add this upload\'s section to {CHANGELOG} (added by default when the repo has one)')
-    s.add_argument('--tag', metavar='vX.Y.Z',
-                   help='R15903: push one annotated tag on the remote branch tip instead of the branch (a tag the '
-                   'user asked for on the board; a name the remote has is refused; no Release, no version bump)')
+    s = sub.add_parser('publish', help=TEXT('help'))
+    s.add_argument('repo', help=TEXT('help.repo'))
+    s.add_argument('--item', required=True, help=TEXT('help.item'))
+    s.add_argument('--remote', help=TEXT('help.remote'))
+    s.add_argument('--branch', help=TEXT('help.branch'))
+    s.add_argument('--dry-run', action='store_true', help=TEXT('help.dry-run'))
+    s.add_argument('--no-changelog', action='store_true', help=TEXT('help.no-changelog', changelog=CHANGELOG))
+    s.add_argument('--tag', metavar='vX.Y.Z', help=TEXT('help.tag'))
     return s
