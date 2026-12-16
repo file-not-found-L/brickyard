@@ -114,8 +114,8 @@ def served_board_records(board_dir, since_t=None):
 def models_run(items, since_t=0):
     """R17239: the models the instances of a board ran on since `since_t` -> {model id: when the last of them started},
     from its cards' `runs` (Board.ran). Not a model: `<synthetic>`, the name a runtime gives a turn that failed
-    before a model answered, and a name without a version number (`opus`), which a card may ask for and the runtime
-    then reports by its id. `claude-x-1[1m]` is claude-x-1 with another context size."""
+    before a model answered, and a name without a version number (an alias), which a card may ask for and the runtime
+    then reports by its id. `x-1[1m]` is x-1 with another context size."""
     out = {}
     for it in (items or {}).values():
         for r in it.get('runs') or ():
