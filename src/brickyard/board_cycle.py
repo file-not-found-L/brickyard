@@ -16,7 +16,9 @@ plan's unfinished cards; inside the plan its branch is enough and no such step i
 with a change to land (nobody knows yet); a done one only if it has one."""
 from . import plans
 from .board_base import HUMAN
+from .prompttext import texts
 
+TEXT = texts(__file__)
 DONE = ('done', 'cancelled')
 NEW = '(new card)'        # the card being posted, before the board gives it an id
 CAP = 20000               # cards walked at most (a board has a few thousand live and closed cards)
@@ -112,18 +114,11 @@ def refuse_post(items, ev, error):
         return
     path = cycle(items, NEW, deps, {ev['parent']: [NEW]} if ev.get('parent') else None, plan_of_new(items, ev))
     if path:
-        raise error(f'refused (R15489): this card would wait on itself: {text(path)} (each waits on the next: '
-                    f'--after, a child of it, its `ab wait`, or the plan it goes live with), so none of them could ever '
-                    f'finish. Leave out the '
-                    f'--after that closes it, or post the card under another parent (a step for after your own '
-                    f'card has landed: `ab done --after-merge "<the step>"`)')
+        raise error(TEXT('refuse.post', path=text(path)))
 
 
 def refuse_wait(items, it, on, error):
     """Board.wait: raise `error` when card `it` waiting on `on` closes a cycle."""
     path = cycle(items, it['id'], wait_deps(it, on))
     if path:
-        raise error(f'refused (R15489): {it["id"]} would wait on itself: {text(path)} (each waits on the next: '
-                    f'--after, a child of it, its `ab wait`, or the plan it goes live with), so none of them could ever '
-                    f'finish. Wait only on '
-                    f'what does not wait on {it["id"]}, or cancel the card in the cycle that is not needed')
+        raise error(TEXT('refuse.wait', card=it["id"], path=text(path)))
