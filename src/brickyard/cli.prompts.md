@@ -878,7 +878,7 @@ class:
   - interface: the rest
 watch: [#_repeat_question_gate, brickyard:src/brickyard/board_text.py#similar_question]
 
-not posted: {id} ("{title}") asks nearly the same for the same card and {state} (R6513: the user was asked the same thing twice). Do not ask again: {todo}. If yours is a different question, send the same command again.
+not posted: {id} ("{title}") asks nearly the same for the same card and {state}. Do not ask again: {todo}. If yours is a different question, send the same command again.
 
 @@ repeat-question.answered
 class: interface
