@@ -193,6 +193,7 @@ class Backend:
         self.env = spec.get("env")
         self.tools = spec.get("tools", [])      # static manifest for tools/list
         self.description = spec.get("description")   # optional one-liner
+        self.probe = spec.get("probe")           # R17135: see _probe()
         self.log_path = os.path.join(log_dir, "backend-%s.log" % name)
         self.proc = None
         self.status = "lazy"                     # lazy | hot | error
@@ -284,17 +285,50 @@ class Backend:
         self._handshake()
         self.status = "hot"
 
+    def _request_tool(self, tool_name, arguments):
+        rid = self._rid()
+        self._send({
+            "jsonrpc": "2.0", "id": rid, "method": "tools/call",
+            "params": {"name": tool_name, "arguments": arguments or {}},
+        })
+        return self._read_until(rid)
+
+    def _probe(self):
+        """R17135: config `probe` = {tool, arguments, timeout, hint}: a cheap call
+        made before every real one, for a backend that may first wait for a person
+        (the user's own Chrome asks them to allow the connection, with no time
+        limit). No answer within `timeout` seconds: the backend is killed and the
+        call fails with `hint`. The real call itself has no time limit. -> the
+        probe's own response when it is an error (the real call is then not made,
+        it would only ask the person again), else None."""
+        late = threading.Event()
+
+        def give_up():
+            late.set()
+            _kill_tree(self.proc)                # ends the read below (EOF)
+        timer = threading.Timer(self.probe["timeout"], give_up)
+        timer.daemon = True
+        timer.start()
+        try:
+            resp = self._request_tool(self.probe["tool"], self.probe.get("arguments"))
+        except Exception:
+            if not late.is_set():
+                raise
+            raise RuntimeError("not ready within %s s. %s" % (
+                self.probe["timeout"], self.probe.get("hint") or "")) from None
+        finally:
+            timer.cancel()
+        failed = "error" in resp or (resp.get("result") or {}).get("isError")
+        return resp if failed else None
+
     def call_tool(self, tool_name, arguments):
         """Forward a tools/call to this backend. Returns the JSON-RPC result dict
         or raises on transport failure."""
         with self._lock:
             self.ensure_hot()
-            rid = self._rid()
-            self._send({
-                "jsonrpc": "2.0", "id": rid, "method": "tools/call",
-                "params": {"name": tool_name, "arguments": arguments or {}},
-            })
-            resp = self._read_until(rid)
+            resp = self._probe() if self.probe else None
+            if resp is None:
+                resp = self._request_tool(tool_name, arguments)
             self.call_count += 1
             return resp
 

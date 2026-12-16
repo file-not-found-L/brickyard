@@ -75,6 +75,11 @@ def handle(msg):
                    "error": {"code": -32602, "message": "unknown tool"}})
             return
         args = params.get("arguments") or {}
+        if args.get("hang"):                 # a backend waiting for a person (R17135)
+            return
+        if args.get("fail"):
+            _result(rid, {"content": [{"type": "text", "text": "refused"}], "isError": True})
+            return
         _result(rid, {"content": [{"type": "text",
                                    "text": "echo: " + json.dumps(args, ensure_ascii=False)}]})
     else:

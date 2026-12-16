@@ -243,6 +243,38 @@ class GatewayAcceptance(unittest.TestCase):
         while _alive(child):                    # R11189: no deadline; a survivor hangs the suite's outer timeout
             time.sleep(0.2)
 
+    def _probe_with(self, arguments, timeout):
+        with open(self.config, encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        cfg["backends"]["stub"]["probe"] = {"tool": "echo", "arguments": arguments,
+                                            "timeout": timeout, "hint": "nobody clicked Allow"}
+        with open(self.config, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        self._start()
+        self._init()
+
+    def test_probe_unanswered_fails_the_call_and_the_next_one_starts_afresh(self):
+        """R17135: a backend that waits for a person is given up on, with the hint."""
+        self._probe_with({"hang": True}, 1)
+        for rid in (2, 3):
+            r = self._call(rid, "stub__echo", {"text": "x"})
+            self.assertIn("nobody clicked Allow", r["error"]["message"])
+        with open(self.stub_log, encoding="utf-8") as fh:
+            pids = [int(x.split("pid=")[1]) for x in fh.read().split("\n") if x]
+        self.assertEqual(len(pids), 2)
+        self.assertFalse(any(_alive(p) for p in pids))
+
+    def test_probe_answered_lets_the_call_through(self):
+        self._probe_with({}, 600)
+        self.assertIn("hi", self._txt(self._call(2, "stub__echo", {"text": "hi"})))
+        self.assertIn("again", self._txt(self._call(3, "stub__echo", {"text": "again"})))
+
+    def test_probe_refused_is_the_answer(self):
+        self._probe_with({"fail": True}, 600)
+        r = self._call(2, "stub__echo", {"text": "hi"})
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(self._txt(r), "refused")
+
     def test_harvest_writes_manifest(self):
         """R3182: --harvest replaces the static manifest with the real tools/list."""
         with open(self.config, encoding="utf-8") as fh:

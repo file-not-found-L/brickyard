@@ -50,6 +50,18 @@ where you can. On shutdown the gateway kills the backend's whole process tree
 (Windows `taskkill /T /F`, POSIX the process group), so a wrapper no longer
 leaves an orphan, but a direct start is one process instead of three.
 
+### A backend that waits for a person: `probe` (R17135)
+
+`"probe": {"tool", "arguments", "timeout", "hint"}` on a backend makes the gateway
+send that cheap call before every real one. No answer within `timeout` seconds: the
+backend is killed and the call fails with `hint`; an error answer is returned as the
+call's own result. The real call has no time limit, so a long one is never cut.
+
+The browser is two backends. `playwright` (`--isolated`) opens its own browser window
+per gateway: no approval, no logins. `playwright-user-chrome` (`--extension`) drives
+the user's own Chrome, for the tasks that need a login there; the user must click
+Allow, so it carries a probe (`browser_tabs` `{"action": "list"}`, 60 s).
+
 ## Meta mode (R583, the default): four tools instead of the whole list
 
 With ~200 backend tools, the names alone cost context in every session. By
