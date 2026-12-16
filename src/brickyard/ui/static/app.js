@@ -20,6 +20,10 @@ function fold(k, def) {
   const o = FOLD.has(k) ? FOLD.get(k) : !!def;
   return ` data-k="${esc(k)}"${def ? ' data-kd="1"' : ''}${o ? ' open' : ''}`;
 }
+// R17054: a finger is the main pointer (a phone, a tablet). Its keyboard has no Shift+Enter, so Enter is a new line in
+// a text box there and the button sends (isSubmitKey); the placeholders then do not speak of Enter (noEnter).
+const TOUCH = typeof matchMedia === 'function' && matchMedia('(hover: none) and (pointer: coarse)').matches;
+function noEnter(s) { return TOUCH ? s.replace(/ ?\(Enter (?:sends|submits), Shift\+Enter new line\)/, '').replace('(Enter sends; ', '(') : s; }
 function ticks(s) {   // `code` spans in server text (already escaped first)
   return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 }
@@ -299,13 +303,15 @@ function dur(s) { if (s == null) return '—'; s = Math.round(s); if (s < 0) ret
 function usd(x) { return x == null ? '—' : '$' + Number(x).toFixed(2); }
 function pct(x) { return x == null ? '—' : Math.round(x) + '%'; }
 function badge(text, cls) { return `<span class="badge b-${esc(cls || text)}">${esc(text)}</span>`; }
-function toast(msg, err) {
+function toast(msg, err, ms) {
   const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
-  clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = ''; }, err ? 6000 : 2600);
+  clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = ''; }, ms || (err ? 6000 : 2600));
 }
 // Enter submits, Shift+Enter is a newline; Enter while an IME is composing (Chinese, Japanese …) only picks
 // the candidate. keyCode 229 covers browsers that fire keydown before compositionstart.
+// On a touch screen a text box's Enter is a new line (R17054).
 function isSubmitKey(e) {
+  if (TOUCH && e.target.tagName === 'TEXTAREA') return false;
   return e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229;
 }
 function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('ab.' + k)); localStorage.setItem('ab.' + k, JSON.stringify(v)); } catch (e) { return null; } }
@@ -876,9 +882,48 @@ function render(force) {
   renderPower(st);
   attachOptions(st);
   manualBar(st);
-  if (!force && !$('#card').hidden) loadCard();   // R4160: an open card follows the board (R14211: on each change; act() reloads it itself)
+  panesBar(st);
+  if (!force &&!$('#card').hidden) loadCard();   // R4160: an open card follows the board (R14211: on each change; act() reloads it itself)
   // R15720: the new card may come with the next read (act no longer waits for one): the flash waits for it
   if (S.flash) { const c = document.getElementById('task-' + S.flash); if (c) { c.classList.add('flash'); c.scrollIntoView({ block: 'nearest' }); S.flash = null; } }
+}
+
+// R17054: on a narrow page (app.css, max-width 640px) the two columns are two panes, one shown at a time: under each
+// other, the alerts and the questions no task hosts came after every task. This bar switches them and counts what
+// waits in each (Needs you; Alerts); html[data-pane] says which one shows. A wide page never shows the bar.
+const PANES = { tasks: 'Tasks', sess: 'Alerts &amp; sessions' };
+const paneY = {};   // pane -> where it was scrolled to
+function panesBar(st) {
+  let el = $('#panes');
+  if (!el) {
+    el = document.createElement('nav');
+    el.id = 'panes'; el.setAttribute('role', 'tablist'); el.setAttribute('aria-label', 'Show');
+    $('main.cols').before(el);
+    el.addEventListener('click', e => { const b = e.target.closest('button'); if (b) showPane(b.dataset.pane); });
+  }
+  const cur = document.documentElement.dataset.pane || 'tasks';
+  const n = { tasks: (st.tasks.counts || {}).needs_you, sess: st.waiting.count };
+  morph(el, Object.entries(PANES).map(([k, label]) => `<button type="button" role="tab" data-pane="${k}" aria-selected="${k === cur}">${label}` +
+    `${n[k] ? ` <span class="pill hot">${n[k]}</span>` : ''}</button>`).join(''));
+}
+function showPane(k) {
+  const root = document.documentElement, cur = root.dataset.pane || 'tasks';
+  if (k === cur) { scrollTo(0, 0); return; }
+  paneY[cur] = scrollY; root.dataset.pane = k;
+  panesBar(S.state); scrollTo(0, paneY[k] || 0);
+}
+// R17054: the on-screen keyboard covers the page's lower part without making the page shorter. --kb = how much it
+// covers: the drawers end above it and the page can scroll past it (app.css); then the box being typed in is moved up
+// until its send button shows, as far as its text box stays in view.
+function keyboardFit(v) {
+  const kb = v.scale > 1.01 ? 0 : Math.max(0, Math.round(innerHeight - v.height - v.offsetTop));   // zoomed in: not a keyboard
+  document.documentElement.style.setProperty('--kb', kb + 'px');
+  const ta = document.activeElement;
+  if (kb < 100 || !ta || ta.tagName !== 'TEXTAREA') return;
+  const box = ta.closest('.cbox, .q, .chatform'), btn = box && $('[data-send-box], [data-answer], [type=submit]', box);
+  if (!btn) return;
+  const by = Math.min(btn.getBoundingClientRect().bottom + 8 - (v.offsetTop + v.height), ta.getBoundingClientRect().top - v.offsetTop - 60);
+  if (by > 0) (ta.closest('.chat') || window).scrollBy(0, by);
 }
 
 // R11071 data (/api/state `overview`, views_now.overview), drawn in the sessions column since R11167 removed the
@@ -1375,7 +1420,7 @@ function composerBox(o) {
   const k = esc(o.key), sm = o.small ? ' small' : '', mo = modelOptions(o.model || '');
   const eo = effortOptions(mo.sel, o.effort || '', ` data-k="${k}-effort"`);   // R4221; R14186-1: a slider
   return `<div class="cbox" data-box="${k}" data-send="${o.send}"${o.qid ? ` data-qid="${esc(o.qid)}"` : ''}${o.born ? ` data-born="${o.born}"` : ''}>` +
-    `<textarea rows="${o.rows || 2}" data-k="${k}" data-enter="1" placeholder="${esc(o.placeholder || '')}"></textarea>` +
+    `<textarea rows="${o.rows || 2}" data-k="${k}" data-enter="1" placeholder="${esc(noEnter(o.placeholder || ''))}"></textarea>` +
     `<div class="imgchips"${(boxImages[o.key] || []).length ? '' : ' hidden'}>${boxChips(o.key)}</div>` +
     `<input type="file" class="imgfile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>` +
     `<div class="row"><button class="ghost${sm} addimg" type="button" data-addimg="${k}" title="Attach images (or paste / drop them here)">📎 Image</button>` +
@@ -1418,7 +1463,7 @@ function questionBox(q, scope) {
     (q.body ? `<div class="qb">${md(q.body)}</div>` : '') + (open && note ? `<div class="qline">${esc(note)}</div>` : '') +
     (open ? (q.options && q.options.length ? optionButtons(q, k) : '') +
       // R2904: an option OR your own words, not both
-      `<textarea rows="2" data-k="ans-${esc(k)}" data-enter="1" placeholder="${q.options && q.options.length ? 'Or none of these: write your own answer, doubt or question' : 'Your answer'}… (Enter sends, Shift+Enter new line)"></textarea>` +
+      `<textarea rows="2" data-k="ans-${esc(k)}" data-enter="1" placeholder="${q.options && q.options.length ? 'Or none of these: write your own answer, doubt or question' : 'Your answer'}…${noEnter(' (Enter sends, Shift+Enter new line)')}"></textarea>` +
       // R7096 A: Allow changes (off by default) goes with the pick or the typed answer and is the only authorization.
       // R7652: none on a question asked for a Plan card (R8385: was "Discuss only"; the user set it so that it changes nothing)
       // R14079: the asker said every answer means changing code (`ab post --needs-changes`): say so where you answer
@@ -1586,7 +1631,8 @@ async function sendBox(box, btn, e) {
     quote ? {} : { composer_age_ms: Date.now() - (+box.dataset.born || TRIG.load) });
   const body = { text, modify, images, model, effort, trigger };
   btn.disabled = true;
-  const r = quote ? await act('/api/quote', Object.assign({ id: box.dataset.qid }, body), () => null)   // R2638: the new card shows up flashed
+  const r = quote ? await act('/api/quote', Object.assign({ id: box.dataset.qid }, body),   // R2638: the new card shows up flashed
+    x => $('#card').offsetWidth >= innerWidth ? `Posted ${x.id}` : null)   // R17054: a phone's card drawer covers it, so say it
     : await act('/api/submit', Object.assign({ to: null }, body), x => x.to === 'user' ? `Posted ${x.id}: unrouted, pick a workload` : null);
   btn.disabled = false;
   if (!r) return;
@@ -2977,6 +3023,17 @@ document.addEventListener('click', e => {
   const a = e.target.closest && e.target.closest('a.cardref'); if (!a) return;
   e.preventDefault(); e.stopPropagation(); openCard(a.dataset.card);
 }, true);
+if (TOUCH) {   // R17054
+  $('#attach-text').placeholder = noEnter($('#attach-text').placeholder);
+  // no hover on a touch screen: a tap on something that only explains itself on hover shows that text
+  document.addEventListener('click', e => {
+    const el = e.target.closest && e.target.closest('[title]');
+    if (!el || !el.title || e.target.closest('button, a, summary, label, select, input, textarea')) return;
+    toast(el.title, false, Math.min(12000, 2600 + el.title.length * 40));
+  });
+  const view = window.visualViewport;
+  if (view) ['resize', 'scroll'].forEach(ev => view.addEventListener(ev, () => keyboardFit(view)));
+}
 $('#card-close').addEventListener('click', closeCard);
 $('#card-back').addEventListener('click', cardBack);
 // R8918: a <details> with a key: its state goes into FOLD (only when unlike its default, data-kd), from where the

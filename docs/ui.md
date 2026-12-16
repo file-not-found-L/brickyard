@@ -113,7 +113,12 @@ A family that joined someone else's shared board has one more row right under it
   family has one). There is no workload picker (R2024: one AI workload per family); an `@workload` prefix still
   picks one when the Workloads table has several rows. **Enter submits, Shift+Enter is a new line** (in every input
   box: new task, answers, quote / rewind, attach). Enter while an input method is composing (Chinese,
-  Japanese …: `isComposing`, keyCode 229) only picks the candidate and never sends.
+  Japanese …: `isComposing`, keyCode 229) only picks the candidate and never sends. On a touch screen Enter is a new
+  line and the button sends (its keyboard has no Shift+Enter; R17054).
+- **On a phone** (R17054; `app.css`, the last section): up to 640px wide, Tasks and Alerts & sessions are two panes
+  with a switch that stays at the top and counts what waits in each; with a finger as the pointer, controls are at
+  least 40px high, fields use 16px text (iOS zooms into smaller ones), the picked Changes setting is spelled out under
+  the box, and a tap on a text that explains itself on hover shows that explanation.
 - Submit = `board.post(kind=request, from=user, to=<routed workload>, wait=true, instance=ui)`. Title = the
   first line (90 chars max), body = the whole text. `#type` sets the item type.
 - Unrouted tasks are posted **to `user`** (from `user`): they persist like any item, the dashboard lists them

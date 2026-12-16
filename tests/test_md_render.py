@@ -378,6 +378,36 @@ class ComposerBoxTests(unittest.TestCase):
         self.assertEqual(['value="allow"' in h for h in out['member']], [False, True])
 
 
+ENTER = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const cut = (x, y) => src.slice(src.indexOf(x), src.indexOf(y));
+if (process.argv[2] === 'touch') global.matchMedia = () => ({ matches: true });
+eval(cut('function esc(', 'function age(') + cut('function isSubmitKey(', 'function store(') + `
+const key = (tagName, o) => isSubmitKey(Object.assign({ key: 'Enter', keyCode: 13, target: { tagName } }, o));
+process.stdout.write(JSON.stringify({ box: key('TEXTAREA'), shift: key('TEXTAREA', { shiftKey: true }),
+  ime: key('TEXTAREA', { isComposing: true }), line: key('INPUT'),
+  hints: ['Say. (Enter submits, Shift+Enter new line)', 'Quote (Enter sends; empty + Plan = go).'].map(noEnter) }));`);
+"""
+
+
+@unittest.skipUnless(shutil.which('node'), 'node not installed')
+class EnterKeyTests(unittest.TestCase):
+    """R17054: Enter sends with a keyboard; on a touch screen it is a new line in a text box, and no text says else."""
+    def run_js(self, *args):
+        r = subprocess.run(['node', '-e', ENTER, APP, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, encoding='utf-8')
+        if r.returncode:
+            raise AssertionError(r.stderr)
+        return json.loads(r.stdout)
+
+    def test_enter(self):
+        self.assertEqual(self.run_js(), {'box': True, 'shift': False, 'ime': False, 'line': True, 'hints': [
+            'Say. (Enter submits, Shift+Enter new line)', 'Quote (Enter sends; empty + Plan = go).']})
+        self.assertEqual(self.run_js('touch'), {'box': False, 'shift': False, 'ime': False, 'line': True, 'hints': [
+            'Say.', 'Quote (empty + Plan = go).']})
+
+
 EFFORT = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');

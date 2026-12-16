@@ -421,3 +421,78 @@ details.audit.err > summary { color: var(--err); font-weight: 600; }
 .eta.stuck { color: var(--err); font-weight: 600; }
 /* R16741 (R16611-10): another device of the owner: what works at the computer only (server.py DEVICE_POST) is not shown */
 html[data-me="owner"] :is(.fam-ops, .join-chip, #power .power-btn, [data-decide], [data-reconcile], [data-wtclean], button.reveal) { display: none; }
+
+/* ---- phone and touch (R17054, plan item R16618-2) ----
+   Two conditions: a narrow page (layout) and a finger (sizes, what only hover showed). The wide page with a mouse
+   matches neither. --kb = the height the on-screen keyboard covers (app.js keyboardFit). */
+#panes { display: none; }   /* the Tasks | Alerts & sessions switch (app.js panesBar): narrow pages only */
+@media (max-width: 640px) {
+  .top { flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+  .brand { flex: 1 1 0; min-width: 0; }
+  #family, .fam-btn { max-width: 100%; min-width: 0; }
+  #family { flex-wrap: wrap; }
+  .fam-btn .fam-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .fam-menu { max-width: calc(100vw - 20px); max-height: 70vh; overflow-y: auto; }
+  .fam-item .fam-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .hbtns { gap: 4px; margin-left: auto; }
+  html[data-me="local"] .brand { flex: 1 1 100%; }   /* the computer's own page has the family buttons too */
+  html[data-me="member"] .fam-ops { display: none; }   /* refused to a member anyway (server.py MEMBER_POST) */
+  .hstat { order: 3; flex: 1 1 100%; white-space: normal; overflow-wrap: anywhere; }
+  .hstat:empty { display: none; }
+  /* one column at a time: the sessions are a tap away instead of under every task */
+  #panes { display: flex; position: sticky; top: env(safe-area-inset-top, 0px); z-index: 9; background: var(--panel); border-bottom: 1px solid var(--line); }
+  #panes button { flex: 1; min-height: 44px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); }
+  #panes button[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+  body.enrolling #panes, html:not([data-pane="sess"]) #col-sess, html[data-pane="sess"] #col-tasks, #col-sess > .colhead { display: none; }
+  .colhead { padding: 8px 10px; }
+  .colhead > h2 { display: none; }   /* the switch above names it */
+  .colctl { flex: 1; min-width: 0; flex-wrap: wrap; }
+  #btn-new { margin-left: auto; }
+  .msel-menu { max-width: calc(100vw - 20px); }
+  #task-filter .msel-menu { left: 0; right: auto; }
+  .colbody { padding: 8px 10px 40px; }
+  .card { padding: 10px; overflow-wrap: anywhere; }
+  .card.task > .head { flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+  .card.task > .head .title { flex: 1 1 100%; }
+  .card.task > .head .id { white-space: normal; }
+  .card.task > .head [data-expand] { margin-left: auto; }
+  .card.task.folded { padding: 8px 10px; }
+  .inst > .head, .inst .kv { flex-wrap: wrap; }
+  .msg, .note, .result, .waitbox, .q, .kv > span { overflow-wrap: anywhere; min-width: 0; }
+  .msg { max-width: 100%; }
+  table.mini td, table.mini td:first-child { white-space: normal; overflow-wrap: anywhere; }
+  /* New task / Quote: selects share a line, Effort has its own, the buttons close the box */
+  .cbox > .row > .grow { display: none; }
+  .cbox > .row > select { flex: 1 1 40%; min-width: 0; }
+  .cbox > .row > .effort-pick { flex: 1 1 100%; }
+  .effort-pick input[type=range] { flex: 1; min-width: 0; }
+  .cbox > .row > [data-discard], .cbox > .row > [data-send-box] { flex: 1 1 40%; }
+  .drawer { border-left: 0; }
+  .drawerhead { padding: 8px 10px; }
+  .drawerhead h2 { min-width: 0; overflow-wrap: anywhere; }
+  .chat, .setdoc, .skilldoc { padding-left: 10px; padding-right: 10px; }
+  .setrow-head { flex-wrap: wrap; }
+}
+@media (hover: none) and (pointer: coarse) {
+  textarea, select, input { font-size: 16px !important; }   /* iOS zooms the page into a smaller field */
+  button, button.small, .small button, select { min-height: 40px; }
+  button, summary, label { touch-action: manipulation; }
+  .drawerhead button, .hbtns > button, .power-btn, .fam-op { min-width: 40px; min-height: 40px; }
+  .fam-item, .manualmenu .mrow, .msel-menu label, label.modify { min-height: 40px; }
+  .msel > summary { padding: 9px 8px; }
+  details:not(.msel) > summary { padding-top: 12px; padding-bottom: 12px; }
+  input[type=checkbox] { width: 20px; height: 20px; }
+  .effort-pick input[type=range] { height: 40px; }
+  .imgchip .rm { min-width: 40px; }
+  .chat, .setdoc, .skilldoc { overscroll-behavior: contain; }
+  body { padding-bottom: var(--kb, 0px); }
+  .drawer { bottom: var(--kb, 0px); }
+  #toast { bottom: calc(18px + var(--kb, 0px)); width: max-content; }
+  /* what a mouse reads by hovering: a tap on it shows it (app.js, the touch events); here the parts a choice needs */
+  [title] { cursor: pointer; }   /* iOS sends no click to the document from a plain element without it */
+  .effort-pick::before { content: "Effort"; }
+  .cbox::after { display: block; margin-top: 6px; font-size: 12.5px; color: var(--muted); content: "Default: changes nothing; the task may ask you for permission."; }
+  .cbox:has(select.modify option[value="discuss"]:checked)::after { content: "Plan: talks it over and writes a numbered plan; changes nothing."; }
+  .cbox:has(select.modify option[value="allow"]:checked)::after { content: "Allow changes: the task may change the code repos."; }
+  .inst .istep { white-space: normal; overflow-wrap: anywhere; }
+}
