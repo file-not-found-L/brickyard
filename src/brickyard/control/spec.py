@@ -16,9 +16,11 @@ when the plan has a Workloads table, i.e. is daemon-managed.
 import os
 import re
 
+from ..prompttext import texts
 from . import planschema
 from .common import paths
 
+TEXT = texts(__file__)
 KINDS = ('long', 'script')   # R2108: `job` is gone (a row that still says it is reported and runs as long)
 EXECUTORS = ('ai', 'script', 'human')
 FIELDS = ('workload', 'kind', 'executor', 'desired', 'max', 'owns', 'notes')
@@ -87,7 +89,7 @@ def parse_spec(text):
         return out
     out['found'] = True
     if not rows:
-        out['errors'].append('`## Workloads` heading has no table under it')
+        out['errors'].append(TEXT('no-table'))
         return out
     header = _cells(re.sub(r'\([^)]*\)', '', rows[0]))
     col = {}
@@ -99,7 +101,7 @@ def parse_spec(text):
         if key in FIELDS and key not in col:
             col[key] = idx
     if 'workload' not in col:
-        out['errors'].append('Workloads table has no `Workload` column')
+        out['errors'].append(TEXT('no-column'))
         return out
     body = rows[1:]
     if body and _SEP.match(body[0]):
@@ -117,28 +119,28 @@ def parse_spec(text):
         name = _name(get('workload'))
         if not name:
             continue
-        where = f'Workloads row {n} ({name})'
+        where = TEXT('row', n=n, name=name)
         if name in seen:
-            out['errors'].append(f'{where}: duplicate workload; row ignored')
+            out['errors'].append(TEXT('row.duplicate', where=where))
             continue
         seen.add(name)
         kind = _name(get('kind')).lower() or 'long'
         if kind not in KINDS:
-            out['errors'].append(f'{where}: kind {kind!r} not one of {"/".join(KINDS)}; using long')
+            out['errors'].append(TEXT('row.kind', where=where, kind=f'{kind!r}', kinds="/".join(KINDS)))
             kind = 'long'
         ex = _name(get('executor')).lower() or 'ai'
         if ex not in EXECUTORS:
-            out['errors'].append(f'{where}: executor {ex!r} not one of {"/".join(EXECUTORS)}; using ai')
+            out['errors'].append(TEXT('row.executor', where=where, executor=f'{ex!r}', executors="/".join(EXECUTORS)))
             ex = 'ai'
         draw = _name(get('desired'))
         if not draw:
-            out['errors'].append(f'{where}: desired is empty; treated as paused')
+            out['errors'].append(TEXT('row.desired-empty', where=where))
             desired = 0
         else:
             try:
                 desired = _desired(draw)
             except ValueError:
-                out['errors'].append(f'{where}: desired {draw!r} is not running/paused/N; treated as paused')
+                out['errors'].append(TEXT('row.desired', where=where, desired=f'{draw!r}'))
                 desired = 0
         mraw = _name(get('max'))
         mx = max(desired, 1)
@@ -146,10 +148,10 @@ def parse_spec(text):
             if mraw.isdigit():
                 mx = int(mraw)
                 if mx < desired:
-                    out['errors'].append(f'{where}: max {mx} < desired {desired}; using {desired}')
+                    out['errors'].append(TEXT('row.max-below', where=where, max=mx, desired=desired))
                     mx = desired
             else:
-                out['errors'].append(f'{where}: max {mraw!r} is not a number; using {mx}')
+                out['errors'].append(TEXT('row.max', where=where, raw=f'{mraw!r}', max=mx))
         owns = [_name(x) for x in re.split(r'[,;]', get('owns')) if _name(x)]
         out['workloads'].append({
             'name': name, 'kind': kind, 'executor': ex, 'desired': desired,
@@ -160,7 +162,7 @@ def parse_spec(text):
     for w in out['workloads']:
         for r in w['owns']:
             if r in owners:
-                out['errors'].append(f'resource {r!r} owned by both {owners[r]} and {w["name"]} (one owner per resource)')
+                out['errors'].append(TEXT('two-owners', resource=f'{r!r}', first=owners[r], second=w["name"]))
             else:
                 owners[r] = w['name']
     return out
