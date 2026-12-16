@@ -969,9 +969,9 @@ def _mem_rows(family, repo_map, st):
     from . import memreview
     try:
         sigs, lines, deps = memreview.units(family, repo_map)
-        memreview.take_as_seen(st, sigs)
+        taken = memreview.take_as_seen(st, sigs)
         written = written_entries(st, sigs, (), 'mem_seen', 'mem_reviewing')
-        moved = memreview.code_moved(deps, st, repo_map)
+        moved = memreview.code_moved(deps, st, repo_map, taken)
         models = memreview.model_new(deps, st)
         names = sorted({*written, *moved, *models})
         return names, memreview.rows(names, lines, family, repo_map, set(written), moved, deps, models) if names else []

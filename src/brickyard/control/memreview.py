@@ -9,7 +9,8 @@ The units, each with a text hash (units):
                    per change, not one per family
     guardrails.json, approval.json  the family's two configs (<plan>/.brickyard/)
     <path>#<symbol>  a prompt the program puts together (promptscan.py, prompt_index.json): refusals, bodies of cards
-                   the program posts, the brief's joined sentences, the result fields' words; with actionrules
+                   the program posts, the brief's joined sentences, the result fields' words; with actionrules.
+                   R17242: `<file>.prompts.md#<section>` where its words are in a text file (prompttext.py)
     user-prefs     the `[user]` section of the user's config.toml (userprefs.path()): one file for the machine,
                    so it goes with actionrules to the engine family
 A unit whose hash differs from the one last seen (knowstale.written_entries over state 'mem_seen') is listed in the
@@ -51,7 +52,7 @@ from .common import paths
 
 SECTIONS = ('goal', 'direction')
 PREFS = 'user-prefs'
-ENGINE = 'brickyard'       # the repo name of brickyard's own code in a `watch:`, for every family
+ENGINE = promptscan.ENGINE
 _USER_SEC_RE = re.compile(r'^\s*\[user\]\s*$(.*?)(?=^\s*\[|\Z)', re.M | re.S)
 
 
@@ -154,9 +155,7 @@ def units(family, repo_map):
     eng = engine_repo(repo_map)
     for n, u in (promptscan.units(eng) if eng else {}).items():
         sigs[n] = _sig(u.text)
-        path, sym = n.split('#', 1)
-        own = [f'{ENGINE}:{n}'] if path.endswith('.py') and sym != promptscan.MODULE else []
-        deps[n] = Dep(own + u.watch, u.text, '', symbols_of(u.watch))
+        deps[n] = Dep([*u.own, *u.watch], u.text, '', symbols_of(u.watch), u.classes)
     return sigs, lines, deps
 
 
@@ -191,21 +190,29 @@ def is_program(name):
     return '#' in name and not name.startswith('task_plan.md#')
 
 
+FORM = 2        # how the program's prompts are kept: 2 = in text files (R17242), True = among the code
+
+
 def take_as_seen(st, sigs):
     """The first pass that knows the program's prompts records them and lists none (the stock is gone through apart,
-    R16888-10); one written later is new text and is listed."""
+    R16888-10); one written later is new text and is listed. R17242: so does the first pass after they moved to the
+    text files, word for word under new names. -> the units taken as seen."""
     mine = {n: s for n, s in sigs.items() if is_program(n)}
-    if mine and not st.get('mem_program'):
-        if isinstance(st.get('mem_seen'), dict):
-            st['mem_seen'] = {**mine, **st['mem_seen']}
-        st['mem_program'] = True
+    if not mine or st.get('mem_program') == FORM:
+        return set()
+    if isinstance(st.get('mem_seen'), dict):
+        st['mem_seen'] = {**mine, **st['mem_seen']}
+    st['mem_program'] = FORM
+    return set(mine)
 
 
-def code_moved(deps, st, repo_map):
-    """-> {unit: why} of the prompts whose code changed since the last pass, with those still waiting for a review."""
+def code_moved(deps, st, repo_map, skip=()):
+    """-> {unit: why} of the prompts whose code changed since the last pass, with those still waiting for a review.
+    skip: units taken as seen in this pass (take_as_seen): the change that moved their words out is no change of
+    what they say."""
     from . import knowstale as ks
     moved = st['mem_moved'] = {n: w for n, w in (st.get('mem_moved') or {}).items() if n in deps}
-    deps = {n: d for n, d in deps.items() if d.watch}
+    deps = {n: d for n, d in deps.items() if d.watch and n not in skip}
     repos = dict(repo_map)
     eng = engine_repo(repo_map) or ks.engine_root()
     if eng:

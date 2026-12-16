@@ -787,6 +787,48 @@ class KnowledgeStaleTests(Base):
         self.assertIn('names changed: claim_it', body)
         self.assertNotIn('- memory: actionrules/jit/wake', body)
 
+    def test_the_words_of_a_program_file_in_its_text_file(self):
+        """R17242 (R17209-2): each section of a `<file>.prompts.md` goes into the review when its words change, when the
+        function that gives it or other code it names changes a name it mentions, and, unless it only says how the
+        program is used, when a new model runs. The move there from the program calls up nothing."""
+        from brickyard.control import knowstale, memreview
+        T = 'src/brickyard/msg.prompts.md'
+        msg = 'def refuse(i, claim_it):\n    return TEXT("no", i=i)\n'
+        text = ('@@ no\nclass: habit\nwatch: [#refuse, brickyard:src/lib/a.py#other]\n\n{i}: `claim_it` first\n\n'
+                '@@ how\nclass: interface\nwatch: [#refuse]\n\nclose it with `ab done`\n')
+        self.put('src/brickyard/actionrules/jit/x/RULE.md', '---\nwatch: none (x)\nclass: interface\n---\nGo on.\n', 'r')
+        self.put('src/lib/a.py', 'def other():\n    return 1\n', 'lib')
+        self.put('src/brickyard/msg.py', msg, 'the program')
+        self.put(T, text, 'its words')
+        self.assertEqual(self.run_(T0), 'ok')                                    # recorded, no card
+        t = T0
+
+        def listed(at):
+            """The program's prompts the review posted at `at` lists; it is closed after."""
+            self.assertIn('review posted', self.run_(at))
+            r, b = next(r for r in self.reviews() if r['state'] == 'open'), self.f.at(at + 5)
+            b.claim(r['id'], 'scripts', 'w1')
+            b.done(r['id'], 'w1', 'done')
+            return [n for n in knowstale.listed_entries(r['body']) if '#' in n]
+        for path, new in ((T, text.replace('first', 'now')),                                        # its words
+                          ('src/brickyard/msg.py', msg.replace('i, claim_it', 'i')),              # its function
+                          ('src/lib/a.py', 'def other(x):\n    return 1\n')):                        # the rest
+            t += self.DAY + 60
+            self.put(path, new, 'R7: x')
+            self.assertEqual(listed(t), [T + '#no'], path)
+        self.ran(t + 20, 'claude-a-5')
+        t += self.DAY + 60
+        from unittest import mock
+        from brickyard import famcount
+        with mock.patch.object(famcount, 'peer_models', lambda d, since: ({}, [])):
+            self.assertEqual(listed(t), [T + '#no'])
+        # the state of a daemon that knew them among the code: the new names are taken as seen, a changed rule is not
+        st = {'mem_program': True, 'mem_seen': {'src/brickyard/msg.py#refuse': 'a', 'actionrules/jit/x': 'b'}}
+        sigs = {T + '#no': 'c', 'actionrules/jit/x': 'd'}
+        self.assertEqual(memreview.take_as_seen(st, sigs), {T + '#no'})
+        self.assertEqual(knowstale.written_entries(st, sigs, (), 'mem_seen', 'mem_reviewing'), ['actionrules/jit/x'])
+        self.assertEqual(memreview.take_as_seen(st, {T + '#later': 'e'}), set())
+
     def ran(self, t, model, inst='abcdef12-3456'):
         """A card an instance on `model` worked."""
         b = self.f.at(t)

@@ -1062,7 +1062,7 @@ class BoardTests(unittest.TestCase):
         hits = []
         for root, _, files in os.walk(os.path.join(SRC, 'brickyard')):
             for f in files:
-                if f.endswith('.py'):
+                if f.endswith(('.py', '.prompts.md')):
                     with open(os.path.join(root, f), encoding='utf-8') as fh:
                         for n, line in enumerate(fh, 1):
                             if bad.search(line):

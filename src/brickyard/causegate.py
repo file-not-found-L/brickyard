@@ -23,8 +23,11 @@ R12148-3: a Plan card's checklist items carry a cause in this form; the card pos
 """
 import os
 
-FIX_KEYS = (('wrong', '错的是哪个判断'), ('first', '正确答案最早在谁手里'), ('lost', '为什么没传到判断那里'),
-            ('delete', '改完要删掉什么'), ('repro', '现在会失败的复现'))
+from .prompttext import texts
+
+TEXT = texts(__file__)
+FIX_KEYS = (('wrong', TEXT('key.wrong')), ('first', TEXT('key.first')), ('lost', TEXT('key.lost')),
+            ('delete', TEXT('key.delete')), ('repro', TEXT('key.repro')))
 NOT_FIX = 'not_a_fix'
 TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
 
@@ -37,14 +40,13 @@ def clean(cause, names=True):
     nf = c.get(NOT_FIX, '')
     given = [k for k, _ in FIX_KEYS if c.get(k)]
     if nf and given:
-        raise ValueError(f'{o(NOT_FIX)} goes alone: it is either a fix (the five fields) or not; drop '
-                         f'{", ".join(o(k) for k in given)} or {o(NOT_FIX)}')
+        raise ValueError(TEXT('clean.alone', not_fix=o(NOT_FIX), given=", ".join(o(k) for k in given)))
     if nf:
         return {NOT_FIX: nf}
     missing = [k for k, _ in FIX_KEYS if not c.get(k)]
     if missing:
-        raise ValueError(f'a cause needs all of {" ".join(o(k) for k, _ in FIX_KEYS)} (missing: '
-                         f'{", ".join(o(k) for k in missing)}), or {o(NOT_FIX)} "<why it fixes nothing>"')
+        raise ValueError(TEXT('clean.missing', keys=" ".join(o(k) for k, _ in FIX_KEYS),
+                              missing=", ".join(o(k) for k in missing), not_fix=o(NOT_FIX)))
     return {k: c[k] for k, _ in FIX_KEYS}
 
 
@@ -93,8 +95,8 @@ def frame_text(it, items):
         return ''
     rows = [ln for k in ('limit', 'acceptance') for x in want.values() if x['kind'] == k for ln in item_text(x)]
     if by:      # R16637: a member's list says what the user decided in the member's words
-        return '\n\n这张卡要做的事所在的清单写了这些验收和限制：\n' + mark('\n'.join(rows), by)
-    return '\n\n这张卡为下面的验收而做，做法不能违背它们和限制（用户定的）：\n' + '\n'.join(rows)
+        return TEXT('frame.member') + mark('\n'.join(rows), by)
+    return TEXT('frame.user') + '\n'.join(rows)
 
 
 def planned_files(it, items):
@@ -142,39 +144,32 @@ def settle(cause, plan=None, planned=None):
     fix_plan = bool(planned) and not planned.get(NOT_FIX)
     if conf:
         if not fix_plan:
-            raise ValueError('--confirm takes over the cause of the plan item this card was posted for, and this '
-                             'card has none that is a fix: record the cause with the five fields or --not-a-fix')
+            raise ValueError(TEXT('settle.confirm-no-plan'))
         if any(c.values()):
-            raise ValueError('--confirm goes alone: it records the plan\'s cause as it stands; a different cause '
-                             'is the five fields with --not-reproduced')
+            raise ValueError(TEXT('settle.confirm-alone'))
         return dict(planned, plan=plan, confirm=conf)
     out = clean(c)
     if nr:
         if not fix_plan:
-            raise ValueError('--not-reproduced says the plan item\'s repro no longer fails, and this card has no '
-                             'plan item with a fix cause: drop it')
+            raise ValueError(TEXT('settle.not-reproduced-no-plan'))
         if out.get(NOT_FIX):
-            raise ValueError('--not-reproduced goes with the five fields of the cause found again, not --not-a-fix')
+            raise ValueError(TEXT('settle.not-reproduced-not-a-fix'))
         return dict(out, plan=plan, not_reproduced=nr)
     if fix_plan:
-        raise ValueError(f'this card carries the cause of plan item {plan}, a fix: run its repro first; still '
-                         f'failing: --confirm "<its output now>" alone; not failing: the five fields of the cause '
-                         f'you found again with --not-reproduced "<what the repro shows now>"')
+        raise ValueError(TEXT('settle.run-the-repro', plan=plan))
     return out
 
 
 def cause_text(cause):
     """The note the card shows, in the words recorded."""
     if cause.get(NOT_FIX):
-        return f'改代码前声明：这张卡不是修错。理由：{cause[NOT_FIX]}'
+        return TEXT('cause.not-a-fix', why=cause[NOT_FIX])
     rows = '\n'.join(f'- {label}：{cause[k]}' for k, label in FIX_KEYS)
     if cause.get('confirm'):
-        return (f'改代码前记下的原因（照计划条目 {cause.get("plan")} 的原因；开工前跑了它的复现，仍然失败）：\n'
-                + rows + f'\n- 现在跑复现的输出：{cause["confirm"]}')
+        return TEXT('cause.confirmed', plan=cause.get("plan"), rows=rows, output=cause["confirm"])
     if cause.get('not_reproduced'):
-        return (f'改代码前记下的原因（计划条目 {cause.get("plan")} 的复现现在不再失败：{cause["not_reproduced"]}；'
-                '所以不照原计划改，重查后的原因如下）：\n' + rows)
-    return '改代码前记下的原因：\n' + rows
+        return TEXT('cause.found-again', plan=cause.get("plan"), output=cause["not_reproduced"], rows=rows)
+    return TEXT('cause.plain', rows=rows)
 
 
 def held_items(items, instance):
@@ -254,30 +249,9 @@ def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None,
         return ''
     i, plan, planned = todo[0]['id'], todo[0].get('plan'), todo[0].get('planned')
     if planned and not planned.get(NOT_FIX):
-        return (f'[brickyard cause gate] {i} has no cause on record, so this first code edit ({path}) is refused. '
-                f'Its plan item {plan} carries the cause below (R12148-3); do not take it on trust: run its repro '
-                f'now, before changing any code.\n' + cause_text(planned) + '\n'
-                f'Still fails as written: take the cause over, with your `ab` command form:\n'
-                f'  ab cause {i} --confirm "<the repro\'s failing output now>"\n'
-                f'Does not fail: the plan\'s premise is gone, so do not make the plan\'s change. Find the cause again '
-                f'(read what fails now, trace it to the first judgment that is wrong) and record it:\n'
-                f'  ab cause {i} --not-reproduced "<what the repro shows now>" --wrong "…" --first "…" --lost "…" '
-                f'--delete "…" --repro "<a repro that fails now, and its output>"\n'
-                f'If what you found changes what the user approved, ask the user (`ab post --to user`) before '
-                f'changing code; nothing fails at all: there is nothing to fix, say so in the result. Then make this '
-                f'edit again.')
-    hint = (f' Its plan item {plan} says it is not a fix: "{planned[NOT_FIX]}".' if planned else '')
-    return (f'[brickyard cause gate]{hint} {i} has no cause on record, so this first code edit ({path}) is refused '
-            f'(R12148: the cause is written before the code changes, not after). Find it first; do not guess and try. '
-            f'Then record it, in the card\'s language, with your `ab` command form:\n'
-            f'  ab cause {i} --wrong "<which judgment gives the wrong answer, for what input>" '
-            f'--first "<who first knows the right answer for sure, at which moment>" '
-            f'--lost "<why that answer does not reach the judgment: never kept, deleted, replaced by a guess>" '
-            f'--delete "<what this change removes: the guess, special case or fallback it makes unneeded>" '
-            f'--repro "<a test or command that fails now, and its failing output>"\n'
-            f'A card that fixes nothing (a new feature, a wording change the user asked for):\n'
-            f'  ab cause {i} --not-a-fix "<why>"\n'
-            f'The card shows it to the user word for word, with the time it was written. Then make this edit again.')
+        return TEXT('refusal.planned', i=i, path=path, plan=plan, cause=cause_text(planned))
+    hint = (TEXT('refusal.plan-no-fix', plan=plan, why=planned[NOT_FIX]) if planned else '')
+    return TEXT('refusal', hint=hint, i=i, path=path)
 
 
 def decide(data, guard):

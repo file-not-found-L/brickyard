@@ -84,6 +84,11 @@ class PrecheckTests(unittest.TestCase):
         self.w('src/brickyard/eta.py', 'y = 2\n')
         self.assertEqual(precheck.plan(self.repo, 'master')['tests'], ['tests/sub/test_deep.py', 'tests/test_eta.py'])
 
+    def test_a_text_file_is_taken_as_its_program_file(self):
+        tests = {'tests/test_eta.py': '', 'tests/test_promptscan.py': '', 'tests/test_z.py': 'from brickyard import eta\n',
+                 'tests/test_y.py': ''}
+        self.assertEqual(precheck.tests_for('src/brickyard/eta.prompts.md', tests), set(tests) - {'tests/test_y.py'})
+
     def test_rule_md_brings_the_brief_tests(self):
         # R2551: a skill's RULE.md (start-* or any trigger) runs the start-brief tests, not just files naming RULE.md.
         for t in ('test_briefs.py', 'test_action_rules.py', 'test_handoff.py', 'test_mentions.py'):

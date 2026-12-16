@@ -2,14 +2,17 @@
 review goes through, and a `modify: prompts` card may change their words only."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
+sys.path.insert(0, os.path.join(ROOT, 'tests'))
 
-from brickyard import actionrules, codemap, promptscan as ps  # noqa: E402
+import moved_text  # noqa: E402  (next to this file)
+from brickyard import actionrules, codemap, promptclass, prompttext, promptscan as ps  # noqa: E402
 from brickyard.control import memreview  # noqa: E402
 
 HOW = (f'\nSay in {ps.INDEX} what each is. An instance reads it (a refusal, a card body, a brief or hook line): a row '
@@ -79,6 +82,66 @@ class Listed(unittest.TestCase):
                                                 'src/brickyard/x.py#C.glued', 'src/brickyard/x.py#new'])
             self.assertEqual(ps.gone(tmp), ['src/brickyard/x.py#away'])
             self.assertIn('src/brickyard/x.py#new', ps.units(tmp))      # ... and is reviewed meanwhile
+
+
+class Moved(unittest.TestCase):
+    """R17242: the program files whose words are in a text file (prompttext.py)."""
+    maxDiff = None
+    bad_watch, blocks = Listed.bad_watch, Listed.blocks
+
+    def files(self):
+        out = [r for r in ps.source_files(ROOT) if r.endswith('.py') and ps.moved(ROOT, r)]
+        self.assertIn('src/brickyard/causegate.py', out)
+        return out
+
+    def read(self, rel):
+        with open(os.path.join(ROOT, *rel.split('/')), encoding='utf-8') as fh:
+            return fh.read()
+
+    def test_every_section_says_its_class_and_its_code(self):
+        for rel in self.files():
+            text_rel = prompttext.path_of(rel)
+            secs = prompttext.parse(self.read(text_rel))            # raises on one that cannot be read
+            units = ps.sections(ROOT, rel)
+            for s in secs.values():
+                with self.subTest(f'{text_rel} @@ {s.name}'):
+                    self.assertTrue(promptclass.parse(s.cls), 'no `class:`')
+                    u = units[f'{text_rel}#{s.name}']
+                    self.assertTrue(u.own, 'its `watch:` names no function of the program file (`#<symbol>`)')
+                    self.assertEqual(self.bad_watch(u.own + u.watch), [], '`watch:` names code that is not there')
+
+    def test_program_and_text_file_fit(self):
+        for rel in self.files():
+            secs, used = prompttext.parse(self.read(prompttext.path_of(rel))), set()
+            for name, values, line in ps.calls(self.read(rel)):
+                with self.subTest(f'{rel}:{line} TEXT({name!r})'):
+                    self.assertIn(name, secs, 'no such section (its name is a plain string in the call)')
+                    self.assertEqual(prompttext.names(secs[name].body) - values, set(), 'a value it names is not given')
+                used.add(name)
+            self.assertEqual(sorted(set(secs) - used), [], f'{rel} uses none of these sections')
+
+    def test_no_text_for_an_instance_is_left_in_the_program(self):
+        left = [x for rel in self.files() for x in ps.left_in(ROOT, rel)]
+        self.assertEqual(left, [], '\nMove it to the text file. Only the user, the log or nobody reads it: a comment '
+                                   '`# not-prompt: <who reads it>` on its line.')
+
+    def test_the_move_changed_no_word(self):
+        """Each file at the commit that brought its text file, against the commit before (not committed yet: the
+        working tree against HEAD)."""
+        def git(*args):
+            p = subprocess.run(['git', '-C', ROOT, *args], capture_output=True, text=True, encoding='utf-8')
+            return p.stdout if p.returncode == 0 else None
+        if git('rev-parse', 'HEAD') is None:
+            self.skipTest('no git history here')
+        for rel in self.files():
+            text_rel = prompttext.path_of(rel)
+            sha = (git('log', '-1', '--diff-filter=A', '--format=%H', '--', text_rel) or '').strip()
+            before = git('show', f'{sha}^:{rel}' if sha else f'HEAD:{rel}')
+            if before is None:          # a program file that came with its text file
+                continue
+            after, text = (git('show', f'{sha}:{r}') if sha else self.read(r) for r in (rel, text_rel))
+            with self.subTest(rel):
+                self.assertEqual('\n'.join(moved_text.differences(before, after, prompttext.parse(text))), '')
 
 
 class OnlyText(unittest.TestCase):

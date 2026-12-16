@@ -19,6 +19,7 @@ import posixpath
 import re
 import sys
 
+from ..prompttext import EXT, path_of
 from ..procs import pid_alive, proc_ctime, CTIME_SLACK, same_process  # noqa: F401  (re-exported)
 
 PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # src/brickyard
@@ -127,6 +128,8 @@ def loaded_files(pkg=PKG_DIR, modules=None):
         f = os.path.abspath(f)
         if os.path.normcase(f).startswith(tuple(roots)):
             out.add(os.path.relpath(f, pkg).replace(os.sep, '/'))
+            if os.path.isfile(path_of(f)):                 # R17242: its text file, read at import (prompttext.py)
+                out.add(os.path.relpath(path_of(f), pkg).replace(os.sep, '/'))
     if RULES_PY in out:
         out.add(RULES_ENTRY)                               # R5063: the RULE.md files it read at import
     return sorted(out)
@@ -177,7 +180,7 @@ def newest_change(pkg=PKG_DIR):
     for d, dirs, files in (x for w in walks for x in w):
         dirs[:] = [x for x in dirs if x != '__pycache__']
         for f in files:
-            if f.endswith('.py'):
+            if f.endswith(('.py', EXT)):
                 try:
                     best = max(best, os.path.getmtime(os.path.join(d, f)))
                 except OSError:

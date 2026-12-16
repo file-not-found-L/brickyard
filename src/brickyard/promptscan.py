@@ -17,6 +17,13 @@ classified  INDEX (prompt_index.json) says of each whether it is a prompt: `prom
 units       units(root): the prompts, {name: Unit}; their `text` is the symbol's string literals, so a change of the
             code around them is not a change of the text (it is one of the code they depend on).
 
+R17242 (R17209-8): the words are being moved out of the program into text files (prompttext.py: `<file>.prompts.md`
+next to `<file>.py`). A file that has one holds no text for an instance any more: its INDEX `prompts` rows count for
+nothing, its units are the sections (sections(): `<text file>#<section>`, with their own `watch:` and `class:`), and
+left_in() names what is still written in the program: every prose literal that INDEX `not_prompts` does not give and
+that has no `# not-prompt: <who reads it>` comment on one of its lines (for a log line inside a function that also
+gives an instance text).
+
 only_text(rel, before, after): a `modify: prompts` card (promptscope) may change the prompts in such a file, not its
 code: the two versions are the same program but for the words of its prose literals, which may be rewritten or
 emptied. A value an f-string puts in may be dropped or repeated, never be a new one (an expression is code).
@@ -25,14 +32,20 @@ prompt_edit() adds that only text INDEX calls a prompt is touched, not the conso
 `ab plan prompts <plan>` prints the whole list."""
 import ast
 import copy
+import io
 import json
 import os
 import re
+import tokenize
 from collections import namedtuple
+
+from . import knowledge as kn
+from . import promptclass, prompttext
 
 SOURCES = ('src/brickyard', 'adapters', 'tools', '.githooks')
 INDEX = 'src/brickyard/prompt_index.json'
 MODULE = '(module)'         # statements of a file that are in no function and set no name; a whole script
+ENGINE = 'brickyard'         # this repository's name in a `watch:`, for every family
 MIN_WORDS = 5
 MIN_CJK = 8
 SKIP_DIRS = ('__pycache__', 'static', 'node_modules', 'actionrules')    # actionrules: each RULE.md is its own unit
@@ -40,7 +53,10 @@ _WORD_RE = re.compile(r"(?<![\w/.\\-])[A-Za-z][a-z']*(?![\w/\\(=-])")
 _CJK_RE = re.compile(r'[一-鿿]')
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
-Unit = namedtuple('Unit', 'name text watch')
+NOT_PROMPT_RE = re.compile(r'#\s*not-prompt:\s*\S')
+
+# own: the symbols of the program file that give the text; watch: the rest of the code it depends on; classes: promptclass
+Unit = namedtuple('Unit', 'name text watch own classes', defaults=((), None))
 
 
 def is_prose(s):
@@ -197,14 +213,15 @@ def _excluded(name, not_prompts):
 def unlisted(root):
     """-> the names found that INDEX says nothing of (sorted)."""
     ix = index(root)
-    return sorted(n for n in found(root) if n not in ix['prompts'] and not _excluded(n, ix['not_prompts']))
+    return sorted(n for n in found(root) if n not in ix['prompts'] and not _excluded(n, ix['not_prompts'])
+                  and not moved(root, n.split('#', 1)[0]))
 
 
 def gone(root):
     """-> the INDEX rows whose symbol, file or folder holds no prose any more (sorted)."""
     ix, have = index(root), found(root)
     rels = {n.split('#', 1)[0] for n in have}
-    return sorted([n for n in ix['prompts'] if n not in have]
+    return sorted([n for n in ix['prompts'] if n not in have and not moved(root, n.split('#', 1)[0])]
                   + [k for k in ix['not_prompts'] if k not in have and k not in rels])
 
 
@@ -212,11 +229,84 @@ def units(root):
     """-> {name: Unit}: the prompts in the program. One found that INDEX does not know yet is listed too (a prompt
     until someone says it is none), so a checkout that skipped the test hides nothing. {} for one without INDEX (older
     than it)."""
-    ix = index(root)
+    ix, out = index(root), {}
+    for rel in source_files(root):
+        if moved(root, rel):
+            out.update(sections(root, rel))
     if not ix['prompts']:
+        return out
+    for n, t in found(root).items():
+        if not moved(root, n.split('#', 1)[0]) and (n in ix['prompts'] or not _excluded(n, ix['not_prompts'])):
+            own = [f'{ENGINE}:{n}'] if n.split('#', 1)[0].endswith('.py') and not n.endswith('#' + MODULE) else []
+            out[n] = Unit(n, t, list(ix['prompts'].get(n) or ()), own)
+    return out
+
+
+# --- the text files (prompttext.py)
+
+def moved(root, rel):
+    """Does the program file `rel` have its words in a text file?"""
+    return os.path.isfile(os.path.join(root, *prompttext.path_of(rel).split('/')))
+
+
+def sections(root, rel):
+    """-> {`<text file>#<section>`: Unit} of the text file of `rel`; {} for one that cannot be read or parsed."""
+    text_rel, out = prompttext.path_of(rel), {}
+    try:
+        with open(os.path.join(root, *text_rel.split('/')), encoding='utf-8') as fh:
+            secs = prompttext.parse(fh.read())
+    except (OSError, ValueError):
         return {}
-    return {n: Unit(n, t, list(ix['prompts'].get(n) or ())) for n, t in found(root).items()
-            if n in ix['prompts'] or not _excluded(n, ix['not_prompts'])}
+    for s in secs.values():
+        watch = kn.as_list(s.watch)
+        own = [f'{ENGINE}:{_program(root, text_rel)}{w}' for w in watch if w.startswith('#')]
+        out[f'{text_rel}#{s.name}'] = Unit(f'{text_rel}#{s.name}', s.body, [w for w in watch if not w.startswith('#')],
+                                           own, promptclass.read(s.cls))
+    return out
+
+
+def _program(root, text_rel):
+    stem = text_rel[:-len(prompttext.EXT)]
+    return stem + ('.py' if os.path.isfile(os.path.join(root, *(stem + '.py').split('/'))) else '.json')
+
+
+def _marked_lines(source):
+    return {t.start[0] for t in tokenize.generate_tokens(io.StringIO(source).readline)
+            if t.type == tokenize.COMMENT and NOT_PROMPT_RE.search(t.string)}
+
+
+def left_in(root, rel):
+    """-> [`<rel>:<line> <symbol>: <text>`] of the prose still written in a program file that has a text file."""
+    with open(os.path.join(root, *rel.split('/')), encoding='utf-8') as fh:
+        source = fh.read()
+    no = index(root)['not_prompts']
+    if not rel.endswith('.py'):
+        return [f'{rel} {sym}: {t[:60]}' for sym, t in texts(rel, source).items() if not _excluded(f'{rel}#{sym}', no)]
+    tree, marked, out = ast.parse(source), _marked_lines(source), []
+    skip = _doc_ids(tree)
+    for sym, top in _symbols(tree.body):
+        if _excluded(f'{rel}#{sym}', no):
+            continue
+        inner = {id(v) for n in ast.walk(top) if isinstance(n, ast.JoinedStr) for v in n.values}
+        for n in ast.walk(top):
+            glued = isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add)
+            said = "".join(_literals(n, skip)) if glued else _joined(n) if _literal(n) else ""
+            if said and id(n) not in skip and id(n) not in inner and is_prose(said) \
+                    and not marked & set(range(n.lineno, n.end_lineno + 1)):
+                out.append(f'{rel}:{n.lineno} {sym}: {said[:60]!r}')
+    return out
+
+
+def calls(source, name='TEXT'):
+    """-> [(section or None when it is no plain string, the values' names, line)] of the TEXT(...)
+    calls of a program file."""
+    out = []
+    for n in ast.walk(ast.parse(source)):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name:
+            a = n.args[0] if len(n.args) == 1 else None
+            sec = a.value if isinstance(a, ast.Constant) and isinstance(a.value, str) else None
+            out.append((sec, {k.arg for k in n.keywords}, n.lineno))
+    return out
 
 
 # --- what a `modify: prompts` card may do to such a file

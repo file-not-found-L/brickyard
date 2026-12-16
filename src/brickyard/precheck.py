@@ -7,6 +7,7 @@ It runs, in one pytest call:
      1 test_no_detached_process_anywhere), because a change anywhere can break them;
   2. the test files for what changed against the base (merge-base of HEAD and --base, plus uncommitted and
      untracked files): tests/test_<stem>.py, and every test file that imports the module or names the file;
+     a <file>.prompts.md (prompttext.py) is taken as its <file>.py, with tests/test_promptscan.py;
      an actionrules/**/RULE.md also brings the start-brief tests (BRIEF_TESTS, tests/test_briefs_*);
   3. R9754-3: the files of the tests the merge queue last saw fail on this branch (merge_failed());
   4. R13151-2: the commit privacy scan (privacy_scan: the push thread's scan of the commits not pushed yet), run
@@ -24,6 +25,7 @@ import shutil
 import subprocess
 import sys
 
+from .prompttext import EXT
 from .winproc import quiet_kw
 
 GUARDS = ('tests/test_board.py::BoardTests::test_core_has_no_vendor_names',
@@ -101,6 +103,8 @@ def tests_for(rel, tests):
     name = rel.rsplit('/', 1)[-1]
     if rel.startswith('src/brickyard/actionrules/') and name == 'RULE.md':
         return {t for t, src in tests.items() if name in src} | _brief_tests(tests)
+    if name.endswith(EXT):      # R17242: the words of a program file: what covers that file, and the checks of the form
+        return tests_for(rel[:-len(EXT)] + '.py', tests) | {t for t in tests if t == 'tests/test_promptscan.py'}
     if rel.startswith('tests/'):
         if name.startswith('test_') and rel in tests:
             return {rel}

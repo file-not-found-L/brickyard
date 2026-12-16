@@ -131,6 +131,21 @@ class LoadedFilesTest(PkgCase):
         diff[0] = 'docs/notes.md\nsrc/brickyard/actionrules/README.md\n'
         self.assertTrue(loaded.commit_loaded('abc1234', rec, repo=repo, run=run, pkg=pkg))
 
+    def test_the_text_file_of_a_module_counts(self):
+        """R17242: a module reads its `<file>.prompts.md` at import, so a merge that changed only the words makes the
+        processes that loaded the module stale."""
+        pkg = os.path.join(self.tmp.name, 'repo', 'src', 'brickyard')
+        os.makedirs(pkg)
+        for f in ('board.py', 'plan.py', 'plan.prompts.md'):
+            open(os.path.join(pkg, f), 'w').close()
+            os.utime(os.path.join(pkg, f), (900, 900))
+        mods = {n: types.SimpleNamespace(__file__=os.path.join(pkg, n + '.py')) for n in ('board', 'plan')}
+        rec = {'pid': 1, 'ctime': 1000.0, 'modules': loaded.loaded_files(pkg, mods)}
+        self.assertEqual(rec['modules'], ['board.py', 'plan.prompts.md', 'plan.py'])
+        os.utime(os.path.join(pkg, 'plan.prompts.md'), (5000, 5000))
+        self.assertEqual(loaded.changed_files(rec, pkg), [('plan.prompts.md', 5000)])
+        self.assertEqual([loaded.newest_change(pkg), selfrestart.code_mtime(pkg), console.code_mtime(pkg)], [5000] * 3)
+
     def test_records_list_this_process_modules(self):
         fdir = make_family(self.tmp.name, {'max_total': 0})
         self.assertIn('daemon/selfrestart.py', selfrestart.write_record(fdir, ['run'], log='x')['modules'])

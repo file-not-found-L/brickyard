@@ -1,0 +1,96 @@
+"""R17242 (R17209-8): the words the program gives an instance are in a text file next to the program file, not in it.
+
+`src/brickyard/causegate.py` has `src/brickyard/causegate.prompts.md` (a .json file of the same stem shares it). The
+program names a section and gives its values, nothing else:
+
+    from .prompttext import texts
+    TEXT = texts(__file__)
+    ...
+    return TEXT('refusal', i=i, path=path, hint=hint)
+
+The text file: anything before the first section is for whoever edits it, then one section per text:
+
+    @@ refusal
+    class: interface
+    watch: ["#refusal", "brickyard:src/brickyard/board.py#Board.record_cause"]
+
+    [brickyard cause gate] {i} has no cause on record{if hint} ({hint}){end}, so ...
+
+  class   what kind of text it is (promptclass.py): called up by a new model unless all of it is `interface`
+  watch   the code it depends on, as in a RULE.md; `#<symbol>` is that symbol of the program file itself. At least
+          the function that gives the text. A change there calls the text up for review (control/memreview.py)
+  body    after the first blank line, as it is written: line breaks are line breaks (so a paragraph is one long
+          line); blank lines at its two ends do not count
+    {name}                    the value the program gives (`str()` of it)
+    {if name}...{end}         kept when that value is true; `{if no name}` when it is not; may nest
+    {{name}}                  the literal `{name}`; any other brace is itself (`{"a": 1}`)
+    {_}  {nl}                 a space, a line break, where one would be lost at an end of the body
+
+What checks it: tests/test_promptscan.py (each section has a class, its watch names code that is there, the program
+gives every value the text names, no section is unused, and no text for an instance is written in the program).
+Read once, at import: a running process keeps the words its code was written for (daemon/loaded.py counts the file as
+loaded code)."""
+import os
+import re
+from collections import namedtuple
+
+from .frontmatter import front_matter
+
+EXT = '.prompts.md'
+Section = namedtuple('Section', 'name cls watch body')      # cls, watch: as front_matter gives them (None: no line)
+
+_HEAD_RE = re.compile(r'^@@ ([A-Za-z_][\w.-]*)[ \t]*$', re.M)
+_IF_RE = re.compile(r'\{if (no )?([A-Za-z_]\w*)\}((?:(?!\{if (?:no )?[A-Za-z_]\w*\}).)*?)\{end\}', re.S)
+_VALUE_RE = re.compile(r'\{(\{[A-Za-z_]\w*\})\}|\{([A-Za-z_]\w*)\}')
+EDGES = {'_': ' ', 'nl': '\n'}
+
+
+def path_of(program):
+    """The text file of a program file (a path, absolute or not)."""
+    return os.path.splitext(program)[0] + EXT
+
+
+def parse(source):
+    """-> {name: Section} of a text file's content. ValueError: the same name twice, or a section without a head."""
+    out, heads = {}, list(_HEAD_RE.finditer(source))
+    for m, nxt in zip(heads, heads[1:] + [None]):
+        name = m.group(1)
+        head, _, body = source[m.end():nxt.start() if nxt else len(source)].lstrip('\n').partition('\n\n')
+        fm = front_matter(f'---\n{head}\n---')
+        if name in out or not fm:
+            raise ValueError(f'prompt section `{name}`: ' + ('there twice' if name in out else 'no `class:` line'))
+        out[name] = Section(name, fm.get('class'), fm.get('watch'), body.strip('\n'))
+    return out
+
+
+def fill(body, values):
+    """The text of a section's body for these values."""
+    while True:
+        new = _IF_RE.sub(lambda m: m.group(3) if bool(values[m.group(2)]) is not bool(m.group(1)) else '', body)
+        if new == body:
+            break
+        body = new
+
+    def value(m):
+        if m.group(1):
+            return m.group(1)
+        k = m.group(2)
+        return EDGES[k] if k in EDGES else str(values[k])
+    return _VALUE_RE.sub(value, body)
+
+
+def names(body):
+    """-> the names of the values a body asks for."""
+    return {m.group(2) for m in _IF_RE.finditer(body)} | set(re.findall(r'\{if (?:no )?([A-Za-z_]\w*)\}', body)) \
+        | {m.group(2) for m in _VALUE_RE.finditer(body) if m.group(2)} - set(EDGES) - {'end'}
+
+
+def texts(program):
+    """-> TEXT(name, **values), the sections of the text file next to `program` (its `__file__`)."""
+    with open(path_of(os.path.abspath(program)), encoding='utf-8') as fh:
+        sections = parse(fh.read())
+
+    def text(_name, **values):
+        return fill(sections[_name].body, values)
+    text.sections = sections
+    return text

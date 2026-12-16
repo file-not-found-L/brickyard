@@ -1920,7 +1920,7 @@ class MiscTest(unittest.TestCase):
         hits = []
         for dp, _, files in os.walk(root):
             for f in files:
-                if f.endswith(('.py', '.js', '.css', '.html')):
+                if f.endswith(('.py', '.js', '.css', '.html', '.prompts.md')):
                     with open(os.path.join(dp, f), encoding='utf-8') as fh:
                         hits += [f'{f}:{n}' for n, line in enumerate(fh, 1) if bad.search(line)]
         self.assertEqual(hits, [])
