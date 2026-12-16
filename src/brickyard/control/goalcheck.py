@@ -23,6 +23,9 @@ task_plan.md.
 import os
 import re
 
+from ..prompttext import texts
+
+TEXT = texts(__file__)
 TERM_MIN, TERM_MAX = 4, 10
 _SPLIT_RE = re.compile(r'[^一-鿿]+')
 _H2_RE = re.compile(r'^##\s+(.+?)\s*#*\s*$')
@@ -145,14 +148,9 @@ def at_done(fam_dir, item, fields):
 
 
 def done_message(item_id, hits):
-    shown = '\n'.join(f'  task_plan.md:{n} ({sec.title()}) touches {", ".join(h[:6])}: {ln[:160]}'
-                      + ('…' if len(ln) > 160 else '') for sec, n, ln, h in hits[:6])
-    return (f'{item_id} changes code that the plan\'s Goal / Direction describes (R13319):\n{shown}\n'
-            'Read each line against what you changed. The Goal and Direction are the user\'s (R13315): when a '
-            'line no longer holds, do not edit it; post the line and the rewrite you propose to the user (`ab post '
-            '--to user --kind request --parent <this card>`: how it is done now goes into a knowledge entry with '
-            'an anchor, the line keeps intent and limits) and name that card in explain. When every line still '
-            'holds, send the same command again.')
+    shown = '\n'.join(TEXT('done.row', n=n, section=sec.title(), hits=", ".join(h[:6]), line=ln[:160],
+                           cut=len(ln) > 160) for sec, n, ln, h in hits[:6])
+    return TEXT('done', item_id=item_id, shown=shown)
 
 
 def state_lines(text):
