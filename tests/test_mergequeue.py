@@ -2320,6 +2320,27 @@ class DaemonMergeQueueTest(Base):
         self.assertIn('no landed commit', w2['unknown'])
         self.assertIn('cannot tell', wait_short(snap, self.board.fold()[r2]))
 
+    def test_card_taken_up_again_after_its_wait_does_not_fail_the_plan(self):
+        """R16997: a card released from its wait and claimed again keeps its merge record and waits on nothing
+        (waiting None): it is left out, and the other waiting cards are still judged."""
+        import time
+        a, wt = self.started()
+        self.now = time.time()
+        x = commit(wt, 'q.txt', 'q\n')
+        merge = {'repo': self.repo, 'base': 'master', 'branch': 'scripts/x', 'shas': [x]}
+        again = self.board.post('request', 'scripts', 'user', 'taken up again')['id']
+        self.board.claim(again, 'scripts', a)
+        self.board.wait(again, a, ['restart:daemon'], 'merged\n怎么验证: x', commit=x[:9], extra={'merge': merge})
+        self.board.append({'op': 'release', 'id': again, 'instance': 'auto', 'drop_wait': True})
+        self.board.claim(again, 'scripts', a)
+        it = self.board.fold()[again]
+        self.assertEqual((it['state'], it['waiting'], bool(it.get('merge'))), ('claimed', None, True))
+        r = self.waiting_item(a, x[:9])
+        t = self.tick_obj()
+        t.wait_commits()
+        self.assertNotIn('wait_commits_error', self.kinds(t.actions))
+        self.assertEqual(mergequeue.load_wait_state(self.fam)['unmerged'], {r: [x[:9]]})
+
     def test_wait_merge_status_queued_then_merged(self):
         """R747: the console tells a waiting item whose commit is on master from one still waiting for the merge."""
         import time

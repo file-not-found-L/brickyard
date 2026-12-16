@@ -149,9 +149,10 @@ def plan_wait_commits(t):
     Gone: the content trial merge and "commit on no branch -> back to open" (R1963)."""
     from . import loaded
     from .core_lib import WAIT_MISSING_AFTER
+    # R16997: a card taken up again after its wait keeps its merge record but waits on nothing (waiting None)
     waits = [it for it in t.board.fold().values()
-             if it['state'] == 'claimed' and ((it.get('waiting') or {}).get('commit') or it.get('merge')) and any(
-                 p.split(' ', 1)[0].startswith('restart:') for p in it['waiting'].get('pending') or ())]
+             if it['state'] == 'claimed' and it.get('waiting') and (it['waiting'].get('commit') or it.get('merge'))
+             and any(p.split(' ', 1)[0].startswith('restart:') for p in it['waiting'].get('pending') or ())]
     # tests swap code_repo; R9163: on the run copy, the dev repo the waits' shas come from
     repo = waits and (getattr(t, 'code_repo', None) or loaded.wait_repo(t.family_dir, run=t.git))
     missing, merged, unmerged, unknown = {}, {}, {}, {}     # R747: per item, for the console
