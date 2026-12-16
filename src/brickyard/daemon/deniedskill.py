@@ -15,7 +15,10 @@ import subprocess
 
 from ..control.common import atomic_write
 from ..frontmatter import front_matter
+from ..prompttext import texts
 from ..winproc import quiet_kw
+
+TEXT = texts(__file__)
 
 TOPIC = 'denied'
 SHELLS = 'Bash,PowerShell'
@@ -23,25 +26,9 @@ CHAIN_KEY = 'Bash: chained command'
 # a chaining operator before any quote (so `--result "a; b"` is not one), or a VAR=… prefix
 CHAIN_PATTERN = r'^[^"\'\n]*?(?:&&|\|\||;)|^\s*[A-Za-z_]\w*=\S'
 CHAIN_RE = re.compile(CHAIN_PATTERN)
-CHAIN_TEXT = ('命令串联（`a && b`、`a; b`、`cd … && …`、`VAR=… cmd`）在后台被权限拒绝过：整串按一次调用判，其中'
-              '一段不放行，整串都不执行。拆成每段一个单独的调用；git 用 `git -C <dir> …`，不要 `cd` 再跑；环境变量不要'
-              '写在命令前面。')
+CHAIN_TEXT = TEXT('chain')
 
-HEAD = ('---\n'
-        'order: 35\n'
-        'brief: you are about to run a kind of shell call the permission check refused before\n'
-        'stale_if: the daemon stops writing refused kinds of calls here (daemon/deniedskill.py), or instances '
-        'run with a mode that refuses nothing (bypassPermissions), or the action-rules hook no longer fires on '
-        'Bash/PowerShell commands\n'
-        'watch: [brickyard:src/brickyard/daemon/deniedskill.py, '
-        'brickyard:src/brickyard/daemon/core_console.py#ConsoleSteps.denied_skill]\n'
-        'class: interface\n'
-        'when: Just before a Bash/PowerShell call of a kind the permission check refused 2+ times in this family '
-        '(runtime hook, context only, once per instance and line). The daemon adds a line the first time a kind '
-        'reaches 2 and commits it to the plan repo; delete a line and its paragraph to drop it.\n'
-        'head: Calls like this one were refused by the permission check before; nobody can approve them headless\n'
-        'each: trigger\n'
-        'trigger:\n')
+HEAD = TEXT('head')
 
 
 def rule_path(family_dir):
@@ -92,12 +79,8 @@ def granted_forms(key, rules):
 
 # kinds refused on purpose whose way instead is known (the user answered rewrite on them before R6087)
 KNOWN = {
-    'Bash: git merge': ('`git … merge` 在 worktree 里会被权限拒绝（R5562）：合并归 daemon 的 merge queue 管，别自己合。'
-                        '把改动提交在自己的分支上，然后 `ab done`（合并后才能做的事用 `--after-merge` 写上）；要用别的分支的改动，等它先合进 '
-                        'master，merge queue 会把你的分支 rebase 上去。'),
-    'Bash: git checkout': ('`git … checkout -- <文件>` 在共享计划仓库里会被权限拒绝（R5987）：它会把别的实例没提交的改动一起'
-                           '覆盖掉。看旧版本用 `git -C <dir> show <rev>:<path>`；撤回自己的改动用 Edit 改回去，或 `git revert` '
-                           '自己的提交。'),
+    'Bash: git merge': TEXT('known.git-merge'),
+    'Bash: git checkout': TEXT('known.git-checkout'),
 }
 
 
@@ -110,15 +93,11 @@ def text_of(key, k):
         return KNOWN[key]
     ex = ''
     if k.get('examples'):
-        ex = '；例：`' + k['examples'][0].split(': ', 1)[-1].replace('`', "'").replace('\n', ' ')[:160] + '`'
-    what = f'`{key.split(": ", 1)[-1]}` 这类调用在后台被权限拒绝过 {k.get("n", 2)} 次{ex}。'
+        ex = TEXT('example', example=k['examples'][0].split(': ', 1)[-1].replace('`', "'").replace('\n', ' ')[:160])
+    what = TEXT('refused', call=key.split(": ", 1)[-1], n=k.get("n", 2), ex=ex)
     if k.get('reasons'):    # R7619: the classifier said why; a rule of the family's own may be what refused it
-        return (what + '被拒理由（自动审查给的类别）：' + '、'.join(k['reasons'][:3]) + '。这不是缺授权：先找出是本族'
-                '哪条规定或任务里的哪句话让它这样判；如果这一步正是另一条规定要你做的，就是两条规定打架，发问题卡问用户，'
-                '别换个工具重试。')
-    return (what + '没人能批准它：别重试，也别换个样子绕过去。先想这一步该不该由你做（合并归 merge queue；删除、push '
-            '这类是故意不放的边界）；能拆成已经授权的单条调用就拆；确实缺授权，用 `ab post --to user --type unblock` '
-            '或发问题卡问用户。')
+        return what + TEXT('refused.reasons', reasons='、'.join(k['reasons'][:3]))
+    return what + TEXT('refused.no-reason')
 
 
 def read(family_dir):
