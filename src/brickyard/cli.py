@@ -428,10 +428,13 @@ def split_hint(items, new_id, to, wl, parent, inst=None):
     if to in HUMAN or wl in HUMAN:
         return ''
     from . import actionrules
+    from .thread_context import split_from
     if not parent:
         held = [i for i, it in items.items() if inst and it.get('state') == 'claimed'
                 and it.get('instance') == inst and i != new_id]
-        return actionrules.posted('split', {'no-parent': bool(held)}, {'new-id': new_id, 'held': ', '.join(held)})
+        src = split_from(items.get(new_id), held, items)     # R16673: one of several plans: no parent is right
+        return actionrules.posted('split', {'own-plan': bool(src), 'no-parent': bool(held) and not src},
+                                  {'new-id': new_id, 'held': src or ', '.join(held)})
     n = len([i for i, it in items.items() if it.get('parent') == parent])
     return actionrules.posted('split', {'first-part': n <= 1, 'later-part': n > 1},
                               {'new-id': new_id, 'parent-id': parent, 'part-n': n})

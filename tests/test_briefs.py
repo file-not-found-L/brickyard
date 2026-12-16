@@ -391,6 +391,19 @@ class HeadlessMustTests(unittest.TestCase):
         self.assertIn('R4 has no --parent, and you hold R1', h)
         self.assertIn('`--parent <id>` (R1987)', h)
         self.assertEqual(split_hint(items, 'R4', 'fam', 'fam', None, 'i2'), '')
+        # R16673 (R16623-2): a plan card split off the authorized card held: no parent is right, so no "post it again"
+        its = {'P1': {'id': 'P1', 'state': 'done', 'modify': False, 'discuss': True},
+               'P2': {'id': 'P2', 'from': 'user', 'refs': ['P1'], 'modify': True, 'state': 'claimed', 'instance': 'i1'},
+               'P3': {'id': 'P3', 'from': 'fam', 'refs': ['P1'], 'modify': True, 'state': 'open'},
+               'P4': {'id': 'P4', 'from': 'fam', 'refs': ['P2'], 'modify': True, 'state': 'open'}}
+        h = split_hint(its, 'P3', 'fam', 'fam', None, 'i1')
+        self.assertIn('P3 is a plan of its own, split from P2', h)
+        self.assertIn('`ab wait P2 --on after:<plan card>,after:<plan card>`', h)
+        self.assertNotIn('cancel it', h)
+        self.assertIn('cancel it', split_hint(its, 'P4', 'fam', 'fam', None, 'i1'))   # Quotes no plan: a lost part
+        its['P3'].update(state='claimed', instance='i2')                              # a part is not split again
+        its['P5'] = dict(its['P3'], id='P5', state='open', instance=None)
+        self.assertIn('cancel it', split_hint(its, 'P5', 'fam', 'fam', None, 'i2'))
         self.assertEqual(split_hint(items, 'R5', 'user', 'fam', 'R1'), '')      # a question: the ask hint's job
         self.assertEqual(split_hint(items, 'R5', 'fam', 'user', None), '')      # the user's own post
 

@@ -31,4 +31,4 @@ It is the one list the chain keeps up round after round, so build it from the ne
 - an earlier list that is still flat (items with no kind): turn it into the tree: the user's words in it become acceptance and limits (new ids), each item stays a to-do with its id, under the acceptance it serves;
 - what the user newly settles in this card: into the frame.
 
-Then `ab done <id>`. The user goes on planning by Quoting it (Plan again), or has it made by Quoting it with Allow changes; that round posts each to-do as a card of its own, with the acceptance it serves.
+Then `ab done <id>`. The user goes on planning by Quoting it (Plan again), or has it made by Quoting it with Allow changes; that round posts each to-do as a card of its own, with the acceptance it serves. One such Quote makes the whole list, even when it goes live in several plans (R16623): the cards of one plan go live together, so when the user wants parts live separately or in an order, write which parts, and the order, as a limit; the round that makes it splits the list by that limit. Never tell the user to authorize once per plan, or to type something with the authorization so that it works.

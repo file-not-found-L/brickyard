@@ -14,6 +14,7 @@ bases are how the thread got here. No round is folded to one line; over BUDGET_T
 pick in R4282) only long asks are cut."""
 import re
 
+from .board_base import HUMAN
 from .board_text import CHECKLIST_ID, acceptance_text, checklist_text, in_frame, item_rounds, parse_checklist
 from .membertext import authored_rounds, mark, posted_by, rec_by, result_by, result_marked
 
@@ -320,11 +321,17 @@ def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
             'Other refs: their one line above) ===')
     tail = []
     if makes_plan(it, rs):
-        tail = [SPLIT_NOTE_LIST.format(rid=rs[0][0]['id'], src=src['id']) if checklist
-                else SPLIT_NOTE.format(rid=rs[0][0]['id'])]
+        rid, part = rs[0][0]['id'], split_part(it, rs)
+        tail = [PART_NOTE.format(rid=rid)] if part else []
+        tail.append((SPLIT_NOTE_LIST.format(rid=rid, src=src['id']) if checklist else SPLIT_NOTE.format(rid=rid))
+                    + ('' if part else SEVERAL_NOTE.format(rid=rid)) + ' ===')
+        out = [] if part else split_into(it, items)
+        if out:
+            tail.append(SPLIT_ALREADY.format(cards=', '.join(f'{o["id"]} ({o["state"]})' for o in out)))
         if plan_frame(it, items):
             from .result_schema import schema
-            tail.append(ACCEPT_NOTE + schema()['properties']['acceptance']['x-brief'] + ' ===')
+            tail.append(ACCEPT_NOTE + (PART_ACCEPT if part else '') + ACCEPT_FIELD
+                        + schema()['properties']['acceptance']['x-brief'] + ' ===')
     return [note] + blocks + clist + tail, {o['id'] for o, _ in rs}
 
 
@@ -337,7 +344,7 @@ SPLIT_NOTE = ('=== Making the plan (R8385): this card is authorized and Quotes {
               '--body … --touches <files it changes>`, the body the item as written; one that needs another '
               'first: `--after <that card>`; items that change the same file are merged by the board); do '
               'at most one yourself, then `ab wait <id> --on children` and sum them up. No numbered items: do it '
-              'as the brief says. ===')
+              'as the brief says.')
 # R8587 (R8573-3): the same, reading the checklist above (R8584's field) instead of the end of the result
 SPLIT_NOTE_LIST = ('=== Making the plan (R8385): this card is authorized and Quotes {rid}, which was not. If this '
                    'card has no children for them yet, first apply what this card\'s own words add, drop or change '
@@ -349,7 +356,28 @@ SPLIT_NOTE_LIST = ('=== Making the plan (R8385): this card is authorized and Quo
                    'are merged by the board); one '
                    'with `after <id>`: `--after <that item\'s card>` only if it cannot start without that card\'s '
                    'output, else post it now (R8929)); not the `dropped:` ones; do at most one '
-                   'yourself, then `ab wait <id> --on children` and sum them up. ===')
+                   'yourself, then `ab wait <id> --on children` and sum them up.')
+# R16673 (plan item R16623-2, the user's R16623: "why authorize them separately?"): cards under one authorized card
+# are one plan and go live together (plans.plan_of), so a list whose limits want several releases is split into
+# several plan cards by the authorized round: no parent, quoting the same round. The user authorizes once.
+SEVERAL_NOTE = (' EXCEPT when the limits (or the user\'s words) want parts of it to go live separately or one after '
+                'another (R16623): all cards under one card go live together, so post one plan card per part instead, '
+                'all of them now, and no to-do under this card. This one authorization covers them all: never ask the '
+                'user for another. Each: `ab post --to <workload> --ref {rid} --title … --body …`, {rid} the first '
+                '`--ref`, no `--parent`, no `--touches`; `--after <the plan card before it>` when an order is set or it '
+                'needs that part\'s changes (the board starts it once that plan is live). Its body: the ids only of '
+                'the to-dos it does, and whatever this card\'s own words add, drop or change (its worker does not see '
+                'this card); its brief tells it the rest. To-dos the user left for later get no card: name them in '
+                'your result. Then `ab wait <id> --on after:<plan card>,after:<plan card>` with all of them: you are '
+                'back when every part is live, and sum them up.')
+# ... back from that wait it has no children, so the note alone would have it post them again
+SPLIT_ALREADY = ('=== Plan cards this plan is already split into (R16623): {cards}. They hold the to-dos their bodies '
+                 'name: do not post those again, under this card or as another plan card. ===')
+# ... and what the worker of such a plan card gets before the same note
+PART_NOTE = ('=== One of several plans (R16623): the round the user authorized to make {rid}\'s plan split it into '
+             'plans that go live separately, and this card is one of them; it has no parent on purpose. "Each to-do '
+             'left" below means only the to-dos this card\'s body names; the others have plan cards of their own: '
+             'post none of them. ===')
 # R16517 (plan item R16500-1, the user's R16491 / R16500): the last round of the same card, when every to-do is done
 ACCEPT_NOTE = ('=== When all its to-dos are done (R16517): before this card closes, check the plan against the user\'s '
                'acceptance and limits; the user judges after you. If this card\'s own words changed an acceptance or a '
@@ -357,8 +385,11 @@ ACCEPT_NOTE = ('=== When all its to-dos are done (R16517): before this card clos
                'then checked. One `unmet`: the card may not close; post what is still to do under it as a card (the '
                'body starts `<acceptance id> | <what to do>`) and wait on children again; ask the user only when the '
                'acceptance itself cannot be met and they would have to change it. What shows only once the plan is '
-               'live: `ab wait <id> --on restart:<proc> --resume --commit <sha>`, and check it then. The result gets '
-               'one more key, `"acceptance"`, after `explain` (do not retell it there): ')
+               'live: `ab wait <id> --on restart:<proc> --resume --commit <sha>`, and check it then. ')
+PART_ACCEPT = ('This card is one of several plans: check what its own to-dos serve and every limit its changes touch; '
+               'one that needs the to-dos of another part is `unverified`, its evidence naming them; the authorized '
+               'card checks the whole once every part is live. ')
+ACCEPT_FIELD = 'The result gets one more key, `"acceptance"`, after `explain` (do not retell it there): '
 
 
 def nearest_checklist(it, items):
@@ -489,3 +520,29 @@ def makes_plan(it, rs):
     if it.get('modify') is not True or not rs or rs[0][1] != 'ref':
         return False
     return rs[0][0].get('modify') is not True
+
+
+def split_part(it, rs):
+    """R16673 (R16623-2): is plan card `it` (makes_plan) one of several an authorized round split its list into: an
+    instance posted it, with no parent. The user's own Quote is the authorized round itself."""
+    return makes_plan(it, rs) and not it.get('parent') and (it.get('from') or HUMAN[0]) not in (*HUMAN, 'daemon')
+
+
+def split_into(it, items):
+    """R16673: -> the plan cards authorized card `it` was split into, in board order (a cancelled one is none)."""
+    return sorted((o for o in items.values() if o.get('state') != 'cancelled' and not o.get('parent')
+                   and (o.get('seq') or 0) > (it.get('seq') or 0) and split_from(o, [it['id']], items)),
+                  key=lambda o: o['seq'])
+
+
+def split_from(it, held, items):
+    """R16673: -> the id of the authorized card among `held` (ids) that plan card `it` was split from: both Quote the
+    same round; None when `it` is no such card (a part is not split again)."""
+    rs = rounds(it, items, limit=1) if it else []
+    if not rs or not split_part(it, rs):
+        return None
+    for i in held:
+        own = rounds(items[i], items, limit=1)
+        if makes_plan(items[i], own) and not split_part(items[i], own) and own[0][0]['id'] == rs[0][0]['id']:
+            return i
+    return None

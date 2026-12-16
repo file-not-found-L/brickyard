@@ -475,6 +475,37 @@ class FollowUpTest(ServerBase):
         self.assertNotIn('latest checklist', text)                       # an old card: no checklist field
         self.assertIn("If R1's result ends in numbered items", text)     # ...so the split note reads its end
 
+    def test_one_authorization_is_split_into_several_plans(self):   # R16673 (R16623-2, the user's R16623)
+        from brickyard import plans
+        from brickyard.thread_context import thread_lines
+        frame = [{'id': 'R1-1', 'kind': 'limit', 'what': '分两个 plan 依次上线：先 a 后 b', 'decided': ['分开上线 (R1)']},
+                 {'id': 'R1-2', 'kind': 'acceptance', 'what': 'a 好了', 'decided': ['要 a (R1)']},
+                 {'id': 'R1-3', 'kind': 'todo', 'what': '做 a', 'under': 'R1-2'}]
+        base = {'state': 'claimed', 'refs': ['R1'], 'modify': True, 'body': 'go', 'seq': 2}
+        items = {'R1': {'id': 'R1', 'state': 'done', 'title': 'plan', 'body': 'plan', 'modify': False, 'discuss': True,
+                        'result': 'x', 'fields': {'conclusion': 'c', 'checklist': frame}},
+                 'R2': dict(base, id='R2', **{'from': 'user'}),
+                 'R3': dict(base, id='R3', body='only R1-3', seq=3, **{'from': 'fam'}),
+                 'R4': dict(base, id='R4', parent='R2', **{'from': 'fam'})}
+        text = '\n'.join(thread_lines(items['R2'], items)[0])          # the round the user authorized: both ways
+        for want in ('--parent <id>', 'ab post --to <workload> --ref R1 ', 'no `--parent`',
+                     '--after <the plan card before it>', 'never ask the user for another',
+                     'ab wait <id> --on after:<plan card>,after:<plan card>'):
+            self.assertIn(want, text)
+        self.assertNotIn('One of several plans', text)
+        self.assertNotIn('another part is `unverified`', text)
+        self.assertIn('already split into (R16623): R3 (claimed). ', text)   # back from its wait: not posted twice
+        self.assertNotIn('already split into', '\n'.join(thread_lines(
+            items['R2'], {k: v for k, v in items.items() if k != 'R3'})[0]))
+        text = '\n'.join(thread_lines(items['R3'], items)[0])          # a plan card it posted: its own to-dos only
+        self.assertIn('One of several plans (R16623)', text)
+        self.assertIn('only the to-dos this card\'s body names', text)
+        self.assertIn('--parent <id>', text)
+        self.assertIn('another part is `unverified`', text)
+        self.assertNotIn('EXCEPT when the limits', text)               # never split again
+        self.assertNotIn('One of several plans', '\n'.join(thread_lines(items['R4'], items)[0]))
+        self.assertEqual([plans.plan_of(items, i) for i in ('R2', 'R3', 'R4')], ['R2', 'R3', 'R2'])
+
     def test_thread_carries_the_latest_checklist_on_the_quote_chain(self):   # R8587 (the user, R8573-3)
         """The R8524 -> R8531 -> R8540 case (R8565): a Plan card's checklist two rounds back, behind a side
         question that handed none, reaches the authorized card whole; the split note reads it."""

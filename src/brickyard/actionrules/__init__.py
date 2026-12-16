@@ -185,7 +185,9 @@ FACTS = {
                   'without `--after` on them',
     'first-part': '(split) the post is the first item with this `--parent`',
     'later-part': '(split) the post is a later item with this `--parent`',
-    'no-parent': '(split) the post has no `--parent` and the worker that posted it holds an item',
+    'no-parent': '(split) the post has no `--parent` and the worker that posted it holds an item (not `own-plan`)',
+    'own-plan': '(split) the post is one of several plan cards the authorized card its worker holds is split into: '
+                'no `--parent`, its first `--ref` the round that card Quotes (R16623)',
     'plan-rules': '(hook-plan-guard) the refused file is task_plan.md or progress.md, and the skill `plan` is for '
                   'the family',
 }
