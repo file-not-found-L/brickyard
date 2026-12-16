@@ -36,7 +36,9 @@ import sys
 
 from . import identity
 from .board import DEFAULT_LEASE_S, Board, BoardError, Conflict
+from .prompttext import texts
 
+TEXT = texts(__file__)
 MARK = 'handoff'
 SCHEMA = 1
 
@@ -61,9 +63,9 @@ def write_handoff(board, workload, instance, doing, next_step, threads=(), notes
     first so that a crash between the two steps leaves work reclaimable, not stuck.
     """
     if not workload or not instance:
-        raise BoardError('a hand-off needs a workload and an instance id')
+        raise BoardError(TEXT('needs-identity'))
     if not (doing or next_step):
-        raise BoardError('a hand-off needs at least --doing or --next')
+        raise BoardError(TEXT('needs-doing'))
     released, kept = [], []
     for it in held_claims(board, instance):
         entry = {'id': it['id'], 'title': it['title'], 'from': it.get('from')}
@@ -80,7 +82,7 @@ def write_handoff(board, workload, instance, doing, next_step, threads=(), notes
            'plan_dir': plan_dir, 'released': released, 'kept': kept}
     if moves:   # R14733: a member's executor moves the kept claims to the successor (format_handoff says so)
         rec['moves'] = True
-    title = f'hand-off from {instance[:12]}: next: {_clip(next_step or doing, 70)}'
+    title = TEXT('title', instance=instance[:12], next=_clip(next_step or doing, 70))
     ev = board.post('notice', workload, workload, title, json.dumps(rec, ensure_ascii=False, indent=1),
                     instance=instance, type=MARK)
     rec['id'] = ev['id']
@@ -198,7 +200,7 @@ def get_handoff(board, item_id):
     it = board.fold().get(item_id)
     rec = parse(it) if it else None
     if rec is None:
-        raise BoardError(f'{item_id} is not a hand-off')
+        raise BoardError(TEXT('not-a-hand-off', id=item_id))
     return rec
 
 
@@ -229,21 +231,21 @@ def ack(board, rec, workload, instance=None):
 
 
 def format_handoff(rec):
-    lines = [f'hand-off {rec.get("id")} for {rec.get("workload") or rec.get("to")} '
-             f'from instance {rec.get("instance") or "?"}']
+    lines = [TEXT('shown.head', id=rec.get("id"), workload=rec.get("workload") or rec.get("to"),
+                  instance=rec.get("instance") or "?")]
     if rec.get('doing'):
         lines.append(f'doing: {rec["doing"]}')
     if rec.get('next'):
-        lines.append(f'next step: {rec["next"]}')
+        lines.append(TEXT('shown.next', next=rec["next"]))
     for t in rec.get('threads') or []:
-        lines.append(f'open thread: {t}')
+        lines.append(TEXT('shown.thread', thread=t))
     if rec.get('released'):
-        lines.append('released claims (reclaim them): '
-                     + ', '.join(f'{e["id"]} ({_clip(e.get("title"), 50)})' for e in rec['released']))
+        lines.append(TEXT('shown.released', items=', '.join(f'{e["id"]} ({_clip(e.get("title"), 50)})'
+                                                            for e in rec['released'])))
     if rec.get('kept') and rec.get('moves'):    # R14733: a member's record: the executor moves them to the successor
-        lines.append('cards handed to the successor (reclaim prints them): ' + ', '.join(e['id'] for e in rec['kept']))
+        lines.append(TEXT('shown.moved', ids=', '.join(e['id'] for e in rec['kept'])))
     elif rec.get('kept'):
-        lines.append('claims still held by the predecessor: ' + ', '.join(e['id'] for e in rec['kept']))
+        lines.append(TEXT('shown.kept', ids=', '.join(e['id'] for e in rec['kept'])))
     if rec.get('plan_dir'):
         lines.append(f'plan: {rec["plan_dir"]}')
     if rec.get('notes'):
@@ -271,18 +273,18 @@ def successor_brief(workload, board_root, plan_dir=None, ab_cmd='ab', handoff_cm
 
 # ---------------- CLI ----------------
 def _parser():
-    p = argparse.ArgumentParser(prog='brickyard.handoff', description='Hand-off records for rolling replacement.')
+    p = argparse.ArgumentParser(prog='brickyard.handoff', description=TEXT('help'))
     p.add_argument('--board')
     p.add_argument('--as', dest='workload')
     p.add_argument('--instance')
     sub = p.add_subparsers(dest='cmd', required=True)
-    s = sub.add_parser('write', help='release my claims and post a hand-off for my successor')
+    s = sub.add_parser('write', help=TEXT('help.write'))
     s.add_argument('--doing', default='')
     s.add_argument('--next', dest='next_step', default='')
     s.add_argument('--thread', action='append', default=[])
     s.add_argument('--note', default='')
     s.add_argument('--plan-dir')
-    s.add_argument('--keep-claims', action='store_true', help="list my claims but don't release them")
+    s.add_argument('--keep-claims', action='store_true', help=TEXT('help.keep-claims'))
     s.add_argument('--json', action='store_true')
     for name in ('show', 'reclaim'):
         s = sub.add_parser(name)
@@ -292,12 +294,12 @@ def _parser():
         if name == 'reclaim':
             s.add_argument('--lease', default=str(DEFAULT_LEASE_S))
         else:
-            s.add_argument('--no-ack', action='store_true', help="don't mark it read")
-    s = sub.add_parser('brief', help="print a successor brief (neutral; adapters add setup steps)")
+            s.add_argument('--no-ack', action='store_true', help=TEXT('help.no-ack'))
+    s = sub.add_parser('brief', help=TEXT('help.brief'))
     s.add_argument('--plan-dir')
     s.add_argument('--ab-cmd', default='ab')
     s.add_argument('--handoff-cmd', default='python -m brickyard.handoff')
-    s.add_argument('--step', action='append', default=[], help='extra setup step, placed first')
+    s.add_argument('--step', action='append', default=[], help=TEXT('help.step'))
     s.add_argument('--rules')
     return p
 
@@ -319,19 +321,19 @@ def remote_main(a):
         wl = a.workload or os.environ.get('AB_WORKLOAD') or ''
         me = a.instance or os.environ.get('AB_INSTANCE') or cfg['instance']
         if a.cmd == 'brief':
-            print('handoff: brief is the daemon\'s, not a member instance\'s', file=sys.stderr)
+            print(TEXT('remote.no-brief'), file=sys.stderr)
             return 2
         if a.cmd == 'write':
             if not wl:
-                print('handoff: need a workload (--as or AB_WORKLOAD)', file=sys.stderr)
+                print(TEXT('remote.needs-workload'), file=sys.stderr)
                 return 2
             if not (a.doing or a.next_step):
-                raise BoardError('a hand-off needs at least --doing or --next')
+                raise BoardError(TEXT('needs-doing'))
             held = remote.call(cfg, '/api/member/guard', {'instance': cfg['instance']}).get('held') or []
             rec = {MARK: SCHEMA, 'workload': wl, 'instance': me, 'doing': a.doing or '', 'next': a.next_step or '',
                    'threads': [t for t in a.thread if t], 'notes': a.note or '', 'plan_dir': None, 'released': [],
                    'kept': [{'id': h['id']} for h in held if h.get('id')], 'moves': True}
-            title = f'hand-off from {me[:12]}: next: {_clip(a.next_step or a.doing, 70)}'
+            title = TEXT('title', instance=me[:12], next=_clip(a.next_step or a.doing, 70))
             got = remote.call(cfg, '/api/member/post', {
                 'instance': cfg['instance'], 'kind': 'notice', 'to': wl, 'from': wl, 'title': title,
                 'body': json.dumps(rec, ensure_ascii=False, indent=1), 'type': MARK})
@@ -339,17 +341,16 @@ def remote_main(a):
             if a.json:
                 print(json.dumps(rec, ensure_ascii=False))
             else:
-                kept = ', '.join(e['id'] for e in rec['kept']) or 'none'
-                print(f'{rec["id"]} hand-off posted; your cards go to your successor when this turn ends: {kept}')
+                kept = ', '.join(e['id'] for e in rec['kept']) or TEXT('none')
+                print(TEXT('remote.posted', id=rec["id"], kept=kept))
             return 0
         hid = a.id or cfg.get('handoff')
         if not hid:
-            print(f'handoff: no hand-off for {wl or "this instance"} (the executor names one only for a rotation '
-                  'successor)', file=sys.stderr)
+            print(TEXT('remote.no-hand-off', whose=wl or TEXT('remote.this-instance')), file=sys.stderr)
             return 4
         rec = _remote_rec(remote.fetch(cfg, hid)['item'])
         if rec is None:
-            raise BoardError(f'{hid} is not a hand-off')
+            raise BoardError(TEXT('not-a-hand-off', id=hid))
         if a.cmd == 'show':
             if not a.no_ack:
                 remote.call(cfg, '/api/member/read', {'id': rec['id'], 'instance': cfg['instance']})
@@ -371,7 +372,7 @@ def remote_main(a):
         if a.json:
             print(json.dumps(res))
             return 0
-        print('; '.join(f'{k}: {", ".join(v)}' for k, v in res.items() if v) or 'nothing to reclaim')
+        print('; '.join(f'{k}: {", ".join(v)}' for k, v in res.items() if v) or TEXT('nothing-to-reclaim'))
         for iid in res['claimed']:      # each card as `ab claim` prints it (R7481)
             print('\n' + remote.fetch(cfg, iid)['text'])
         return 0
@@ -398,7 +399,7 @@ def main(argv=None):
         return remote_main(a)
     who = identity.resolve(a.board, a.workload, a.instance)
     if not who['board'] or not who['workload']:
-        print('handoff: need a board and a workload (--board/--as, or an armed plan)', file=sys.stderr)
+        print(TEXT('needs-board'), file=sys.stderr)
         return 2
     from .boardclient import open_board
     b = open_board(who['board'])     # R14784: through the board service, as `ab`
@@ -409,10 +410,10 @@ def main(argv=None):
                                   a.step, a.rules))
             return 0
         if not b.exists():
-            raise BoardError(f'no board at {b.root}')
+            raise BoardError(TEXT('no-board', root=b.root))
         if a.cmd == 'write':
             if not inst:
-                print('handoff: unknown instance id (pass --instance or set AB_INSTANCE)', file=sys.stderr)
+                print(TEXT('needs-instance'), file=sys.stderr)
                 return 2
             b.touch(inst)
             rec = write_handoff(b, wl, inst, a.doing, a.next_step, a.thread, a.note,
@@ -420,12 +421,12 @@ def main(argv=None):
             if a.json:
                 print(json.dumps(rec, ensure_ascii=False))
             else:
-                rel = ', '.join(e['id'] for e in rec['released']) or 'none'
-                print(f'{rec["id"]} hand-off posted; released: {rel}')
+                rel = ', '.join(e['id'] for e in rec['released']) or TEXT('none')
+                print(TEXT('posted', id=rec["id"], released=rel))
             return 0
         rec = get_handoff(b, a.id) if a.id else latest_handoff(b, wl, writer=os.environ.get(PRED_ENV))
         if rec is None:
-            print(f'handoff: no hand-off for {wl}', file=sys.stderr)
+            print(TEXT('no-hand-off', workload=wl), file=sys.stderr)
             return 4
         if a.cmd == 'show':
             if not a.no_ack:
@@ -434,14 +435,14 @@ def main(argv=None):
             return 0
         if a.cmd == 'reclaim':
             if not inst:
-                print('handoff: unknown instance id (pass --instance or set AB_INSTANCE)', file=sys.stderr)
+                print(TEXT('needs-instance'), file=sys.stderr)
                 return 2
             b.touch(inst)
             res = reclaim(b, rec, wl, inst, _dur(a.lease))
             if a.json:
                 print(json.dumps(res))
             else:
-                print('; '.join(f'{k}: {", ".join(v)}' for k, v in res.items() if v) or 'nothing to reclaim')
+                print('; '.join(f'{k}: {", ".join(v)}' for k, v in res.items() if v) or TEXT('nothing-to-reclaim'))
                 if res['claimed']:      # R7481: each card as `ab claim` prints it (Thread so far included)
                     from .itemview import item_lines
                     items = b.fold()
