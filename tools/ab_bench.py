@@ -34,6 +34,11 @@ command stops the run (a fast refusal is no measurement). Only the first post an
               path: nothing moved, a 304) and GET /api/families. Measure before and after close together and
               compare (knowledge ab-command-latency: the R14787 bar, median +100 ms or 1.5x).
 
+--daemon      R16669: what the daemon's tick asks the board service, on a copy served from --src (default this repo's;
+              give an older checkout's src for the before run): per round a note (so the log moved), then the rows
+              changed since (items), settle and the alive/ marks, each timed; --load N threads keep asking `ab show`
+              meanwhile, as workers do. The copy has no alive/ marks unless --marks N writes some.
+
 Tests never assert these times (knowledge: timing-tests-under-full-suite); tests/test_ab_bench.py only checks that
 a round runs.
 """
@@ -101,11 +106,12 @@ def board_size(bdir):
             'snapshot_bytes': os.path.getsize(snap) if os.path.exists(snap) else 0}
 
 
-def start_service(family_dir, timeout_s=60):
+def start_service(family_dir, timeout_s=60, src=None):
     """--via owner: a board service on the copy (served in that child, no launcher) -> the process, once its record
-    names it."""
+    names it. `src`: the brickyard src dir it runs (default this repo's)."""
     rec_path = os.path.join(family_dir, '_runtime', 'boardsvc.json')
-    env = dict(child_env(family_dir, 'ab-bench-svc'), PYTHONPATH=os.path.join(REPO, 'src'), BRICKYARD_LAUNCHER='0')
+    env = dict(child_env(family_dir, 'ab-bench-svc'), PYTHONPATH=src or os.path.join(REPO, 'src'),
+               BRICKYARD_LAUNCHER='0')
     proc = subprocess.Popen([sys.executable, '-m', 'brickyard.boardsvc', '--family-dir', family_dir], env=env,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     end = time.time() + timeout_s
@@ -273,6 +279,56 @@ def scan_bench(source, reps, family='brickyard'):
                      for k, v in times.items()}}
 
 
+def daemon_bench(source, reps, src=None, load=0, marks=90, family='brickyard'):
+    """--daemon (R16669): the daemon's calls on a board service from `src`. -> {name: {median_ms, p90_ms, n}}."""
+    import threading
+    sys.path.insert(0, os.path.join(REPO, 'src'))
+    os.environ.pop('AB_BOARD_TRANSPORT', None)
+    from brickyard.daemon.boardport import watch_port
+    src = os.path.abspath(src or os.path.join(REPO, 'src'))
+    base = tempfile.mkdtemp(prefix='ab_bench_')
+    family_dir = os.path.join(base, family)
+    bdir = copy_board(source, family_dir)
+    os.makedirs(os.path.join(bdir, 'alive'), exist_ok=True)
+    for i in range(marks):
+        with open(os.path.join(bdir, 'alive', f'bench-{i}'), 'w', encoding='utf-8') as fh:
+            fh.write(repr(time.time()))
+    svc = start_service(family_dir, src=src)
+    times = {'note': [], 'items': [], 'settle': [], 'alive': []}
+    stop, threads = threading.Event(), []
+    try:
+        port = watch_port(family_dir)
+        card = port.post('request', family, 'user', 'ab_bench daemon')['id']
+        port.load()
+
+        def ask():
+            mine = watch_port(family_dir)
+            while not stop.is_set():
+                mine.owner_call('view', card)
+        threads = [threading.Thread(target=ask, daemon=True) for _ in range(load)]
+        for t in threads:
+            t.start()
+        for n in range(reps + 1):                    # the first round warms the service: not timed
+            for name, fn in (('note', lambda: port.note(card, f'round {n}', by=family)), ('items', port.load),
+                             ('settle', port.settle), ('alive', port.alive)):
+                t = time.perf_counter()
+                fn()
+                if n:
+                    times[name].append((time.perf_counter() - t) * 1000)
+    finally:
+        stop.set()
+        for t in threads:
+            t.join(30)
+        svc.kill()
+        svc.wait(10)
+        size = board_size(bdir)
+        shutil.rmtree(base, ignore_errors=True)
+    return {'reps': reps, 'src': src, 'load': load, 'marks': marks, 'when': time.strftime('%Y-%m-%d %H:%M'),
+            'machine': machine(), 'board': size,
+            'daemon': {k: {'median_ms': round(median(v)), 'p90_ms': round(percentile(v, 90)), 'n': len(v)}
+                       for k, v in times.items()}}
+
+
 def _free_port():
     import socket
     with socket.socket() as s:
@@ -363,7 +419,10 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--scan', action='store_true', help='R14986: time reconcile\'s whole-board read, files vs service')
     p.add_argument('--console', action='store_true', help='R15248: time the console\'s /api/state on a copy')
-    p.add_argument('--src', help='with --console: the brickyard src dir to serve from (default this repo\'s)')
+    p.add_argument('--daemon', action='store_true', help='R16669: time the daemon\'s calls to a board service')
+    p.add_argument('--load', type=int, default=0, help='with --daemon: threads asking `ab show` meanwhile')
+    p.add_argument('--marks', type=int, default=90, help='with --daemon: alive/ marks on the copy')
+    p.add_argument('--src', help='with --console / --daemon: the brickyard src dir to serve from (default this repo\'s)')
     p.add_argument('--siblings', type=int, default=8, help='with --console: small families beside the copy')
     p.add_argument('--source', default=DEFAULT_SOURCE, help='the board folder to copy (read only)')
     p.add_argument('--reps', type=int, default=15)
@@ -376,10 +435,11 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.via == 'service' and not a.remote_file:
         p.error('--via service needs --remote-file')
-    if a.scan or a.console:
+    if a.scan or a.console or a.daemon:
         res = (console_bench(a.source, a.reps, a.src, a.siblings, a.family) if a.console
+               else daemon_bench(a.source, a.reps, a.src, a.load, a.marks, a.family) if a.daemon
                else scan_bench(a.source, a.reps, a.family))
-        what = 'console' if a.console else 'scan'
+        what = 'console' if a.console else 'daemon' if a.daemon else 'scan'
         print(f"{what} reps={res['reps']} board={res['board']}\nmachine={res['machine']}")
         for k, s in res[what].items():
             print(f"  {k:13} median {s['median_ms']:>5} ms  p90 {s['p90_ms']:>5} ms  (n={s['n']})")

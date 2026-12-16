@@ -219,7 +219,7 @@ class WakeSteps:
         Each question is handled once (registry `orphan_replies`)."""
         if self.dry:
             return
-        parts = Parts()      # R16336: where its seconds go, measured (note_parts), as gate_waits does
+        parts = Parts(getattr(self, 'board', None))      # R16336: where its seconds go (note_parts), as gate_waits does
         try:
             self._orphan_replies(parts)
         finally:

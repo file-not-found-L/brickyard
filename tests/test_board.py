@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -137,6 +138,61 @@ class BoardTests(unittest.TestCase):
             fh.write(json.dumps(dict(kept[0], title='changed')) + '\n' + ''.join(json.dumps(e) + '\n' for e in kept))
         self.assertEqual(b.events_shared(), b.events())
         self.assertEqual(b.events_shared()[0]['title'], 'changed')
+
+    def test_shared_board_folds_as_a_plain_one_and_replays_once(self):
+        """R16669: a `shared` Board (the board service's) gives the same cards as one that reads the files anew,
+        through writes, a lease that runs out with the clock alone, and a compaction; an unchanged log is replayed
+        once for every caller, and what one caller writes on its cards no other sees."""
+        clock = Clock()
+        b, plain = Board(self.dir, clock=clock, shared=True), Board(self.dir, clock=clock)
+
+        def same():
+            self.assertEqual(b.fold(), plain.fold())
+            self.assertEqual(b.events(), plain.events())
+        one = b.post('request', 'x', 'user', 'one', instance='ui')['id']
+        kid = b.post('request', 'x', 'x', 'kid', parent=one, instance='x-1')['id']
+        same()
+        b.claim(one, 'x', 'x-1', lease_s=100)
+        b.wait(one, 'x-1', [f'child:{kid}'], 'later')
+        b.claim(kid, 'x', 'x-2', lease_s=100)
+        same()
+        self.assertEqual(b.fold()[one]['waiting']['pending'], [f'child:{kid} (claimed)'])
+        with mock.patch.object(Board, '_replay', side_effect=AssertionError('replayed again')):
+            mine = b.fold()
+            mine[kid].update(state='gone')
+            mine[one]['waiting']['pending'] = []
+            clock.t += 1000                                    # no event: the lease runs out by the clock
+            got = Board(self.dir, clock=clock, shared=True).fold()
+        self.assertEqual((got[kid]['state'], got[kid]['expired_from']), ('open', 'x'))
+        same()
+        b.touch('x-2')                                         # no event either: the claim is live again
+        self.assertEqual(b.fold()[kid]['state'], 'claimed')
+        same()
+        b.done(kid, 'x-2', 'made')
+        plain.read(one, 'user', instance='ui')                 # another process' write (its own Board)
+        same()
+        clock.t += 10 ** 6
+        self.assertTrue(b.compact(1)['items'])
+        same()
+        b.note(one, 'after the compaction', by='x')
+        same()
+
+    def test_alive_opens_a_mark_again_only_when_it_changed(self):
+        """R16669: an old mark is read once; a changed one, and one written just now, are read again."""
+        clock = Clock()
+        b = Board(self.dir, clock=clock)
+        b.touch('old')
+        path = os.path.join(self.dir, 'alive', 'old')
+        os.utime(path, (1000, 1000))
+        self.assertEqual(b.alive(), {'old': clock.t})
+        with mock.patch('builtins.open', side_effect=AssertionError('opened again')):
+            self.assertEqual(b.alive(), {'old': clock.t})
+        for _ in range(3):                                     # same size, maybe the same time stamp
+            clock.t += 1
+            b.touch('old')
+            self.assertEqual(b.alive(), {'old': clock.t})
+        os.remove(path)
+        self.assertEqual(b.alive(), {})
 
     def test_cancelled_question_releases_after(self):
         """R7525 = A: a card --after a question to the user that gets cancelled starts as if it were answered;

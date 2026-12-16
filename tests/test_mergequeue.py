@@ -1389,7 +1389,13 @@ class MergeSecsClockTest(unittest.TestCase):
             short = core_lib.Parts()
             short.wrap('settle', spend)(0.3)
             core_lib.note_parts(me, 'orphan_replies', short)   # short: neither shown nor logged
-        self.assertEqual(me.part_text, {'gate_waits': 'settle 2.1s'})
+            board = SimpleNamespace(spent={'calls': 4, 'queue': 1.0})
+            asked = core_lib.Parts(board)                      # R16669: what its board service calls cost since
+            board.spent = {'calls': 7, 'queue': 1.0, 'parse': 0.25}
+            asked.wrap('settle', spend)(1.0)
+            core_lib.note_parts(me, 'orphan_replies', asked)
+        self.assertEqual(logged.pop()[1]['svc'], {'calls': 3, 'parse': 0.25})
+        self.assertEqual(me.part_text, {'gate_waits': 'settle 2.1s', 'orphan_replies': 'settle 1.0s'})
         self.assertEqual(logged, [('gate_waits_parts', {'reason': '2.3s: settle 2.1s, families 0.2s',
                                                         'parts': {'settle': 2.1, 'families': 0.2}})])
 

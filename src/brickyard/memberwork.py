@@ -103,7 +103,8 @@ CLOCK = threading.local()   # R14985: .board = the in-process transport's Board 
 
 
 def _board(fdir):
-    return Board(os.path.join(fdir, '_board'), clock=getattr(CLOCK, 'board', None))
+    """R16669: a shared Board (board.Board): one parse and one replay of the log serve every call."""
+    return Board(os.path.join(fdir, '_board'), clock=getattr(CLOCK, 'board', None), shared=True)
 
 
 def version():
@@ -1349,6 +1350,20 @@ MACHINE_PATH = '/api/member/machine'
 # R16747: what a member's executor may call, and what their device may (with the view, boardsvc's)
 EXECUTOR_CALLS = frozenset(ROUTES) - {'/api/member/call', '/api/member/watch', MACHINE_PATH} | {VERSION_PATH}
 MEMBER_CALLS = frozenset({VERSION_PATH, '/api/member/watch', MACHINE_PATH})
+
+
+# R16669: the calls that only read the board: the service answers them without the family lock (boardsvc.answer), so
+# a read never waits behind a write or another read. A read is whole without it: the log is append-only, a torn
+# last line is skipped and the events are read before the snapshot (Board.compact's order). `inbox` moves a cursor,
+# `check_restarts` may resolve a wait: not here.
+READ_PATHS = frozenset(('/api/member/items', '/api/member/list', '/api/member/guard'))
+READ_METHODS = frozenset(('alive', 'fold', 'view', 'select', 'last_seq', 'exists', 'scan', 'guard',
+                          'archived_events', 'board_records'))
+
+
+def only_reads(path, body):
+    return path in READ_PATHS or (path == '/api/member/call' and isinstance(body.get('method'), str)
+                                  and body['method'] in READ_METHODS)
 
 
 def handle(path, fdir, member, body):

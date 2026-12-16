@@ -24,6 +24,9 @@ Every POST needs X-AB-UI: 1, as the console's (a browser page cannot send it cro
 Writes: under a per-family lock in this process, and the board's own file lock (board.lock, Board.append) across
 processes, so the console, the daemon's global work (merge train, compaction, Cooperate, approvals, plan upkeep)
 and this service write side by side as before (they still open the board files themselves until step three).
+Reads (memberwork.only_reads) take no lock (R16669). Each log line is parsed once and an unchanged board is replayed
+once for all calls (Board `shared`). An owner's reply carries `took`, the seconds it spent here (Service.timed); the
+daemon logs them with its slow steps (daemon/boardport.RemoteBoard.spent, core_lib.note_parts).
 
 Start and restart (launcher.py): the serving process is a launcher's child; it exits launcher.RESTART when the code
 it loaded changed (code_newer, looked at every CODE_LOOK_S), and the launcher starts it again on the new code. The
@@ -37,10 +40,11 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import callers, hostrun, members, memberwork, reqroute
+from . import board as board_mod, callers, hostrun, members, memberwork, reqroute
 from .board_base import BoardError, Worker
 
 from .boardview import TOOK_HEADER, VIEW_PATH, Views   # noqa: E402  R14993: the console's board views
@@ -135,9 +139,11 @@ def who(fdir, token, route, path=VIEW_PATH, body=None):
 
 def answer(path, fdir, member, body, lock, family=None):
     """One /api/member/* call -> its reply (dict, `ok` not set). The held calls (cards, items) take `lock` per look
-    and hold none while they wait; the rest run under it."""
+    and hold none while they wait; a call that only reads takes none (R16669); the rest run under it."""
     if path not in memberwork.MEMBER_CALLS:     # R14501: a member's executor reached the board (those, their console)
         members.note_seen(fdir, member)
+    if memberwork.only_reads(path, body):
+        lock = nullcontext()
     if path == '/api/member/cards':         # R10318: may hold
         return memberwork.held_cards(fdir, member, body, lock, family=family)
     if path == '/api/member/items':          # R14518: may hold
@@ -147,6 +153,15 @@ def answer(path, fdir, member, body, lock, family=None):
         return memberwork.held_watch(fdir, member, body)
     with lock:
         return memberwork.handle(path, fdir, member, body)
+
+
+@contextmanager
+def _queued(lock, secs):
+    """`lock` held, the seconds waited for it added to secs['queue'] (R16669)."""
+    t = time.perf_counter()
+    with lock:
+        secs['queue'] = secs.get('queue', 0.0) + time.perf_counter() - t
+        yield
 
 
 def jsonable(v):
@@ -191,7 +206,7 @@ class Service:
         if path != '/api/member/call':
             raise members.MemberError('this token answers only `ab` calls', 403)
         memberwork.check_api(body)
-        with self.lock(fdir):
+        with nullcontext() if memberwork.only_reads(path, body) else self.lock(fdir):     # R16669: as answer()
             return hostrun.call(memberwork._board(fdir), cred, body.get('method'), body.get('args') or [],
                                 body.get('kwargs') or {})
 
@@ -220,8 +235,7 @@ class Service:
                 if res.get('unchanged'):
                     return 304, {'etag': res['etag'], 'took': res.get('took')}
                 return 200, dict(jsonable(res), ok=True)
-            res = answer(path, fdir, member, body, self.lock(fdir), family=family)
-            return 200, dict(jsonable(res), ok=True)
+            return 200, self.timed(path, fdir, member, body, family)
         except members.MemberError as e:
             return e.http, {'error': str(e)}
         except BoardError as e:
@@ -231,6 +245,23 @@ class Service:
         except Exception as e:                   # never kill the service over one request
             print(f'boardsvc: {path}: {e!r}', file=sys.stderr, flush=True)
             return 500, {'error': f'{type(e).__name__}: {e}'}
+
+    def timed(self, path, fdir, member, body, family):
+        """One call's reply; the owner's also says where its time went (R16669): `took` {total, queue (the family
+        lock), parse (new log lines), snapshot (snapshot.json read again), fold (the replay, or the wait for another
+        call's), alive, render (board.md, its own parse / fold / alive counted in those too)}. A held call (hold_s)
+        waits on purpose: none."""
+        if not memberwork.is_owner(member) or body.get('hold_s'):
+            return dict(jsonable(answer(path, fdir, member, body, self.lock(fdir), family=family)), ok=True)
+        secs, t = {}, time.perf_counter()
+        board_mod.SPENT.secs = secs
+        try:
+            lock = self.lock(fdir) if path == '/api/member/cards' else _queued(self.lock(fdir), secs)
+            res = jsonable(answer(path, fdir, member, body, lock, family=family))
+        finally:
+            board_mod.SPENT.secs = None
+        secs['total'] = time.perf_counter() - t
+        return dict(res, ok=True, took={k: round(v, 4) for k, v in secs.items()})
 
 
 def make_handler(svc):

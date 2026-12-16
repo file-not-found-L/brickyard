@@ -42,6 +42,7 @@ RESYNC_S or after a compaction. No service: boardclient.ServiceError, and the ti
 never a fall back to the board files."""
 import json
 import os
+import time
 
 from ..board import Board, BoardError, Conflict, gates_met, plan_rechecks
 from ..board_base import machine_of
@@ -106,9 +107,20 @@ class RemoteBoard:
         self._mine = set()      # instances claimed through this port (before the registry records them)
         self.with_events = with_events     # R14985: False = rows only (a head-thread plan reads no events)
         self.synced_t = None    # R14985: when this port last read the whole board (since 0): resynced RESYNC_S on
+        # R16669: what this port's calls cost so far: calls, wall (seconds here), and the service's own account of
+        # them (boardsvc.Service.timed: total, queue, parse, fold, ...); core_lib.Parts takes the difference
+        self.spent = {}
 
     # ---------- transport
     def call(self, path, body=None):
+        t = time.monotonic()
+        got = self._ask(path, body)
+        took = got.pop('took', None) if self.owner and isinstance(got, dict) else None
+        for k, v in dict(took if isinstance(took, dict) else {}, calls=1, wall=time.monotonic() - t).items():
+            self.spent[k] = self.spent.get(k, 0) + v
+        return got
+
+    def _ask(self, path, body=None):
         from ..remote import RemoteError, call
         from ..boardclient import ServiceError
         try:

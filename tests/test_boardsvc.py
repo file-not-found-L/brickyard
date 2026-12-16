@@ -166,6 +166,35 @@ class BoardServiceTest(ServerBase):
         self.assertEqual(post(self.svc, '/api/member/list', {}, {'Authorization': 'Bearer abo_x'})[0], 401)
         self.assertEqual(post(self.svc, '/api/member/list', {}, dict(self.owner, **{'X-AB-UI': '0'}))[0], 403)
 
+    def test_reads_take_no_lock_and_the_owners_reply_says_where_its_time_went(self):
+        """R16669: a call that only reads is answered while a write holds the family lock; the owner's reply carries
+        `took`, which the daemon's port adds up (spent) and keeps out of what it returns; a member's has none."""
+        from brickyard import hostrun
+        from brickyard.daemon.boardport import RemoteBoard
+        with open(hostrun.issue(self.fdir, 'w1', 'alice', 'scripts'), encoding='utf-8') as fh:
+            run = 'Bearer ' + json.load(fh)['token']
+        self.board.post('request', 'scripts', 'user', 'one')
+        svc = boardsvc.Service(self.fdir, families=lambda: [])
+
+        def call(path, body, token=self.owner['Authorization']):
+            code, res = svc.call(path, {'X-AB-UI': '1', 'Authorization': token}, json.dumps(dict(body, api=API)).encode())
+            self.assertEqual(code, 200, res)
+            return res
+        with svc.lock(self.fdir):                    # a write under way: a read that queued would hang here
+            for method in ('alive', 'fold', 'last_seq', 'exists'):
+                call('/api/member/call', {'method': method})
+            got = call('/api/member/items', {})
+            self.assertNotIn('took', call('/api/member/items', {}, self.box['Authorization']))
+            call('/api/member/call', {'method': 'fold'}, run)      # an instance run for a member (R16744) too
+        self.assertEqual(len(got['items']), 1)
+        self.assertLessEqual({'total', 'parse', 'fold', 'alive'}, set(got['took']))
+        self.assertNotIn('queue', got['took'])
+        port = RemoteBoard({'member': members.OWNER}, time.time, call=call)
+        port.settle()
+        self.assertEqual(port.spent['calls'], 1)
+        self.assertLessEqual({'wall', 'total', 'queue', 'parse', 'fold'}, set(port.spent))
+        self.assertNotIn('took', port.call('/api/member/items', {}))
+
     def test_console_reads_the_board_through_the_service_views(self):
         """R14993: the console's board views come from the service (POST /api/member/view): the owner's whole,
         a member's cut to the memberview whitelist, 304 while unchanged; the console itself (real HTTP transport)

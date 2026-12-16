@@ -15,11 +15,21 @@ PART_LOG = 1.0    # R16336: a step at least this long logs its parts (`<step>_pa
 class Parts:
     """R16336: seconds per named part of one tick step, measured instead of guessed (R15722 and R15933 each
     guessed where gate_waits spent its 1-5 s and the figure did not move). Parts may nest (a gate's count runs
-    inside resolve_gates): each is the time spent inside it, so nested ones are not to be added up."""
+    inside resolve_gates): each is the time spent inside it, so nested ones are not to be added up.
+    `board` (R16669): the step's board port; service() is what its calls cost since."""
 
-    def __init__(self):
+    def __init__(self, board=None):
         self.secs = {}
         self.t0 = time.monotonic()
+        self.board = board
+        self.spent0 = self._spent()
+
+    def _spent(self):
+        got = getattr(self.board, 'spent', None)
+        return dict(got) if isinstance(got, dict) else {}
+
+    def service(self):
+        return {k: round(v - self.spent0.get(k, 0), 2) for k, v in self._spent().items() if v != self.spent0.get(k, 0)}
 
     @contextmanager
     def part(self, name):
@@ -48,15 +58,17 @@ class Parts:
 def note_parts(tick, step, parts):
     """R16336: hand a step's Parts on: its parts of PART_SHOW s or more to the slow-tick line (tick.part_text, read
     by `run` through core.LAST_PHASES), and, when the whole step took PART_LOG s or more, a `<step>_parts` log
-    record with every part (also in ticks shorter than the slow-tick threshold, where most of these seconds are)."""
+    record with every part (also in ticks shorter than the slow-tick threshold, where most of these seconds are).
+    R16669: `svc` in it = what the step's board service calls cost (boardport.RemoteBoard.spent)."""
     total = parts.total()
     shown = parts.text(PART_SHOW)
     keep = getattr(tick, 'part_text', None)
     if shown and isinstance(keep, dict):
         keep[step] = shown
     if total >= PART_LOG:
+        svc = parts.service()
         tick.log(f'{step}_parts', reason=f'{total:.1f}s: ' + (parts.text() or '-'),
-                 parts={k: round(v, 2) for k, v in parts.secs.items()})
+                 parts={k: round(v, 2) for k, v in parts.secs.items()}, **({'svc': svc} if svc else {}))
 
 ACTUATED_KINDS = ('start', 'scale', 'pause', 'stale')   # R13913: `unblock` is notify (backlog scale takes it)
 MAX_FAILS = 3

@@ -197,7 +197,7 @@ class WaitSteps:
             data['gate_waits_t'] = self.now          # R14987: the next count over other families (clocks.COUNT_EVERY)
         # R16336: where its seconds go, measured (note_parts): the top-level parts (families, resolve_gates, settle,
         # fire_rechecks) and, inside them, the action log reads, each count: source, measure and own_start
-        parts = Parts()
+        parts = Parts(getattr(self, 'board', None))
         try:
             WaitSteps._gate_waits(self, parts)      # (tests run the step on a stand-in tick)
         finally:

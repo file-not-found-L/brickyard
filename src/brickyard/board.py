@@ -30,6 +30,8 @@ parent cannot be done while a child is live.
 import json
 import os
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime
 
 from . import wakeup
@@ -51,6 +53,25 @@ from . import board_repair as repair
 _LOG_SHARED = {}          # R15797: normcase(board.jsonl) -> (st_ino, bytes consumed, last bytes before that, events)
 _LOG_SHARED_LOCK = threading.Lock()
 _TAIL_CHECK = 64
+_CORES = {}               # R16669: normcase(board.jsonl) -> (events, snapshot, (cards, last_act)): Board._shared_core
+_NO_SNAP = {'last_seq': 0, 'items': {}}     # a board without a snapshot: one object, so _shared_core sees it unchanged
+_CORE_LOCKS = {}          # normcase(board.jsonl) -> the lock its core is built under
+_ALIVE_SEEN = {}          # R16669: normcase(alive dir) -> {name: (mtime_ns, size, value)}: Board.alive
+ALIVE_SETTLED_NS = 2 * 10 ** 9     # a mark written this recently is read again: its next write may carry the same stamp
+SPENT = threading.local() # R16669: .secs = a dict this thread's board reads add their seconds to (boardsvc), or unset
+
+
+@contextmanager
+def _spent(name):
+    secs = getattr(SPENT, 'secs', None)
+    if secs is None:
+        yield
+        return
+    t = time.perf_counter()
+    try:
+        yield
+    finally:
+        secs[name] = secs.get(name, 0.0) + time.perf_counter() - t
 
 
 def _parse_lines(chunks):
@@ -70,7 +91,8 @@ def read_log_shared(log):
     process: a call reads only the bytes appended since the last one. The log is append-only; compact() replaces
     the file (atomic_write: a new st_ino), and the bytes just before the part already read are compared too, so
     a rewritten log is read again whole. A last line without its newline yet is parsed for this answer but read
-    again next time. -> a list shared with later callers (and its events): read only."""
+    again next time. -> a list shared with later callers (and its events): read only; the same list object while
+    nothing was appended (Board._shared_core goes by that)."""
     try:
         st = os.stat(log)
     except OSError:
@@ -90,6 +112,8 @@ def read_log_shared(log):
                 data = fh.read()
         except OSError:
             return []
+        if start and not data:
+            return base
         cut = data.rfind(b'\n') + 1          # the complete lines; a half last line is read again next time
         evs = base + _parse_lines(data[:cut].split(b'\n'))
         if cut:
@@ -171,8 +195,15 @@ def _refuse_handed_off(items, instance, item_id):
 
 
 class Board:
-    def __init__(self, root, clock=None):
+    """`shared` (R16669; the board service's boards, memberwork._board and boardview.open_board): events() parses
+    each log line once per process and fold() replays an unchanged log once for all callers. What they return is
+    then shared: a caller may write a card's own keys (each fold gives new card dicts) but nothing inside its
+    values (its lists, its notes), nor the events."""
+    shared = False
+
+    def __init__(self, root, clock=None, shared=False):
         self.root = os.path.abspath(root)
+        self.shared = shared
         self.clock = clock or _clock
         self.log = os.path.join(self.root, 'board.jsonl')
         self.lockfile = os.path.join(self.root, 'board.lock')
@@ -191,6 +222,9 @@ class Board:
         return os.path.isfile(self.log)
 
     def events(self):
+        if self.shared:
+            with _spent('parse'):
+                return self.events_shared()
         if not os.path.exists(self.log):
             return []
         out = []
@@ -218,16 +252,17 @@ class Board:
         try:
             st = os.stat(self.snapfile)
         except OSError:
-            return {'last_seq': 0, 'items': {}}
+            return _NO_SNAP
         key = (st.st_mtime_ns, st.st_size, st.st_ino)   # ino: atomic_write's replace gives a new file
         hit = _SNAP_CACHE.get(self.snapfile)
         if hit and hit[0] == key:
             return hit[1]
         try:
-            with open(self.snapfile, encoding='utf-8') as fh:
-                snap = json.load(fh)
+            with _spent('snapshot'):
+                with open(self.snapfile, encoding='utf-8') as fh:
+                    snap = json.load(fh)
         except (OSError, ValueError):
-            return {'last_seq': 0, 'items': {}}
+            return _NO_SNAP
         snap.setdefault('last_seq', 0)
         snap.setdefault('items', {})
         _SNAP_CACHE[self.snapfile] = (key, snap)
@@ -247,17 +282,37 @@ class Board:
         return sorted(out, key=lambda e: e['seq'])
 
     def alive(self):
+        """-> {instance: last seen}. R16669: a mark is opened again only when its time or size changed (about 90
+        small files a fold, 0.1 s): the listing carries both. One written under ALIVE_SETTLED_NS ago is not kept."""
+        with _spent('alive'):
+            return self._read_alive()
+
+    def _read_alive(self):
         d = os.path.join(self.root, 'alive')
-        out = {}
-        if os.path.isdir(d):
-            for name in os.listdir(d):
-                if name == OLD_DIR:
+        key = os.path.normcase(d)
+        old, seen, out = _ALIVE_SEEN.get(key) or {}, {}, {}
+        try:
+            with os.scandir(d) as entries:
+                marks = [e for e in entries if e.name != OLD_DIR]
+        except OSError:
+            return out
+        settled = time.time_ns() - ALIVE_SETTLED_NS
+        for e in marks:
+            try:
+                st = e.stat()
+                hit = old.get(e.name)
+                if hit and hit[:2] == (st.st_mtime_ns, st.st_size):
+                    out[e.name] = hit[2]
+                    seen[e.name] = hit
                     continue
-                try:
-                    with open(os.path.join(d, name), encoding='utf-8') as fh:
-                        out[name] = float(fh.read().strip() or 0)
-                except (OSError, ValueError):
-                    pass
+                with open(e.path, encoding='utf-8') as fh:
+                    v = float(fh.read().strip() or 0)
+            except (OSError, ValueError):
+                continue
+            out[e.name] = v
+            if st.st_mtime_ns < settled:
+                seen[e.name] = (st.st_mtime_ns, st.st_size, v)
+        _ALIVE_SEEN[key] = seen
         return out
 
     def retire_alive(self, older_than, keep=()):
@@ -295,8 +350,47 @@ class Board:
         events = self.events() if events is None else events     # read before the snapshot: see compact()
         now = self.clock() if now is None else now
         alive = self.alive()
+        snap = self.snapshot()
+        if self.shared:
+            core, last_act = self._shared_core(events, snap)
+            items = {k: dict(it) for k, it in core.items()}      # what is written below stays this call's own
+            for it in items.values():
+                if it['waiting']:
+                    it['waiting'] = dict(it['waiting'])
+        else:
+            items, last_act = self._replay(events, snap['items'])
+        for it in items.values():
+            if it['waiting']:
+                it['waiting']['pending'] = pending_waits(items, it)
+            if it['state'] == 'claimed' and not it['waiting']:   # a waiting item does not lapse
+                seen = max(it['claim_t'], last_act.get(it['instance'], 0), alive.get(_safe(it['instance'] or ''), 0))
+                it['lease_until'] = seen + it['lease_s']
+                if it['lease_until'] < now:
+                    it['state'] = 'open'
+                    it['expired_from'] = it['by']
+                    it.update(by=None, instance=None, queued_t=it['lease_until'])
+        return items
+
+    def _shared_core(self, events, snap):
+        """R16669: _replay of `events` over `snap`, done once while both are the same objects (read_log_shared and
+        snapshot() give the same ones while the files do not change); callers asking meanwhile wait for that one
+        replay instead of each doing it. Nothing in it moves with the clock or alive/ (fold adds that per call).
+        Never written to after it is made."""
+        key = os.path.normcase(self.log)
+        with _spent('fold'):
+            with _CORE_LOCKS.setdefault(key, threading.Lock()):
+                hit = _CORES.get(key)
+                if hit and hit[0] is events and hit[1] is snap:
+                    return hit[2]
+                core = self._replay(events, snap['items'])
+                _CORES[key] = (events, snap, core)
+                return core
+
+    @staticmethod
+    def _replay(events, snap):
+        """The events over the snapshot's cards `snap` -> (cards, {instance: time of its last event}): the part of
+        fold that depends on the files only."""
         last_act = {}
-        snap = self.snapshot()['items']
         items = {k: dict(v, children=[]) for k, v in snap.items()}   # shallow; deep-copied on first event
         owned = set()
 
@@ -524,17 +618,7 @@ class Board:
             par = items.get(it.get('parent'))
             if par is not None:
                 par['children'].append(it['id'])
-        for it in items.values():
-            if it['waiting']:
-                it['waiting']['pending'] = pending_waits(items, it)
-            if it['state'] == 'claimed' and not it['waiting']:   # a waiting item does not lapse
-                seen = max(it['claim_t'], last_act.get(it['instance'], 0), alive.get(_safe(it['instance'] or ''), 0))
-                it['lease_until'] = seen + it['lease_s']
-                if it['lease_until'] < now:
-                    it['state'] = 'open'
-                    it['expired_from'] = it['by']
-                    it.update(by=None, instance=None, queued_t=it['lease_until'])
-        return items
+        return items, last_act
 
     # ---------- writes ----------
     def append(self, event, check=None):
@@ -561,7 +645,9 @@ class Board:
                 os.fsync(fh.fileno())
             try:
                 from .view import render_md
-                render_md(self, evs + [ev], now)
+                # shared: the log's own list with this event read back, so this replay also serves the next caller
+                with _spent('render'):
+                    render_md(self, self.events() if self.shared else evs + [ev], now)
             except Exception:
                 pass  # the view is a convenience; never fail a write over it
             if ev['op'] in POKE_OPS:
@@ -1686,7 +1772,7 @@ class Board:
                 return
             who = 'user' if owner else by
             self.append({'op': 'read', 'id': pid, 'by': who, 'instance': AUTO})
-            par['readers'].append(who)
+            par['readers'] = par['readers'] + [who]
             pid = par.get('parent')
 
     # ---------- compaction (R1024) ----------

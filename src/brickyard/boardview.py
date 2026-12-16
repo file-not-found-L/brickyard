@@ -51,7 +51,7 @@ def open_board(fdir):
     """The board files of family `fdir`, for the service's own Snapshot (the console never calls this)."""
     from .board import Board
     from .control.common import paths
-    return Board(paths(fdir)['board'])
+    return Board(paths(fdir)['board'], shared=True)
 
 
 def read_proposals(fdir):

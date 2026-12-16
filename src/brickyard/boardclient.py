@@ -162,9 +162,10 @@ def call_at(root, at, method, args=(), kwargs=None):
         from . import hostrun
         from .board import Board
         cred = hostrun.current(family_dir(root))
+        b = Board(root, shared=True)
         if cred:
-            return _wire(hostrun.call(Board(root), cred, method, _wire(list(args)), _wire(kwargs)))
-        return _wire(memberwork.board_call(Board(root), method, _wire(list(args)), _wire(kwargs), at=at))
+            return _wire(hostrun.call(b, cred, method, _wire(list(args)), _wire(kwargs)))
+        return _wire(memberwork.board_call(b, method, _wire(list(args)), _wire(kwargs), at=at))
     body = {'method': method, 'args': _wire(list(args)), 'kwargs': _wire(kwargs)}
     if at is not None:
         body['at'] = float(at)
