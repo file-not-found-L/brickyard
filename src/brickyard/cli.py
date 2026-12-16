@@ -27,13 +27,12 @@ from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError,
                     is_discuss, waiting_on)
 from .board_waits import _holds_card
 from .plans import plan_id
+from .prompttext import texts
 from .thread_context import (acceptance_problem, checked_frame, checklist_missing, early_todos, files_missing,
                              plan_frame)
 
-REWRITE_HELP = ('R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); '
-                'the fields file then holds only what is new and the board puts the given text in front. Pass '
-                '--rewrite when the conclusion itself changed: the file is then the whole result and replaces the '
-                'given text')
+TEXT = texts(__file__)
+REWRITE_HELP = TEXT('help.rewrite')
 
 
 def _nearest_note(plan_dir, it, result):
@@ -60,7 +59,7 @@ def _duration(s):
     try:
         return _dur(s)
     except ValueError:
-        raise BoardError(f'bad duration {s!r} (use e.g. 5m, 40m, 2h)') from None
+        raise BoardError(TEXT('bad-duration', given=f'{s!r}')) from None
 
 
 def _subcommand_at(argv):
@@ -81,9 +80,7 @@ def _field_args(s):
     """R9109-2: the result as one JSON file of fields (--fields-file, result_schema.json). R9299: the old form,
     one option per field (--result, --conclusion, --basis, ...), is gone: no done / wait event handed in that way
     came after the fields file went live (R9789 counted 75)."""
-    s.add_argument('--fields-file', metavar='PATH', help='R9109-2 (required): the result as one JSON object '
-                   'of fields (conclusion, explain, basis, checklist, dropped, changes, recheck, knowledge; the '
-                   'brief\'s "Handing in the result" and result_schema.json say what goes in each)')
+    s.add_argument('--fields-file', metavar='PATH', help=TEXT('help.fields-file'))
 
 
 def _field_refusal(b, cmd, field, why):
@@ -95,7 +92,7 @@ def _field_refusal(b, cmd, field, why):
     values = {'ab': 'ab'}
     if field == 'knowledge':
         values['knowledge-pointer'] = write_pointer(plan, os.environ.get('AB_PLAN_LINT') or None)
-    return BoardError(f'not {cmd}: {why}\nThis field: {actionrules.field_text(field, values)}')
+    return BoardError(TEXT('refused.field', cmd=cmd, why=why, field=actionrules.field_text(field, values)))
 
 
 def _read_fields_file(b, a):
@@ -105,20 +102,20 @@ def _read_fields_file(b, a):
     from . import causegate, result_schema
     from .board_text import norm_fields
     if not a.fields_file:      # checked here, not by argparse: an old --result is then named as unknown first
-        raise BoardError(f'not {a.cmd}: --fields-file <path> is required (the result as one JSON file, R9109-2)')
+        raise BoardError(TEXT('fields.required', cmd=a.cmd))
     try:
         data = result_schema.read(a.fields_file)
     except ValueError as e:
-        raise BoardError(f'not {a.cmd}: --fields-file: {e}') from None
+        raise BoardError(TEXT('fields.unreadable', cmd=a.cmd, why=e)) from None
     bad = result_schema.validate(data)
     if bad:
         path, why = bad[0]
         top = re.match(r'[a-z]+', path)
-        more = f' ({len(bad) - 1} more: ' + ', '.join(p for p, _ in bad[1:6]) + ')' if len(bad) > 1 else ''
+        more = TEXT('fields.more', n=len(bad) - 1, paths=', '.join(p for p, _ in bad[1:6])) if len(bad) > 1 else ''
         msg = f'{path} {why}{more} (R9109-2).'
         if top and top.group(0) in result_schema.keys():
             raise _field_refusal(b, a.cmd, top.group(0), msg)
-        raise BoardError(f'not {a.cmd}: {msg}')
+        raise BoardError(TEXT('refused', cmd=a.cmd, why=msg))
     f = norm_fields(data)
     for k in ('conclusion', 'explain', 'changes', 'recheck', 'knowledge'):
         f[k] = f[k].strip()
@@ -138,60 +135,47 @@ def _read_fields_file(b, a):
 
 
 def _parser():
-    p = argparse.ArgumentParser(prog='ab', description='Work board addressed to workload names.')
-    p.add_argument('--board', help='board directory (default: $AB_BOARD or derived from the plan dir)')
-    p.add_argument('--as', dest='workload', help='my workload name (default: $AB_WORKLOAD or plan dir)')
-    p.add_argument('--instance', help='my instance id (default: $AB_INSTANCE or config instance_env)')
-    p.add_argument('--json', action='store_true', help='machine-readable output')
+    p = argparse.ArgumentParser(prog='ab', description=TEXT('help'))
+    p.add_argument('--board', help=TEXT('help.board'))
+    p.add_argument('--as', dest='workload', help=TEXT('help.as'))
+    p.add_argument('--instance', help=TEXT('help.instance'))
+    p.add_argument('--json', action='store_true', help=TEXT('help.json'))
     sub = p.add_subparsers(dest='cmd', required=True)
 
-    s = sub.add_parser('init', help='create the board directory')
+    s = sub.add_parser('init', help=TEXT('help.init'))
     s = sub.add_parser('whoami')
-    s = sub.add_parser('post', help='post an item to a workload (or * for all)')
+    s = sub.add_parser('post', help=TEXT('help.post'))
     s.add_argument('--to', required=True)
     # R3954: the old word `change` is accepted here only so Board.post can say what it was renamed to
     s.add_argument('--kind', default='request', choices=list(KINDS) + list(OLD_KINDS), metavar='{' + ','.join(KINDS) + '}',
-                   help='request / incident = work someone does (the daemon starts a worker); changed = FYI that '
-                        'you already changed something; decision / report / notice = FYI; FYI kinds are never worked')
+                   help=TEXT('help.post.kind'))
     s.add_argument('--title', required=True)
     s.add_argument('--body', default='')
     s.add_argument('--body-file')
-    s.add_argument('--after', default='', help='comma-separated ids this depends on')
-    s.add_argument('--touches', metavar='PATHS',
-                   help='R13205: the repo files this card will change, comma-separated (`-`: no code); default: '
-                        'the code paths its title and body name. A live card of the same workload that changes '
-                        'one of them takes this one in (not started yet) or holds it until it lands (started, '
-                        'or of another plan)')
+    s.add_argument('--after', default='', help=TEXT('help.post.after'))
+    s.add_argument('--touches', metavar='PATHS', help=TEXT('help.post.touches'))
     s.add_argument('--ref', action='append', default=[])
     s.add_argument('--urgent', action='store_true', help=argparse.SUPPRESS)   # R885: accepted, ignored (old briefs)
-    s.add_argument('--wait', action='store_true',
-                   help='its done is told to you if you still run then; to pause your card until it is done: '
-                        '`ab wait <your card> --on after:<its id>`')
-    s.add_argument('--type', help='item type, used by the router to pick a handler script')
+    s.add_argument('--wait', action='store_true', help=TEXT('help.post.wait'))
+    s.add_argument('--type', help=TEXT('help.post.type'))
     s.add_argument('--option', action='append', default=[], metavar='KEY|label|description',
-                   help='an answer choice for a question to the user (repeat; the console shows buttons)')
-    s.add_argument('--recommend', metavar='KEY', help='the recommended option key')
-    s.add_argument('--needs-changes', action='store_true',
-                   help='R14079: a question to the user whose every answer means changing code: the console marks '
-                        'its answer box "tick Allow changes" (an answer without the tick authorizes nothing)')
-    s.add_argument('--ask-owner', action='store_true',
-                   help='R16744: on a member\'s card worked by this computer: the question is the owner\'s to answer '
-                        '(a permission, money, this computer), not the member\'s')
-    s.add_argument('--parent', metavar='ID', help='the item this one is handed on or split from: the parent stays '
-                   'in Active until this is done and shows its result')
-    s.add_argument('--origin', metavar='ID', help='posting on another family\'s board: the card on your own '
-                   'board that gets this one\'s result as a note when it closes (default: the one you hold)')
+                   help=TEXT('help.post.option'))
+    s.add_argument('--recommend', metavar='KEY', help=TEXT('help.post.recommend'))
+    s.add_argument('--needs-changes', action='store_true', help=TEXT('help.post.needs-changes'))
+    s.add_argument('--ask-owner', action='store_true', help=TEXT('help.post.ask-owner'))
+    s.add_argument('--parent', metavar='ID', help=TEXT('help.post.parent'))
+    s.add_argument('--origin', metavar='ID', help=TEXT('help.post.origin'))
     s = sub.add_parser('list')
-    s.add_argument('--mine', action='store_true', help='only items addressed to me')
+    s.add_argument('--mine', action='store_true', help=TEXT('help.list.mine'))
     s.add_argument('--state', default='live', choices=['live', 'open', 'claimed', 'done', 'cancelled', 'all'])
     s.add_argument('--kind', choices=list(KINDS) + list(OLD_KINDS), metavar='{' + ','.join(KINDS) + '}')
-    s.add_argument('--type', help='only items of this type (e.g. unblock)')
+    s.add_argument('--type', help=TEXT('help.list.type'))
     s = sub.add_parser('show')
     s.add_argument('id')
     s = sub.add_parser('claim')
     s.add_argument('id')
-    s.add_argument('--lease', default=str(DEFAULT_LEASE_S), help='e.g. 30m, 4h (default 4h)')
-    s.add_argument('--steal', action='store_true', help='CAS against claimed instead of open (lease-expired takeover is automatic)')
+    s.add_argument('--lease', default=str(DEFAULT_LEASE_S), help=TEXT('help.claim.lease'))
+    s.add_argument('--steal', action='store_true', help=TEXT('help.claim.steal'))
     for name in ('renew', 'release'):
         s = sub.add_parser(name)
         s.add_argument('id')
@@ -202,132 +186,86 @@ def _parser():
     # accepted, and ignored, since briefs name it for a question-and-answer card
     s.add_argument('--qa', action='store_true', help=argparse.SUPPRESS)
     s.add_argument('--force', action='store_true')
-    s.add_argument('--no-autocommit', action='store_true',
-                   help="leave uncommitted changes alone (they aren't this task's); its commits are still recorded")
+    s.add_argument('--no-autocommit', action='store_true', help=TEXT('help.done.no-autocommit'))
     s.add_argument('--rewrite', action='store_true', help=REWRITE_HELP)
-    s.add_argument('--after-merge', default='', metavar='STEP',
-                   help='R8198: a step that can run only once your branch is merged (rebuild and replace an exe, '
-                   'publish): the card shows "delivered, awaiting merge" and, when the merge queue lands the '
-                   'branch, the board posts STEP as a new card under it for a fresh instance')
-    s = sub.add_parser('wait', help='keep a claimed item in Active: handed on, half done, or merged but waiting '
-                       'for a restart; the board marks it done when nothing it waits on is pending')
+    s.add_argument('--after-merge', default='', metavar='STEP', help=TEXT('help.done.after-merge'))
+    s = sub.add_parser('wait', help=TEXT('help.wait'))
     s.add_argument('id')
-    s.add_argument('--on', action='append', required=True, metavar='WHAT',
-                   help='restart:daemon | restart:console | child:<id> | after:<id> | merges:<n> | '
-                        'count:board|actions:<n> | proc:<pid> | children | user (repeatable, or comma-separated). merges:<n> '
-                        'is a recheck: it counts from your own branch\'s merge when it has one still to land '
-                        '(R2577); a step after the merge is `ab done --after-merge` (R8198)')
-    s.add_argument('--count-pattern', metavar='REGEX',
-                   help='with --on count:<board|actions>:<n> (R2323): the regex a record must match to count. '
-                   'board = title/body/result of board events after the wait; actions = each _runtime/actions.jsonl '
-                   'line (as JSON) after the wait. Needs --deadline. The card closes (done) as soon as nothing else '
-                   'is pending; once n match (or at the deadline) the daemon posts a new card for a fresh instance '
-                   'to judge the data (R2388)')
+    s.add_argument('--on', action='append', required=True, metavar='WHAT', help=TEXT('help.wait.on'))
+    s.add_argument('--count-pattern', metavar='REGEX', help=TEXT('help.wait.count-pattern'))
     _field_args(s)
     s.add_argument('--rewrite', action='store_true', help=REWRITE_HELP)
-    s.add_argument('--commit', help='the merged commit(s) that take effect at the restart')
-    s.add_argument('--deadline', help='how long to wait at most, e.g. 24h, 30m, 90m: if the conditions are '
-                   'still unmet by then the daemon releases the card back to open so a fresh instance '
-                   'concludes from what it has. Required with merges:<n> and count: (R2353); other waits have '
-                   'none by default')
-    s.add_argument('--resume', action='store_true',
-                   help='work is left to do once the conditions are met (e.g. re-measure after the restart): put '
-                   'the item back to open with the result as the next step, instead of settling it done. With '
-                   'restart:<proc> it needs --commit. A children / child: / after: wait always resumes (R601)')
+    s.add_argument('--commit', help=TEXT('help.wait.commit'))
+    s.add_argument('--deadline', help=TEXT('help.wait.deadline'))
+    s.add_argument('--resume', action='store_true', help=TEXT('help.wait.resume'))
     s.add_argument('--settle', action='store_true', help=argparse.SUPPRESS)   # gone (R601), accepted, ignored
-    s = sub.add_parser('wait-deadline', help='set the deadline of a card already waiting (R2353), counted from '
-                       'when its wait began, e.g. 3d: past it, still unmet, the card goes back to open')
+    s = sub.add_parser('wait-deadline', help=TEXT('help.wait-deadline'))
     s.add_argument('id')
     s.add_argument('duration')
-    s = sub.add_parser('note',help='add a line to an item card without changing its state (e.g. a backfilled fact)')
+    s = sub.add_parser('note', help=TEXT('help.note'))
     s.add_argument('id')
     s.add_argument('--text', required=True)
-    s.add_argument('--child', metavar='FAMILY:ID', help='R3350: the note is that card\'s result (a hand-made '
-                   'post-back of a cross-family card; the console shows "result of FAMILY:ID")')
-    s = sub.add_parser('cause', help='R12158: before your card\'s first code edit, record why the code is wrong '
-                       '(the five fields) or --not-a-fix and why; until then its code edits are refused. Shown on '
-                       'the card word for word with its time')
+    s.add_argument('--child', metavar='FAMILY:ID', help=TEXT('help.note.child'))
+    s = sub.add_parser('cause', help=TEXT('help.cause'))
     s.add_argument('id')
-    s.add_argument('--wrong', help='which judgment gives the wrong answer, for what input')
-    s.add_argument('--first', help='who first knows the right answer for sure, at which moment')
-    s.add_argument('--lost', help='why that answer does not reach the judgment (never kept, deleted, guessed instead)')
-    s.add_argument('--delete', help='what the change removes (the guess, special case or fallback it makes unneeded)')
-    s.add_argument('--repro', help='a test or command that fails now, and its failing output')
-    s.add_argument('--not-a-fix', dest='not_a_fix', metavar='WHY', help='this card fixes nothing wrong (a new '
-                   'feature, a change the user asked for): why; instead of the five fields')
-    s.add_argument('--confirm', metavar='OUTPUT', help='R12148-3: the plan item this card was posted for carries '
-                   'a cause and its repro still fails: its failing output now; takes that cause over, alone')
-    s.add_argument('--not-reproduced', dest='not_reproduced', metavar='OUTPUT', help='R12148-3: the plan item\'s '
-                   'repro does not fail now: what it shows; with the five fields of the cause found again')
-    s = sub.add_parser('recheck', help='R4612: `ab recheck cancel <id> --reason TEXT`: withdraw a closed card\'s '
-                       'pending recheck (what it counts can no longer move); notes why and who on the card, '
-                       'wakes no worker, posts no recheck card')
+    s.add_argument('--wrong', help=TEXT('help.cause.wrong'))
+    s.add_argument('--first', help=TEXT('help.cause.first'))
+    s.add_argument('--lost', help=TEXT('help.cause.lost'))
+    s.add_argument('--delete', help=TEXT('help.cause.delete'))
+    s.add_argument('--repro', help=TEXT('help.cause.repro'))
+    s.add_argument('--not-a-fix', dest='not_a_fix', metavar='WHY', help=TEXT('help.cause.not-a-fix'))
+    s.add_argument('--confirm', metavar='OUTPUT', help=TEXT('help.cause.confirm'))
+    s.add_argument('--not-reproduced', dest='not_reproduced', metavar='OUTPUT', help=TEXT('help.cause.not-reproduced'))
+    s = sub.add_parser('recheck', help=TEXT('help.recheck'))
     s.add_argument('action', choices=['cancel'])
     s.add_argument('id')
     s.add_argument('--reason', required=True)
-    s = sub.add_parser('merge', help='R8746: `ab merge drop <id> --reason TEXT [--by <item>]`: a done card whose '
-                       'branch will never land as recorded (merge failed and another card redid the change) stops '
-                       'awaiting the merge; notes why, who and the superseding card on it; posts no --after-merge card')
+    s = sub.add_parser('merge', help=TEXT('help.merge'))
     s.add_argument('action', choices=['drop'])
     s.add_argument('id')
     s.add_argument('--reason', required=True)
-    s.add_argument('--by', dest='superseded_by', metavar='ITEM', help='the card that redid or replaced this change')
+    s.add_argument('--by', dest='superseded_by', metavar='ITEM', help=TEXT('help.merge.by'))
     s = sub.add_parser('cancel')
     s.add_argument('id')
     s.add_argument('--reason', default='')
-    s = sub.add_parser('read', help='mark a decision/notice as read by my workload')
+    s = sub.add_parser('read', help=TEXT('help.read'))
     s.add_argument('id')
     s = sub.add_parser('inbox')
-    s.add_argument('--peek', action='store_true', help="don't advance my cursor")
-    s.add_argument('--all', action='store_true', help='no line cap')
-    s = sub.add_parser('compact', help='R133: fold finished items into snapshot.json + archive/ now, the way the '
-                       'daemon does every board_compact_every (useful while the family daemon is stopped); nothing '
-                       'is deleted')
-    s.add_argument('--after', help='fold only items finished longer ago than this (default: policy board_compact_after)')
-    s.add_argument('--keep', type=int, help='most recently finished items kept in board.jsonl (default: policy '
-                   'board_compact_keep; only the ones the console shows stay)')
-    s = sub.add_parser('proc', help='register background processes you started (shown under you in the console)')
+    s.add_argument('--peek', action='store_true', help=TEXT('help.inbox.peek'))
+    s.add_argument('--all', action='store_true', help=TEXT('help.inbox.all'))
+    s = sub.add_parser('compact', help=TEXT('help.compact'))
+    s.add_argument('--after', help=TEXT('help.compact.after'))
+    s.add_argument('--keep', type=int, help=TEXT('help.compact.keep'))
+    s = sub.add_parser('proc', help=TEXT('help.proc'))
     ps = s.add_subparsers(dest='proc_cmd', required=True)
-    x = ps.add_parser('add', help='register a process you started and left running')
+    x = ps.add_parser('add', help=TEXT('help.proc.add'))
     x.add_argument('--pid', type=int, required=True)
-    x.add_argument('--label', required=True, help='what it is, e.g. "dev server on :5173"')
-    x.add_argument('--cmd', dest='cmdline', help='the command line, for the record')
-    x.add_argument('--keep', action='store_true',
-                   help='R1688: long-running on purpose (a guard, a monitor): listed as long-running, never '
-                        'orphaned. Without --on-exit, the one card you hold waits on it (proc:<pid>, R11199) and '
-                        'goes back to open when it is gone; holding none, the daemon posts a card then')
-    x.add_argument('--on-exit', dest='on_exit',
-                   help='with --keep: who gets that card, a workload or "user" (default: your workload); '
-                        '"restart" (R1709, needs --cmd): the daemon runs --cmd again in this directory, at most '
-                        '3 times an hour, then posts the card to your workload')
-    x.add_argument('--log', help='with --keep: a log/status file it writes; its last lines go on the card')
-    x = ps.add_parser('rm', help='forget a registered process (it ended, or you stopped it)')
+    x.add_argument('--label', required=True, help=TEXT('help.proc.label'))
+    x.add_argument('--cmd', dest='cmdline', help=TEXT('help.proc.cmd'))
+    x.add_argument('--keep', action='store_true', help=TEXT('help.proc.keep'))
+    x.add_argument('--on-exit', dest='on_exit', help=TEXT('help.proc.on-exit'))
+    x.add_argument('--log', help=TEXT('help.proc.log'))
+    x = ps.add_parser('rm', help=TEXT('help.proc.rm'))
     x.add_argument('--pid', type=int, required=True)
-    ps.add_parser('list', help='my registered processes and whether they still run')
-    s = sub.add_parser('adapter', help='agent backend adapters (R2857): `ab adapter list | use <name> '
-                       '[--option k=v] | add <folder>` (adapters/<vendor>/adapter.json)')
+    ps.add_parser('list', help=TEXT('help.proc.list'))
+    s = sub.add_parser('adapter', help=TEXT('help.adapter'))
     asub = s.add_subparsers(dest='adapter_cmd', required=True)
-    x = asub.add_parser('list', help='discovered adapters and the one policy.json selects')
-    x.add_argument('--repo', help='the brickyard repo whose adapters/ to scan (default: this install)')
-    x = asub.add_parser('use', help='point policy.json runtime at an adapter (keeps the rest of policy.json)')
-    x.add_argument('name', help='adapter folder or manifest name')
-    x.add_argument('--option', action='append', default=[], metavar='KEY=VALUE',
-                   help='override a manifest default option (repeat; value is JSON when it parses)')
-    x.add_argument('--repo', help='the brickyard repo whose adapters/ to scan (default: this install)')
-    x = asub.add_parser('add', help='copy an external adapter folder into adapters/ so it is discoverable')
-    x.add_argument('folder', help='path to an external adapter folder (with an adapter.json)')
-    x.add_argument('--name', help='folder name to register it under (default: the manifest name)')
-    x.add_argument('--repo', help='the brickyard repo whose adapters/ to copy into (default: this install)')
-    x.add_argument('--force', action='store_true', help='overwrite an existing adapter of that name')
-    s = sub.add_parser('plan', help='plan files (R1519, R1521, R1536): '
-                       '`ab plan lint|archive|show|run|reflect|knowledge|prompts|init|adopt <plan_dir>` (docs/plan.md)', add_help=False)
+    x = asub.add_parser('list', help=TEXT('help.adapter.list'))
+    x.add_argument('--repo', help=TEXT('help.adapter.repo'))
+    x = asub.add_parser('use', help=TEXT('help.adapter.use'))
+    x.add_argument('name', help=TEXT('help.adapter.use.name'))
+    x.add_argument('--option', action='append', default=[], metavar='KEY=VALUE', help=TEXT('help.adapter.use.option'))
+    x.add_argument('--repo', help=TEXT('help.adapter.repo'))
+    x = asub.add_parser('add', help=TEXT('help.adapter.add'))
+    x.add_argument('folder', help=TEXT('help.adapter.add.folder'))
+    x.add_argument('--name', help=TEXT('help.adapter.add.name'))
+    x.add_argument('--repo', help=TEXT('help.adapter.add.repo'))
+    x.add_argument('--force', action='store_true', help=TEXT('help.adapter.add.force'))
+    s = sub.add_parser('plan', help=TEXT('help.plan'), add_help=False)
     s.add_argument('rest', nargs=argparse.REMAINDER)
-    s = sub.add_parser('precheck', help='R2222: a few-second check of your worktree before `ab done` / `ab wait`: '
-                       'repo-wide guard tests, the tests for what changed, node --check on changed .js '
-                       '(`ab precheck [--repo DIR] [--base BRANCH] [--list]`)', add_help=False)
+    s = sub.add_parser('precheck', help=TEXT('help.precheck'), add_help=False)
     s.add_argument('rest', nargs=argparse.REMAINDER)
-    s = sub.add_parser('rules', help='R574: the just-in-time skill (rules) for one moment of work: '
-                       '`ab rules <topic>` (no topic: the list)', add_help=False)
+    s = sub.add_parser('rules', help=TEXT('help.rules'), add_help=False)
     s.add_argument('rest', nargs=argparse.REMAINDER)
     from .publish import add_parser as _publish_parser
     _publish_parser(sub)
@@ -389,15 +327,8 @@ def foreign_to_check(board_root, to, wl):
         return ''
     other = os.path.join(os.path.dirname(fam), to, '_board')
     if os.path.isdir(other):
-        raise BoardError(
-            f'`{to}` is another plan family, not a workload of this one ({", ".join(names) or "none"}): an item '
-            f'posted here is never claimed (no cross-family forwarding). Post it on that family\'s board: '
-            f'`ab --board "{other}" --as {wl} post --to <a workload of {to}, usually {to}> ...` (same ab '
-            'command, only --board changed; no --parent/--after there, that board has none of your ids). '
-            'Then write "handed to <family> R<id>" in your item\'s explain and close it normally; when that '
-            'card closes, its result is noted back on the item you hold here (R3350; --origin <id> picks another).')
-    return (f'`{to}` is not a workload in this family\'s Workloads spec ({", ".join(names) or "none"}): nobody '
-            'will claim it. Cancel it (`ab cancel <id> --reason ...`) unless that workload is being added.')
+        raise BoardError(TEXT('post.other-family', to=to, names=", ".join(names) or TEXT('none'), other=other, wl=wl))
+    return TEXT('post.unknown-workload', to=to, names=", ".join(names) or TEXT('none'))
 
 
 def cross_family_origin(board_root, wl, inst, given=None):
@@ -412,12 +343,12 @@ def cross_family_origin(board_root, wl, inst, given=None):
     own = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(board_root))), wl, '_board')
     if not os.path.isfile(os.path.join(own, 'board.jsonl')):
         if given:
-            raise BoardError(f'--origin {given}: no board of `{wl}` at {own}')
+            raise BoardError(TEXT('origin.no-board', given=given, wl=wl, own=own))
         return None
     items = open_board(own).fold()
     if given:
         if given not in items:
-            raise BoardError(f'--origin {given}: no such card on {own}')
+            raise BoardError(TEXT('origin.no-card', given=given, own=own))
         return {'family': wl, 'id': given}
     held = [it for it in items.values() if inst and it.get('state') == 'claimed' and it.get('instance') == inst]
     if not held:
@@ -487,7 +418,7 @@ def main(argv=None):
         from .adapters import cli_adapter
         return cli_adapter(a, who)
     if not who['board']:
-        print('ab: no board (pass --board, set AB_BOARD, or arm a plan)', file=sys.stderr)
+        print(TEXT('needs-board'), file=sys.stderr)
         return 2
     # R14784: every board read and write of `ab` goes through the board service (boardclient); only `init` (makes a
     # board no service serves yet) opens the files (R14986: `compact` goes through the service too)
@@ -500,10 +431,10 @@ def main(argv=None):
         return publish_main(a, who)
     needs_wl = a.cmd in ('post', 'claim', 'read', 'inbox') or (a.cmd == 'list' and a.mine)
     if needs_wl and not wl:
-        print('ab: unknown workload (pass --as or set AB_WORKLOAD)', file=sys.stderr)
+        print(TEXT('needs-workload'), file=sys.stderr)
         return 2
     if a.cmd in ('claim', 'renew', 'release', 'done', 'wait') and not inst:
-        print('ab: unknown instance id (pass --instance or set AB_INSTANCE)', file=sys.stderr)
+        print(TEXT('needs-instance'), file=sys.stderr)
         return 2
     try:
         if a.cmd == 'init':
@@ -516,10 +447,9 @@ def main(argv=None):
             keep_s = _duration(a.after) if a.after else (pol.get('board_compact_after') or 0)
             keep_n = a.keep if a.keep is not None else (pol.get('board_compact_keep') or 0)
             if not keep_s:
-                raise BoardError('compaction is off (policy board_compact_after is empty); pass --after, e.g. 1d')
+                raise BoardError(TEXT('compact.off'))
             res = b.compact(keep_s, keep_n=keep_n)
-            return _out(a, res, f'folded {res["items"]} item(s), moved {res["events"]} event(s) to archive/; '
-                                f'{res["kept"]} event(s) left in board.jsonl')
+            return _out(a, res, TEXT('compact.said', items=res["items"], events=res["events"], kept=res["kept"]))
         if a.cmd not in ('show', 'list', 'inbox'):
             b.touch(inst)   # any write by an instance renews its leases; never creates a board (SvcBoard.touch)
         if a.cmd == 'post':
@@ -559,16 +489,16 @@ def main(argv=None):
             return _out(a, ev, ev['id'])
         if a.cmd == 'claim':
             ev = b.claim(a.id, wl, inst, _dur(a.lease), 'claimed' if a.steal else 'open', gittrack.at_claim())
-            head = f'claimed {a.id}' + (f' (git: {ev["git_error"]})' if ev.get('git_error') else '')
+            head = TEXT('claim.said', id=a.id) + (TEXT('git-error', error=ev["git_error"]) if ev.get('git_error') else '')
             if not a.json:   # R240: the item itself, so no `ab show` is needed after a claim
                 got = b.view(a.id)
                 if got:
                     head += '\n' + got['text']
             return _out(a, ev, head)
         if a.cmd == 'renew':
-            return _out(a, b.renew(a.id, inst), f'renewed {a.id}')
+            return _out(a, b.renew(a.id, inst), TEXT('renew.said', id=a.id))
         if a.cmd == 'release':
-            return _out(a, b.release(a.id, inst), f'released {a.id}')
+            return _out(a, b.release(a.id, inst), TEXT('release.said', id=a.id))
         if a.cmd in ('done', 'wait'):
             # R6802: the result arrives in fields; the board stores the answer with the record fields in a
             # details block under it. From here on a.result is that whole text, `answer` what the user reads.
@@ -584,7 +514,7 @@ def main(argv=None):
                     raise _field_refusal(b, a.cmd, 'conclusion', f'conclusion {bad} (R6927).')
                 folded = b.fold()
                 bad = not a.has_checklist and is_discuss(folded.get(a.id)) and (
-                    'is missing: a Plan card hands in what the user has settled, or `[]` when nothing is yet')
+                    TEXT('checklist.missing'))
                 if bad:
                     raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R8584).')
                 if folded.get(a.id):     # R8586: the nearest list it builds on: each item copied or dropped
@@ -610,51 +540,37 @@ def main(argv=None):
                 labels, names = records_in_answer(a.conclusion + '\n' + answer, b.fold().get(a.id) or {})
                 if labels:
                     own = [k for k in labels if k != 'details']
-                    raise _field_refusal(b, a.cmd, 'explain', (
-                        'explain has a line labelled ' + ' / '.join(labels) + ': '
-                        + ('pass that text in ' + ', '.join({'sources': 'basis[].from'}.get(k, k) for k in own)
-                           + ' instead, without the label'
-                           if own else 'the details block is written by the board from the other fields')
-                        + ' (R6802).'))
+                    raise _field_refusal(b, a.cmd, 'explain', TEXT(
+                        'explain.labelled', labels=' / '.join(labels), own=own,
+                        fields=', '.join({'sources': 'basis[].from'}.get(k, k) for k in own)))
                 if names:
-                    raise _field_refusal(b, a.cmd, 'explain', (
-                        f'explain names {len(names)} thing(s) that only someone who has read the code '
-                        'can place: ' + ', '.join(names[:8]) + (', …' if len(names) > 8 else '') + ' (R6802).'))
+                    raise _field_refusal(b, a.cmd, 'explain', TEXT(
+                        'explain.names', n=len(names), names=', '.join(names[:8]), more=len(names) > 8))
                 from .board_text import body_repeats_problem     # R8590: no retelling of conclusion / checklist
                 bad = body_repeats_problem(a.conclusion, answer, a.fields['checklist'])
                 if bad:
                     raise _field_refusal(b, a.cmd, 'explain', f'explain {bad} (R8590).')
             late = late_user_notes(b.fold().get(a.id) or {}, a.result)
             if late:
-                raise BoardError(
-                    f'not done: the user added {len(late)} note(s) to {a.id} after it was claimed that your explain '
-                    'does not answer (R532). Say how you handled each one in explain, one line per note starting '
-                    '"note <n>: " (done / not done and why):\n'
-                    + '\n'.join(f'  note {n["seq"]}: {" ".join(n["text"].split())[:300]}' for n in late))
+                raise BoardError(TEXT('done.late-notes', n=len(late), id=a.id, notes='\n'.join(
+                    f'  note {n["seq"]}: {" ".join(n["text"].split())[:300]}' for n in late)))
             # R6617: a card with `given` text: the result is that text + this round's, and the answer checks judge
             # the whole (the knowledge line stays per round: what this round taught)
             whole = full_answer(b.fold().get(a.id) or {}, a.result, a.rewrite)
             left = answer_left_in_note(b.fold().get(a.id) or {}, whole)
             if left:
-                raise BoardError(
-                    f'not {a.cmd}: explain points to a note instead of holding the answer (R2630). The user reads '
-                    'the result (the console, the parent\'s children list, a Quote); notes do not show there, so an '
-                    'answer left only in a note is lost to them. Write the answer itself into explain (shorten it '
-                    'if you like) and drop the pointer. The note(s) it points to:\n'
-                    + '\n'.join(f'  note {n["seq"]}: {" ".join(n["text"].split())[:300]}…' for n in left))
+                raise BoardError(TEXT('done.answer-in-note', cmd=a.cmd, notes='\n'.join(
+                    f'  note {n["seq"]}: {" ".join(n["text"].split())[:300]}…' for n in left)))
             fp = knowledge_missing(b.root, a.fields['knowledge'])     # R9109-3: the field itself
             if fp and os.path.isdir(fp):
-                e = _field_refusal(b, a.cmd, 'knowledge', (
-                    f'knowledge names no entry under {fp} (R1025/R1351); "none" when the item taught nothing new. '
-                    'An entry reconcile marked stale does not count until it is re-checked and stamped (R2155).'))
+                e = _field_refusal(b, a.cmd, 'knowledge', TEXT('knowledge.no-entry', fp=fp))
                 raise BoardError(str(e) + _nearest_note(os.path.dirname(fp), b.fold().get(a.id), a.result))
             if fp:
-                raise _field_refusal(b, a.cmd, 'knowledge', 'knowledge is empty (R1025).')
+                raise _field_refusal(b, a.cmd, 'knowledge', TEXT('knowledge.empty'))
             from .turnaudit import current_turn, gate
             why = gate((current_turn(b.root, inst) or {}).get('pytest') or [], a.result)
             if why:
-                raise BoardError(f'not done: {why} (R315/R532: the tests you ran this turn must end with 0 '
-                                 'failures; the full suite is run by the merge queue, not by you)')
+                raise BoardError(TEXT('done.tests-failed', why=why))
             delivers = a.cmd == 'done' or any(x.startswith(('restart:', 'merges:', 'count:'))
                                               for v in a.on for x in v.split(','))
             why = _done_gate(b, a, inst, delivers)
@@ -671,14 +587,12 @@ def main(argv=None):
         if a.cmd == 'wait':
             items = b.fold()
             if a.id not in items:
-                raise BoardError(f'no item {a.id}')
+                raise BoardError(TEXT('no-item', id=a.id))
             deadline_s = _duration(a.deadline) if a.deadline else None
             on = [x.strip() for v in a.on for x in v.split(',') if x.strip()]
             dep = dependency_waits(on)
             if dep and not a.commit and any(x.startswith('restart:') for x in on):
-                raise BoardError(f'--on {",".join(dep)} brings the item back to a fresh instance once met (R601), '
-                                 'so the restart:<proc> next to it needs --commit <sha> (the change the restart '
-                                 'must load), else any unrelated restart would count (R212)')
+                raise BoardError(TEXT('wait.needs-commit', on=",".join(dep)))
             # R2708: record this claim's commits like `ab done` does: a task delivered by a wait (merges:,
             # restart:) is settled to done by the board, which has no commits of its own, so Rewind found none
             it0 = items[a.id]
@@ -705,37 +619,33 @@ def main(argv=None):
             it = b.fold()[a.id]
             left = ', '.join((it.get('waiting') or {}).get('pending') or []) if it['state'] == 'claimed' else ''
             if left:
-                return _out(a, ev, f'{a.id} waits on {left}' + (
-                    '; once met it goes back to open and a fresh instance reads the results and writes the user '
-                    'the final answer (R601)' if (dep or a.count_pattern) else ''))
+                return _out(a, ev, TEXT('wait.said', id=a.id, left=left, resumes=dep or a.count_pattern))
             if it['state'] == 'open':
-                return _out(a, ev, f'{a.id} met already: back to open for the next step')
+                return _out(a, ev, TEXT('wait.met', id=a.id))
             if it.get('recheck'):     # R2388
-                return _out(a, ev, f'{a.id} closed: done. Its recheck ({", ".join(it["recheck"]["on"])}) runs on '
-                                   'as a daemon monitor (console: Monitors); once the count is reached, or at the '
-                                   'deadline, the daemon posts a new card for a fresh worker to conclude')
-            return _out(a, ev, f'{a.id} settled: done')
+                return _out(a, ev, TEXT('wait.recheck', id=a.id, on=", ".join(it["recheck"]["on"])))
+            return _out(a, ev, TEXT('wait.settled', id=a.id))
         if a.cmd == 'note':
-            return _out(a, b.note(a.id, a.text, wl, inst, child=a.child), f'noted on {a.id}')
+            return _out(a, b.note(a.id, a.text, wl, inst, child=a.child), TEXT('note.said', id=a.id))
         if a.cmd == 'cause':
             c = {k: getattr(a, k) for k in ('wrong', 'first', 'lost', 'delete', 'repro', 'not_a_fix', 'confirm',
                                             'not_reproduced')}
             return _out(a, b.record_cause(a.id, c, wl, inst),
-                        f'{a.id}: cause recorded (shown on the card with its time); its code edits are open now')
+                        TEXT('cause.said', id=a.id))
         if a.cmd == 'recheck':
             return _out(a, b.cancel_recheck(a.id, a.reason, wl, inst),
-                        f'{a.id}: recheck cancelled; noted on the card (no recheck card will be posted)')
+                        TEXT('recheck.cancelled', id=a.id))
         if a.cmd == 'merge':
             return _out(a, b.drop_merge(a.id, a.reason, wl, inst, superseded_by=a.superseded_by),
-                        f'{a.id}: merge dropped; no longer awaiting a merge (noted on the card)')
+                        TEXT('merge.dropped', id=a.id))
         if a.cmd == 'wait-deadline':
             return _out(a, b.wait_deadline(a.id, _duration(a.duration), wl),
-                        f'{a.id}: wait deadline {a.duration} from when it began waiting')
+                        TEXT('wait-deadline.said', id=a.id, duration=a.duration))
         if a.cmd == 'done':
             items = b.fold()
             it = items.get(a.id)
             if it is None:
-                raise BoardError(f'no item {a.id}')
+                raise BoardError(TEXT('no-item', id=a.id))
             mine = it['state'] == 'claimed' and it['instance'] == inst
             extra = gittrack.at_done(it, autocommit_left=not a.no_autocommit,
                                      shared=gittrack.shared_repos(items, it)) if mine else {}
@@ -747,9 +657,7 @@ def main(argv=None):
             if merge:
                 extra = dict(extra, merge=merge)
             if step and not merge:
-                raise BoardError('--after-merge: nothing of this item waits for the merge queue (no commit of it on '
-                                 'your worktree branch), so the change is live already: do that step now, then '
-                                 '`ab done` (R8198)')
+                raise BoardError(TEXT('after-merge.live-already'))
             if step:
                 extra = dict(extra, after_merge=step)
             if a.rewrite:          # R6617
@@ -757,32 +665,30 @@ def main(argv=None):
             from .control.knowstale import unnamed_entries
             left = unnamed_entries(it, a.fields)
             if left and not a.force:    # R13311-1: a review names every entry it lists, like a plan checklist
-                raise BoardError(f'{a.id} lists {len(left)} knowledge entr{"y" if len(left) == 1 else "ies"} the '
-                                 f'result does not name: {", ".join(left)}. Write one line per listed entry, its '
-                                 'file name first: `<file>: keep | rewrite | delete — <reason>` (R13311-1)')
+                raise BoardError(TEXT('done.unnamed-entries', id=a.id, n=len(left), one=len(left) == 1,
+                                      names=", ".join(left)))
             extra = dict(extra, fields=a.fields)     # R9109-1 (R6927, R7936, R8584: all in the fields)
             ev = b.done(a.id, inst, None, a.force, extra)
             n = sum(len(c) for c in (ev.get('commits') or {}).values())
-            note = f' ({n} commit{"s" * (n != 1)} recorded)' if 'commits' in ev else ''
+            note = TEXT('done.commits', n=n, s="s" * (n != 1)) if 'commits' in ev else ''
             if ev.get('merge'):     # R8198
-                note += ('; delivered, awaiting merge: the board marks it merged when the merge queue lands your '
-                         'branch' + ('; then it posts your --after-merge step as a new card under it'
-                                     if ev.get('after_merge') else ''))
-            return _out(a, ev, f'done {a.id}{note}' + (f' (git: {ev["git_error"]})' if ev.get('git_error') else ''))
+                note += TEXT('done.awaiting-merge', step=ev.get('after_merge'))
+            return _out(a, ev, TEXT('done.said', id=a.id, note=note)
+                        + (TEXT('git-error', error=ev["git_error"]) if ev.get('git_error') else ''))
         if a.cmd == 'cancel':
             ev = b.cancel(a.id, inst, a.reason)
-            return _out(a, ev, f'cancelled {a.id}' + cancel_hint(b.fold(), a.id))
+            return _out(a, ev, TEXT('cancel.said', id=a.id) + cancel_hint(b.fold(), a.id))
         if a.cmd == 'read':
-            return _out(a, b.read(a.id, wl, inst), f'read {a.id}')
+            return _out(a, b.read(a.id, wl, inst), TEXT('read.said', id=a.id))
         if a.cmd == 'show':
             fam, cid = split_family_id(a.id)   # R13077: `<family>:R12` is a card on that family's board
             other = None if fam is None else os.path.join(
                 os.path.dirname(os.path.dirname(os.path.abspath(b.root))), fam, '_board')
             if other is not None and not os.path.isdir(other):
-                raise BoardError(f'no board for family {fam} at {other}')
+                raise BoardError(TEXT('show.no-family', fam=fam, other=other))
             got = (b if other is None else open_board(other)).view(cid)
             if not got:
-                raise BoardError(f'no item {a.id}')
+                raise BoardError(TEXT('no-item', id=a.id))
             print(json.dumps(got['item'], ensure_ascii=False) if a.json else got['text'])
             return 0
         if a.cmd == 'list':
@@ -793,7 +699,8 @@ def main(argv=None):
                 for it in sel:
                     holder = f' [{it["by"]}]' if it['state'] == 'claimed' else ''
                     if it.get('waiting'):
-                        holder += f' waiting on {", ".join(it["waiting"]["pending"]) or "nothing"}'
+                        holder += TEXT('list.waiting',
+                                       pending=", ".join(it["waiting"]["pending"]) or TEXT('list.nothing'))
                     print(f'{it["id"]:>6} {it["kind"]:<8} {it["from"]}->{it["to"]} {it["state"]}{holder}: {it["title"]}')
             return 0
         if a.cmd == 'inbox':
@@ -812,7 +719,7 @@ def main(argv=None):
 
 def proc_wait_note(pid, label):
     """The line a proc: wait of `ab proc add --keep` finishes with (here and remote.proc_wait)."""
-    return f'长进程 {label or pid}（pid {pid}）结束后接着做：读它的结果和日志，收尾。'
+    return TEXT('proc.wait-note', what=label or pid, pid=pid)
 
 
 def _proc_wait(who, inst, a):
@@ -836,24 +743,22 @@ def _proc(a, who):
     from . import procs
     wl, inst = who['workload'], who['instance']
     if not wl or not inst:
-        print('ab: proc needs your workload and instance id (--as / --instance, or AB_WORKLOAD / AB_INSTANCE)',
-              file=sys.stderr)
+        print(TEXT('proc.needs-identity'), file=sys.stderr)
         return 2
     fdir = os.path.dirname(os.path.abspath(who['board']))
     if a.proc_cmd == 'add':
         if a.pid <= 0 or procs.pid_alive(a.pid) is False:
-            print(f'ab: no running process {a.pid}', file=sys.stderr)
+            print(TEXT('proc.not-running', pid=a.pid), file=sys.stderr)
             return 4
         if (a.on_exit or a.log) and not a.keep:
-            print('ab: --on-exit / --log go with --keep', file=sys.stderr)
+            print(TEXT('proc.needs-keep'), file=sys.stderr)
             return 2
         if a.on_exit == procs.RESTART and not a.cmdline:
-            print('ab: --on-exit restart needs --cmd (the command the daemon runs again)', file=sys.stderr)
+            print(TEXT('proc.restart-needs-cmd'), file=sys.stderr)
             return 2
         e = procs.add_proc(fdir, wl, inst, a.pid, a.label, a.cmdline, keep=a.keep, on_exit=a.on_exit, log=a.log)
-        gone = (f'the daemon restarts it when it is gone (in {e.get("cwd")}, at most {procs.RESTART_MAX} times an '
-                f'hour, then a card to {wl})' if a.on_exit == procs.RESTART
-                else f'its exit is reported to {a.on_exit or wl}')
+        gone = (TEXT('proc.restarts', cwd=e.get("cwd"), most=procs.RESTART_MAX, wl=wl) if a.on_exit == procs.RESTART
+                else TEXT('proc.reported', who=a.on_exit or wl))
         # R14595: on a member's machine (AB_REMOTE) the card is on the host: the wait goes there
         # (remote.proc_wait); the process is registered here and the executor's kept_procs meets it
         held = None
@@ -863,37 +768,30 @@ def _proc(a, who):
                 try:
                     held = remote.proc_wait(remote.config(), a.pid, a.label)
                 except remote.RemoteError as err:
-                    print(f'ab: registered here, but no proc: wait on the host: {err}', file=sys.stderr)
+                    print(TEXT('proc.no-host-wait', err=err), file=sys.stderr)
             else:
                 held = _proc_wait(who, inst, a)
         if held:
-            gone = (f'{held} now waits on it (proc:{a.pid}): when it exits, {held} goes back to open with its run '
-                    f'time and log tail, and whoever claims it next finishes the work (R11199)')
-        return _out(a, e, f'registered pid {a.pid} ({a.label}) for {wl}/{inst}'
-                    + (f'; long-running, {gone}' if a.keep else ''))
+            gone = TEXT('proc.card-waits', held=held, pid=a.pid)
+        return _out(a, e, TEXT('proc.registered', pid=a.pid, label=a.label, wl=wl, inst=inst, keep=a.keep, gone=gone))
     if a.proc_cmd == 'rm':
         e = procs.remove_proc(fdir, wl, inst, a.pid)
         if e is None:
-            print(f'ab: pid {a.pid} is not registered by {wl}/{inst}', file=sys.stderr)
+            print(TEXT('proc.not-registered', pid=a.pid, wl=wl, inst=inst), file=sys.stderr)
             return 4
-        return _out(a, e, f'forgot pid {a.pid} ({e.get("label")})')
+        return _out(a, e, TEXT('proc.forgot', pid=a.pid, label=e.get("label")))
     table = procs.ProcTable.read()
     rows = [dict(e, alive=table.alive(e['pid'], e.get('ctime'), e.get('exe'))) for e in procs.read_procs(fdir, wl, inst)]
     if a.json:
         print(json.dumps(rows, ensure_ascii=False))
     for e in [] if a.json else rows:
-        print(f'{e["pid"]:>7} {"running" if e["alive"] else "exited ":<7} {"[keep] " if e.get("keep") else ""}'
+        print(f'{e["pid"]:>7} {TEXT("proc.running") if e["alive"] else TEXT("proc.exited"):<7} {TEXT("proc.keep") if e.get("keep") else ""}'
               f'{e.get("label") or ""}'
               + (f'  [{e["cmd"]}]' if e.get('cmd') else ''))
     return 0
 
 
-_USER_WAIT_NO_CARD = (
-    'not waiting: {id} posted no card to the user in this claim, so a `user` wait has nothing the user can see, '
-    'answer or end (R14066-1). Post the card first, then wait on it: a '
-    'question (`ab post --to user --kind request --ref {id} --title "<one question>" --option …`, then `ab wait {id} '
-    '--on after:<its id>`), or a step only the user can run (`ab post --to user --type unblock --parent {id} …`, '
-    'then `ab wait {id} --on children`); then end your turn.')
+_USER_WAIT_NO_CARD = TEXT('wait.user-no-card')
 
 
 def dependency_waits(on):
@@ -927,12 +825,7 @@ def _prompts_only(it, merge):
     bad = promptscope.outside(merge['path'], gittrack.merge_files(merge),
                               lambda f: gittrack.merge_change(merge, f))
     if bad:
-        raise BoardError(f'{it["id"]} may change only prompts and the tests about them (`modify: prompts`), and its '
-                         f'commits change {", ".join(bad)} (in a program file only the words of a prompt '
-                         f'may change, `ab plan prompts`). Put those back (`git -C <worktree> checkout '
-                         f'{merge["base"]} -- <file>`, commit) and hand in again. If the prompt cannot be right '
-                         'without them: ask the user with a question card that says what and why (`ab post --to '
-                         'user --kind request --needs-changes …`); an answer with Allow changes lifts this limit.')
+        raise BoardError(TEXT('prompts-only', id=it["id"], files=", ".join(bad), base=merge["base"]))
 
 
 def _done_gate(b, a, inst, delivers):
@@ -1033,15 +926,12 @@ def _repeat_question_gate(b, a, inst, refs, after):
     if not q or not _gate_first_time(b, f'ask.repeat.{q["id"]}.{inst or "-"}'):
         return ''
     if q['state'] == 'done':
-        state = f'the user already answered it: "{" ".join((q.get("result") or "").split())[:200]}"'
-        todo = ('act on that answer (if the user ticked Allow changes with it, the card is authorized and the '
-                'daemon hands it to an instance with a worktree)')
+        state = TEXT('repeat-question.answered', answer=" ".join((q.get("result") or "").split())[:200])
+        todo = TEXT('repeat-question.act')
     else:
-        state = 'it is still open'
-        todo = f'wait for that answer (`ab wait <your card> --on after:{q["id"]}`)'
-    return (f'not posted: {q["id"]} ("{q["title"]}") asks nearly the same for the same card and {state} (R6513: '
-            f'the user was asked the same thing twice). Do not ask again: {todo}. If yours is a different question, '
-            'send the same command again.')
+        state = TEXT('repeat-question.open')
+        todo = TEXT('repeat-question.wait', id=q["id"])
+    return TEXT('repeat-question', id=q["id"], title=q["title"], state=state, todo=todo)
 
 
 def _precheck_gate():
@@ -1050,7 +940,7 @@ def _precheck_gate():
         from .precheck import gate
         return gate()
     except Exception as e:
-        print(f'(precheck could not run: {e!r})', file=sys.stderr)
+        print(TEXT('precheck.broken', err=f'{e!r}'), file=sys.stderr)
         return None
 
 
@@ -1062,7 +952,7 @@ def _restart_waits_now(b, a):
     try:
         b.check_restarts()      # R14784: loaded.check_now on the board service
     except Exception as e:
-        print(f'(could not check running processes: {e!r})', file=sys.stderr)
+        print(TEXT('restart-check.broken', err=f'{e!r}'), file=sys.stderr)
 
 
 def cancel_hint(items, item_id):
@@ -1072,9 +962,7 @@ def cancel_hint(items, item_id):
     if not held:
         return ''
     lines = '\n'.join(f'  {i["id"]} -> {i["to"]}: {i["title"]}' for i in held)
-    return (f'\n{len(held)} open card(s) wait on {item_id} (--after) and will not start now that it is cancelled:\n'
-            f'{lines}\nIf they are still wanted, post a card that does the work of {item_id} and repost them '
-            'after it, or cancel them too.')
+    return TEXT('cancel.held', n=len(held), id=item_id, rows=lines)
 
 
 def _out(a, ev, text):
