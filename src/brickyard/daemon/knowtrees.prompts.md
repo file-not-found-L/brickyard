@@ -47,7 +47,7 @@ class:
   - habit: 按两边的意思合好冲突的条目
   - wish: 只改知识，不碰代码
   - interface: the rest
-watch: [#member_conflict_body, #take_member, #land, "brickyard:adapters/claude_code/runtime_claude.py#builtin_rules"]
+watch: [#member_conflict_body, #take_member, #land]
 
 成员交卡 {iid} 时推来的知识（知识仓库里的 {ref}）和主机上这张卡原有的知识分支 {br} 冲突，已撤销合并，成员的那份暂时没进 {br}。
 
