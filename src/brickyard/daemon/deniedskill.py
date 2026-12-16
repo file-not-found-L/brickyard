@@ -23,8 +23,8 @@ CHAIN_KEY = 'Bash: chained command'
 # a chaining operator before any quote (so `--result "a; b"` is not one), or a VAR=… prefix
 CHAIN_PATTERN = r'^[^"\'\n]*?(?:&&|\|\||;)|^\s*[A-Za-z_]\w*=\S'
 CHAIN_RE = re.compile(CHAIN_PATTERN)
-CHAIN_TEXT = ('命令串联（`a && b`、`a; b`、`cd … && …`、`VAR=… cmd`）在后台会被权限拒绝：授权按整条命令匹配，每段单独有'
-              '授权，串起来也哪条都对不上。拆成每段一个单独的调用；git 用 `git -C <dir> …`，不要 `cd` 再跑；环境变量不要'
+CHAIN_TEXT = ('命令串联（`a && b`、`a; b`、`cd … && …`、`VAR=… cmd`）在后台被权限拒绝过：整串按一次调用判，其中'
+              '一段不放行，整串都不执行。拆成每段一个单独的调用；git 用 `git -C <dir> …`，不要 `cd` 再跑；环境变量不要'
               '写在命令前面。')
 
 HEAD = ('---\n'

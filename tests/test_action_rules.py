@@ -177,6 +177,24 @@ class ActionRulesHook(unittest.TestCase):
             t = self.call('Bash', pre, env=dict(self.env, AB_INSTANCE=f't{n}'), command=cmd)
             self.assertIn('refused for good', t or '', cmd)
 
+    def test_refused_rule_on_the_git_subcommand_not_on_its_words_elsewhere(self):
+        """R17373: `push`, `worktree remove` and `branch -D` count as the git command itself, not in a search word or a
+        path; but after `git -C <dir>` the deny rules (`git -C * push*`) match those words anywhere, so there the
+        reminder comes for a commit message too."""
+        pre = 'PreToolUse'
+        env = dict(self.env, AB_INSTANCE='g')
+        for cmd in ('git -C x log --grep=push', 'git log --grep push', 'git -C x show HEAD:src/push.py',
+                    'git commit -m "R1: the push thread waits"', 'git stash push -m x', 'git -C x/push status',
+                    'git log --grep "worktree remove"', 'git worktree list', 'git branch --show-current',
+                    'git -C x log -S "branch -D"'):
+            self.assertIsNone(self.call('Bash', pre, env=env, command=cmd), cmd)
+        for n, cmd in enumerate(('git push', 'git -C x push origin master', 'git -C "x y" -c a.b=c push',
+                                 'git status && git push', 'git worktree remove x', 'git -C x worktree remove --force y',
+                                 'git branch -D x', 'git -C x branch -d y', 'git branch -r -D origin/x',
+                                 'git -C x commit -m "R1: the push thread waits"', 'git -C x log --grep push')):
+            t = self.call('Bash', pre, env=dict(self.env, AB_INSTANCE=f'g{n}'), command=cmd)
+            self.assertIn('refused for good', t or '', cmd)
+
     def test_a_sub_agent_call_is_never_held_back(self):
         # R7212: the `subagent` gate (R2007) held back the first sub-agent call once; it never turned one into a
         # card, so it is gone: no topic answers an Agent/Task call, before or after it
