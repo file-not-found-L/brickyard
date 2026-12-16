@@ -8,6 +8,8 @@ import json
 import os
 
 from .board import CLAIMABLE, HUMAN, _safe, addressed_to, atomic_write, delivered_to, deps_done, late_user_notes, event_text
+from .board_base import member_of_instance
+from .membertext import carried_by, inline, posted_by
 
 
 def _cursor_path(board, instance):
@@ -69,16 +71,19 @@ def compute(board, workload, instance, advance=True, max_lines=12, max_chars=150
     unread_dec = [i for i in items.values() if i['kind'] == 'decision' and addressed_to(i, workload)
                   and workload not in i['readers']]
     lines = []
+    viewer = member_of_instance(instance)      # R16637: a member's words are marked for everyone but their own
     for it in claimed_by_me + [i for i in items.values() if i.get('waiting') and i.get('by') == workload]:
         for n in late_user_notes(it):     # R532: level-triggered until answered, shown first (never cut)
             lines.append(f'  !! user note {n["seq"]} on {it["id"]} (added after it was claimed): '
                          f'{_line(n["text"], 120)} -> handle it; ab done/wait need "note {n["seq"]}: …" in explain')
     for it in new_for_me:
         wait = '' if _ready(it, items) else f' (waits on {",".join(it["after"])})'
-        lines.append(f'  new {it["kind"]} {it["id"]} from {it["from"]}: {_line(it["title"], 90)}{wait}')
+        lines.append(f'  new {it["kind"]} {it["id"]} from {it["from"]}: '
+                     f'{inline(_line(it["title"], 90), posted_by(it), viewer)}{wait}')
     for e, it in replies:
         verb = 'done' if e['op'] == 'done' else 'cancelled'
-        lines.append(f'  {it["id"]} {verb}: {_line((event_text(e) if e["op"] == "done" else None) or e.get("reason"), 90)}')
+        said = _line((event_text(e) if e["op"] == "done" else None) or e.get("reason"), 90)
+        lines.append(f'  {it["id"]} {verb}: {inline(said, carried_by(it, items), viewer)}')
     summary = []
     if open_mine:
         summary.append(f'{len(open_mine)} open for {workload}: ' + ', '.join(i['id'] for i in open_mine[:8]))

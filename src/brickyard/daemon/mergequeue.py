@@ -62,6 +62,7 @@ import time
 
 from .. import wakeup
 from ..lock import LockTimeout, base_lock
+from ..membertext import carried_by, inline, posted_by
 from ..turnaudit import pytest_run
 from . import worktrees
 from .registry import runtime_dir
@@ -1942,7 +1943,9 @@ def _side_text(commits, items):
             seen.add(c['item'])
             r = ' '.join(str(it.get('result') or '').split())
             r = r[:SIDE_RESULT_MAX] + ('…' if len(r) > SIDE_RESULT_MAX else '')
-            lines.append(f'  {c["item"]}「{it.get("title") or ""}」' + (f' 结果：{r}' if r else '（还没有结果）'))
+            r = inline(r, carried_by(it, items))      # R16637: a member's words say so
+            lines.append(f'  {c["item"]}「{inline(it.get("title"), posted_by(it)) or ""}」'
+                         + (f' 结果：{r}' if r else '（还没有结果）'))
     return '\n'.join(lines) or '- （git 没找到改过这些文件的提交）'
 
 

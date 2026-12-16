@@ -8,6 +8,7 @@ from ..board_text import AnswerIndex
 from ..control.common import iso
 from ..control.planupkeep import PLAN_QUESTION_TYPES
 from ..handoff import reserved_items
+from ..membertext import inline, mark, posted_by, result_by
 from . import console, procwatch
 from .core_lib import Parts, _looks_like_question, _reply_hint, _span, _user_pending, note_parts
 from .registry import TERMINAL, runtime_dir
@@ -133,6 +134,7 @@ class WakeSteps:
                     hint = _reply_hint(it, ans, e['op'] == 'done', self.items)[1]
                     hint = ' -- ' + hint if hint else ''
                     qline[len(lines)] = it['id']
+                    ans = mark(ans, result_by(it), self.board.member)      # R16637: answered by a member
                     lines.append(f'reply: {it["id"]} ({it["title"]}) {verb}: {ans}'.rstrip(': ') + hint)
                     holders |= takers
                     replied.add(it['id'])
@@ -272,7 +274,10 @@ class WakeSteps:
             verb = 'answered' if q['state'] == 'done' else 'cancelled'
             ans = (q.get('result') or q.get('reason') or '').strip()
             kind, hint = _reply_hint(q, ans, q['state'] == 'done', self.items)
-            note = (f'The user {verb} {q["id"]} ({q["title"]}), the question this item waited on, with:\n\n'
+            plain, by = ans, result_by(q)
+            ans = mark(ans, by, self.board.member)        # R16637: a member's answer or question says it is theirs
+            qtitle = inline(q['title'], posted_by(q), self.board.member)
+            note = (f'The user {verb} {q["id"]} ({qtitle}), the question this item waited on, with:\n\n'
                     f'{ans or "(none)"}\n\nContinue this item from that answer (do not ask it again); '
                     f'`ab read {q["id"]}` and name {q["id"]} in your explain.'
                     + (f' Note (R2904/R2994): {hint}.' if hint else ''))
@@ -314,9 +319,9 @@ class WakeSteps:
                                 continue
                         self.board.note(r['id'], note, by='daemon', instance='daemon')
                     for x in also:   # R4799: the round's other answers ride on the same release
-                        xa = (x.get('result') or x.get('reason') or '').strip()
+                        xa = mark((x.get('result') or x.get('reason') or '').strip(), result_by(x), self.board.member)
                         self.board.note(ready[0]['id'], f'The user {"answered" if x["state"] == "done" else "cancelled"} '
-                                        f'{x["id"]} ({x["title"]}) with:\n\n{xa or "(none)"}\n\n'
+                                        f'{x["id"]} ({inline(x["title"], posted_by(x), self.board.member)}) with:\n\n{xa or "(none)"}\n\n'
                                         f'Act on it with the rest; `ab read {x["id"]}`.', by='daemon', instance='daemon')
                         handled[x['id']] = 'resumed ' + ready[0]['id']
                     handled[q['id']] = 'resumed ' + ' '.join(r['id'] for r in ready)
@@ -378,7 +383,7 @@ class WakeSteps:
             # 4) R108 / R3865: the question hangs on no card of this workload (a plan-wide question, or one naming
             # nothing): the answer becomes a task card of its own (from the user, poster `daemon`), so the user
             # sees the worker's reply in its result
-            body = (f'The user {verb} {q["id"]} ({q["title"]}) with:\n\n{ans or "(none)"}\n\nRead {q["id"]} '
+            body = (f'The user {verb} {q["id"]} ({qtitle}) with:\n\n{ans or "(none)"}\n\nRead {q["id"]} '
                     f'(`ab show {q["id"]}`) for what was asked. ' + (
                         'It was a question reconcile asked about the whole plan. ' if plan_q else '') +
                     'Act on the answer (or, if it is a question/pushback, answer it: explain and say what you '
@@ -388,7 +393,7 @@ class WakeSteps:
             discuss = is_discuss(q) or self.discuss_of(related)
             try:
                 ev = self.board.post(
-                    'request', wl, HUMAN[0], f'你对 {q["id"]} 的回复：{ans or "(空)"}'[:200], body,
+                    'request', wl, HUMAN[0], f'你对 {q["id"]} 的回复：{inline(plain, by, self.board.member) or "(空)"}'[:200], body,
                     refs=[q['id']], instance='daemon', hands_over=q['id'], discuss=discuss,
                     # R3556/R7096 A: an answer with Allow changes authorizes; else as the cards it names
                     # (R8894: none named or none says: False, as R7096 A has it: no tick, no authorization)

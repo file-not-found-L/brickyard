@@ -43,6 +43,7 @@ from ..control.common import ControlError, UsageError, paths
 from ..control.reconcile import read_decisions, reconcile as _reconcile
 from ..lock import LockTimeout
 from ..daemon.registry import runtime_dir
+from ..membertext import foreign, posted_by
 from . import router
 from ..thread_context import LINK_NOTE, cut as _cut
 from .views import UI_INSTANCE, USER, Snapshot, full_text, question_options, turn_file
@@ -558,11 +559,13 @@ def route_task(fdir, item_id, to, now=None):
     if to not in {w['name'] for w in router.targets(snap.spec)} and (to not in snap.known or to in snap.human):
         raise UsageError(f'unknown workload {to!r}')
     b = _board(fdir)
+    member = (it.get('trigger') or {}).get('member')
     b.cancel(item_id, UI_INSTANCE, reason=f'routed to {to} in the console')   # CAS: fails if already routed
     ev = b.post('request', to, USER, it['title'], it.get('body') or '', refs=[item_id], instance=UI_INSTANCE,
                 type=it.get('type'), wait=True, model=it.get('model'), effort=it.get('effort'),
                 modify=it.get('modify'), discuss=bool(it.get('discuss')),
-                assignee=(it.get('trigger') or {}).get('member'))   # R9163: still the member's card
+                trigger={'member': member} if member else None,     # R16637: and still the member's words
+                assignee=member)   # R9163: still the member's card
     return {'id': ev['id'], 'to': to, 'from_item': item_id}
 
 
@@ -724,7 +727,10 @@ def quote(fdir, item_id, text, now=None, images=None, model=None, trigger=None, 
     # R4233/R4282: the body keeps only the user's words and the link; the rounds themselves (each one's ask +
     # result in full, ~40k-token budget) are laid out from the board when the card is claimed
     # (thread_context.thread_lines), so they are not copied again into every later card of the thread.
-    body = (f'{text.strip()}\n\nQuoting {item_id} ({_cut(" ".join(it["title"].split()), 120)}){what}: its ask and '
+    # R16637: a member's title is not copied into the quoting card's own words; the ref row shows it, marked
+    by = foreign(posted_by(it), (clean_trigger(trigger) or {}).get('member'))
+    name = f'a card by member {by}' if by else _cut(' '.join(it['title'].split()), 120)
+    body = (f'{text.strip()}\n\nQuoting {item_id} ({name}){what}: its ask and '
             f'result, and the rounds before it, {LINK_NOTE} / `ab show`.')
     if saved:
         body += '\n\n' + _image_ref(saved)

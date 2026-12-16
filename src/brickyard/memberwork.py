@@ -399,7 +399,7 @@ def show(fdir, member, item_id):
             out[k] = no_paths(v) if isinstance(v, str) else v
     out['notes'] = [{'from': n.get('from'), 'text': no_paths(n.get('text') or '')}
                     for n in it.get('notes') or () if n.get('from') in HUMAN]
-    return {'id': it['id'], 'text': no_paths('\n'.join(item_lines(it, items))), 'item': out}
+    return {'id': it['id'], 'text': no_paths('\n'.join(item_lines(it, items, viewer=member))), 'item': out}
 
 
 def delivery_of(fdir, member, it, branch, commit, items):
@@ -569,7 +569,7 @@ ITEM_KEYS = ('id', 'kind', 'type', 'to', 'from', 'state', 'title', 'body', 'pare
              # R14595: core_wakes.wakes reads both (a question asked with --wait; a workload that read the answer)
              'wait', 'readers')
 WAIT_KEYS = ('on', 'pending', 'resolved', 'resume', 't', 'deadline_s', 'instance')
-NOTE_KEYS = ('seq', 't', 'from', 'text', 'child')
+NOTE_KEYS = ('seq', 't', 'from', 'text', 'child', 'member')     # member: whose words it is (R16637)
 # R14595: the raw events `items` sends (core_wakes.wakes tells whom to wake from the events after a workload's seq:
 # done / cancel / note on a question, their text, who wrote them); same whitelist rule as ITEM_KEYS
 EVENT_KEYS = ('seq', 't', 'op', 'id', 'kind', 'type', 'to', 'from', 'by', 'instance', 'title', 'text', 'result',

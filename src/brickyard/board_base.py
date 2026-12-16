@@ -235,6 +235,15 @@ def _safe(name):
 MEMBER_PREFIX = 'm.'     # memberwork.instance_of: a member's instance on the host board is m.<member>.<inst>
 
 
+def member_of_instance(instance):
+    """R16637: -> the member (as _safe writes the name) whose instance `instance` is, None for any other."""
+    s = str(instance or '')
+    if not s.startswith(MEMBER_PREFIX):
+        return None
+    rest = s[len(MEMBER_PREFIX):]
+    return rest.rpartition('.')[0] or rest or None     # <inst> holds no dot (memberwork.INST_RE), a name may
+
+
 def member_wait(it, member=None):
     """R14595: is card `it`'s wait one of a member's instances (waiting.instance m.<member>.*, any member when
     `member` is None)? Such a wait names a process on the member's machine (proc:<pid>): the host's own

@@ -973,7 +973,7 @@ class StartSteps:
                 if plan_dir:        # R9911: the file hook names pending rechecks on a file the instance touches
                     from .. import recheckfiles
                     recheckfiles.save(runtime_dir(self.family_dir), inst, _posix(plan_dir), self.items, it['id'])
-                pre ={'id': it['id'], 'lines': item_lines(cur, self.items), 'hints': strong, 'more': more,
+                pre ={'id': it['id'], 'lines': item_lines(cur, self.items, viewer=self.board.member), 'hints': strong, 'more': more,
                        'answers': cites_user_answer(cur, self.items)}   # R585: the brief fits the item
             except Exception as e:   # the claim stands; the brief then shows the bare item (and every rule)
                 pre = {'id': it['id'], 'lines': [f'title: {it.get("title")}', '---', it.get('body') or ''],

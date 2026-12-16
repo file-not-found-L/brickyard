@@ -1021,6 +1021,15 @@ class PeerTests(Base):   # R345: every instance is a peer; instances follow the 
         it = self._assert_reopened(t2, q, 'A: yes')
         self.assertTrue(it['modify'])
 
+    def test_an_answer_a_member_typed_is_handed_on_marked(self):   # R16637: material, not the user's word
+        t2, q = self._done_unauthorized_card_with_question()
+        self.board.claim(q, 'user', 'ui')
+        self.board.done(q, 'ui', 'read the other family', extra={'trigger': {'member': 'alice'}})
+        self.tick()
+        note = next(n for n in self.board.fold()[t2]['notes'] if 'read the other family' in n['text'])
+        self.assertIn('（来自成员 alice，', note['text'])
+        self.assertIn('\n┃ read the other family\n', note['text'])
+
     def test_pick_without_allow_on_a_done_card_reopens_it_unauthorized(self):   # R7096 A: a pick alone grants nothing
         t2, q = self._done_unauthorized_card_with_question()
         self.board.claim(q, 'user', 'ui')

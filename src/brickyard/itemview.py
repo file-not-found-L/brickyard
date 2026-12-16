@@ -9,6 +9,8 @@ line each for its parent, its `after` dependencies and its refs (state, title, r
 from . import gittrack
 from . import knowledge as kn
 from .board import HUMAN, ITEM_ID_RE, conclusions, late_user_notes
+from .board_base import member_of_instance
+from .membertext import authored_rounds, carried_by, inline, mark, posted_by, rec_by, result_marked, task_of_reader
 from .thread_context import old_quote, thread_lines
 
 CTX_CHARS = 400
@@ -28,7 +30,7 @@ def _short(s, n=CTX_CHARS):
     return s if len(s) <= n else s[:n - 1] + '…'
 
 
-def _context_lines(it, items, full=()):
+def _context_lines(it, items, full=(), viewer=None):
     out = []
     seen = {it['id']}
     rel = ([('parent', it['parent'])] if it.get('parent') else []) + [('after', x) for x in it.get('after') or []] \
@@ -40,25 +42,34 @@ def _context_lines(it, items, full=()):
         o = items.get(rid)
         if not o:
             continue
-        line = f'{label} {rid} ({o["state"]}): {_short(o.get("title"), 160)}'
+        line = f'{label} {rid} ({o["state"]}): {inline(_short(o.get("title"), 160), posted_by(o), viewer)}'
         if rid in full:          # R4233: the Thread so far section carries it, not twice
             line += ' -> asked + result: under "Thread so far" below'
         elif old_quote(it, rid):
             line += ' -> result: quoted in full in the body below'   # R580: a Quote's body has it, not twice
         elif conclusions(o):     # R7936 (R7915): a ref off the Quote chain: its conclusion, the rest on `ab show`
-            line += f' -> conclusion: {_short(conclusions(o)[-1])} (`ab show {rid}` for the rest)'
+            last, by = [(f['conclusion'], m) for f, m in authored_rounds(o) if f['conclusion'].strip()][-1]
+            line += f' -> conclusion: {inline(_short(last), by, viewer)} (`ab show {rid}` for the rest)'
         elif o.get('result'):
-            line += f' -> result: {_short(o["result"])}'
+            line += f' -> result: {inline(_short(o["result"]), carried_by(o, items), viewer)}'
         out.append(line)
     return out
 
 
-def item_lines(it, items=None):
+def item_lines(it, items=None, viewer=None):
+    """`viewer` (R16637): the member whose own instance reads it, None = the owner's side: there every text a member
+    wrote is marked as theirs, material and no instruction (membertext), but the card an instance works on now."""
     out = []
+    author = None if task_of_reader(it) else posted_by(it)
     for k in ('id', 'kind', 'type', 'to', 'from', 'state', 'by', 'title', 'after', 'refs', 'parent', 'children',
               'result', 'readers'):
         if it.get(k):
-            out.append(f'{k}: {it[k]}')
+            v = it[k]
+            if k == 'title':
+                v = inline(v, author, viewer)
+            elif k == 'result':
+                v = result_marked(v, it, items, viewer)
+            out.append(f'{k}: {v}')
     if it.get('discuss'):                   # R7652 (board_base.is_discuss): before the plain `no`
         out.append('modify: discuss (Plan: the user set this card to planning on purpose; talk it through and '
                    'settle the direction; change nothing this family maintains, ask for no permission; write the '
@@ -83,22 +94,23 @@ def item_lines(it, items=None):
                    + (f' (plan item {c.get("plan")}\'s, its repro run first)' if c.get('confirm') else '')
                    + (f' (plan item {c.get("plan")}\'s did not reproduce)' if c.get('not_reproduced') else ''))
     elif items is not None and it.get('state') in ('open', 'claimed'):
-        from .causegate import NOT_FIX, cause_text, planned_cause
+        from .causegate import NOT_FIX, cause_text, planned_by, planned_cause
         plan, planned = planned_cause(it, items)     # R12148-3: the cause the plan item hands this card
+        by = planned_by(it, items, plan) if planned else None
         if planned and not planned.get(NOT_FIX):
             out.append(f'planned cause (plan item {plan}; run its repro before any code change: still failing, '
                        f'`ab cause {it["id"]} --confirm "<output>"`; not failing, do not make the plan\'s change: '
                        f'find the cause again, `ab cause {it["id"]} --not-reproduced "<output>"` with the five '
-                       f'fields): ' + cause_text(planned).split('\n', 1)[1].replace('\n', ' '))
+                       f'fields): ' + inline(cause_text(planned).split('\n', 1)[1].replace('\n', ' '), by, viewer))
         elif planned:
-            out.append(f'planned cause: plan item {plan} is not a fix: {planned[NOT_FIX]}')
+            out.append(f'planned cause: plan item {plan} is not a fix: {inline(planned[NOT_FIX], by, viewer)}')
     if timing_text(it.get('timing')):       # R10241-4: a member's card, segment by segment
         out.append(f'member timing: {timing_text(it["timing"])}')
     w = it.get('waiting')
     if w:
         out.append(f'waiting: on {", ".join(w["on"])}; pending {", ".join(w["pending"]) or "nothing"}'
                    + (f'; commit {w["commit"]}' if w.get('commit') else ''))
-        out.append(f'waiting result: {w["note"]}')
+        out.append(f'waiting result: {mark(w["note"], member_of_instance(w.get("instance")), viewer)}')
     given = it.get('given') or []
     if given and it.get('state') != 'done':
         # R6606/R6617: what earlier rounds of this card already gave the user, shown once (the daemon's resume note
@@ -107,7 +119,7 @@ def item_lines(it, items=None):
                    'your `ab done` / `ab wait` explain writes only what is new or changed since: the board puts '
                    'this in front of it, everywhere the result is read. The conclusion itself changed: pass '
                    '--rewrite and write the whole result):')
-        out += [f'given {i}: {g["text"]}' for i, g in enumerate(given, 1)]
+        out += [f'given {i}: {mark(g["text"], g.get("member"), viewer)}' for i, g in enumerate(given, 1)]
     r = it.get('recheck')
     if r:       # R2388: the card is closed; its recheck runs on as a daemon monitor
         f = r.get('fired')
@@ -116,28 +128,29 @@ def item_lines(it, items=None):
                    f'{f.get("why")}: see {f.get("card")}' if f
                    else 'the daemon is counting; it posts a new card when met or at the deadline'))
     for r in it.get('child_results') or []:
-        out.append(f'child result: {r["text"]}')
-    thread, full = thread_lines(it, items) if items else ([], set())   # R4233/R4282
+        out.append(f'child result: {mark(r["text"], rec_by(r, items), viewer)}')
+    thread, full = thread_lines(it, items, viewer=viewer) if items else ([], set())   # R4233/R4282
     if items:
-        out += _context_lines(it, items, full)
+        out += _context_lines(it, items, full, viewer)
     late = {n['seq'] for n in late_user_notes(it)}
     if late:
         out.append(f'!! {len(late)} user note(s) added after this item was claimed, not answered yet: '
                    f'{", ".join(f"note {s}" for s in sorted(late))}. Handle them; `ab done` / `ab wait` '
                    'need a line "note <n>: <what you did>" in explain for each.')
     for r in it.get('notes') or []:
-        mark = '!! ' if r.get('seq') in late else ''
+        new = '!! ' if r.get('seq') in late else ''
         num = f' {r["seq"]}' if r.get('seq') else ''
-        out.append(f'{mark}note{num} ({r.get("from") or "?"}): {r["text"]}')
+        out.append(f'{new}note{num} ({r.get("from") or "?"}): {mark(r["text"], rec_by(r, items), viewer)}')
     for o in it.get('options') or []:
         rec = ' (recommended)' if o['key'] == it.get('recommend') else ''
-        out.append(f'option {o["key"]}: {o["label"]}{rec}' + (f' - {o["desc"]}' if o['desc'] else ''))
+        out.append(f'option {o["key"]}: ' + inline(
+            f'{o["label"]}{rec}' + (f' - {o["desc"]}' if o['desc'] else ''), author, viewer))
     for ln in gittrack.describe(it.get('commits')):
         out.append(f'commit: {ln}')
     if it.get('git_error'):
         out.append(f'git_error: {it["git_error"]}')
     if it.get('body'):
-        out.append('---\n' + it['body'])
+        out.append('---\n' + mark(it['body'], author, viewer))
     if thread:
         out.append('\n' + '\n\n'.join(thread))
     return out

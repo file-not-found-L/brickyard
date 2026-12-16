@@ -41,7 +41,7 @@ from .board_base import (  # noqa: F401
     ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RENAMED, RECHECK_GATES, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
     _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
     _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, has_read, is_discuss,
-    is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX, member_wait)
+    is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX, member_of_instance, member_wait)
 from . import board_cycle
 from . import board_overlap as overlap
 from . import board_repair as repair
@@ -381,6 +381,9 @@ class Board:
                         w = it['waiting']
                         it['given'] = list(it.get('given') or []) + [{'t': w['t'], 'text': note,
                                                                       'fields': w.get('fields')}]   # R9109-1
+                        by_member = member_of_instance(w.get('instance'))
+                        if by_member:         # R16637: whose words that round is, once its instance is gone
+                            it['given'][-1]['member'] = by_member
                     it['waiting'] = None
                 if e.get('answers'):          # R2988: the answered questions that woke it (see ack_answers)
                     it['resumed_answers'] = list(e['answers'])
@@ -484,6 +487,9 @@ class Board:
             elif op == 'note':
                 rec = {'t': e['t'], 'seq': e['seq'], 'text': e.get('text') or '', 'from': e.get('by'),
                        'child': e.get('child')}
+                by_member = e.get('member') or member_of_instance(inst)
+                if by_member:                 # R16637: a member's words (membertext.rec_by)
+                    rec['member'] = by_member
                 (it['child_results'] if e.get('child') else it['notes']).append(rec)
                 if e.get('cause'):            # R12158: the cause written before the card's first code edit
                     it['cause'] = dict(e['cause'], t=e['t'], seq=e['seq'])
@@ -837,9 +843,13 @@ class Board:
            in the thread already). A card is noted at most once (the target may itself be the user's task).
         Every note is by a workload, never a human, so it wakes no worker. A cross-family failure is logged,
         never raised: the close itself has already happened."""
-        it = self.fold().get(item_id) or {}
+        own = self.fold()
+        it = own.get(item_id) or {}
         if it.get('state') not in ('done', 'cancelled'):
             return
+        from .membertext import carried_by
+        said = carried_by(it, own)      # R16637: a member's words say so on the note, on another family's board too
+        said = {'member': said} if said else {}
         verb = 'done' if it['state'] == 'done' else 'cancelled'
         # R6927: a result with a conclusion travels as that line (and where the rest is), not whole
         res = (short_result(it) if it['state'] == 'done' else None) or it.get('result') or ''
@@ -871,7 +881,8 @@ class Board:
                     return
                 start = it
             else:
-                board.note(target, text, by=by, instance=instance if board is self else None, child=label)
+                board.note(target, text, by=by, instance=instance if board is self else None, child=label,
+                           **said)
                 items = board.fold()
                 start = items.get(target) or {}
                 if board is self and start.get('state') not in ('done', 'cancelled'):
@@ -883,7 +894,8 @@ class Board:
                 text = f'{label} {verb}（结果在 {target} 上）: {res}'
             for root in sorted(r for r, why in host_tasks(items, start).items() if 'mention' not in why):
                 if root not in (target, item_id if board is self else None):
-                    board.note(root, text, by=up_by, instance=instance if board is self else None, relay=label)
+                    board.note(root, text, by=up_by, instance=instance if board is self else None, relay=label,
+                               **said)
         except Exception as ex:
             if board is self:
                 raise
@@ -1029,8 +1041,10 @@ class Board:
         return self.append({'op': 'wait_deadline', 'id': item_id, 'deadline_s': _positive(deadline_s), 'by': by},
                            check)
 
-    def note(self, item_id, text, by=None, instance=None, child=None, relay=None):
+    def note(self, item_id, text, by=None, instance=None, child=None, relay=None, member=None):
         """A line on an item's card that changes nothing else: a child's result, a backfilled fact.
+        `member` (R16637): the member whose words it passes on (_deliver_result); a note by one of their instances
+        needs none.
         `relay` (R5923): the child label (`Rnn` / `family:Rnn`) whose result this plain note carries up to the
         user's task (_deliver_result); the console then does not show that result a second time."""
         def check(items):
@@ -1040,6 +1054,8 @@ class Board:
             ev['child'] = child
         if relay:
             ev['relay'] = relay
+        if member:
+            ev['member'] = member
         out = self.append(ev, check)
         if instance and instance != AUTO and not child:
             it = self.fold().get(item_id) or {}
@@ -1369,9 +1385,11 @@ class Board:
         item_id, new = it['id'], None
         step = (it.get('after_merge') or '').strip()
         if step and not (it.get('merge') or {}).get('followup'):
+            from .membertext import inline, posted_by, result_marked     # R16637: a member's words in it say so
             body = (f'{item_id} 的分支已合进主分支。交卡时写明合并后要做的事：\n{step}\n\n'
                     f'照这件事做完再 done。本卡是 {item_id} 的子卡，结论会自动贴回 {item_id}。\n\n'
-                    f'{item_id}（{it.get("title") or ""}）的结果：\n{it.get("result") or ""}')
+                    f'{item_id}（{inline(it.get("title"), posted_by(it)) or ""}）的结果：\n'
+                    f'{result_marked(it.get("result"), it, self.fold()) or ""}')
             new = self.post('request', it.get('by') or it['to'], 'daemon',
                             f'合并后 {item_id}: {step}'[:200], body, refs=[item_id], parent=item_id,
                             modify=it.get('modify') is not False)['id']    # R8894: a value always
@@ -1701,6 +1719,7 @@ def plan_rechecks(items, now, facts, counted=True, default_deadline_s=None, meas
     """-> the steps Board.fire_rechecks writes (its doc), oldest card first: {id, why} with why 'no_line' (no
     recheck field), 'no_event' (+ note), or 'met' / 'expired' (+ post {to, title, body, modify}, figures?).
     `counted`: count gates were counted (fire_rechecks' count_since given)."""
+    from .membertext import inline, posted_by, result_marked
     plan = []
     recheck_cards = {((x.get('recheck') or {}).get('fired') or {}).get('card') for x in items.values()} - {None}
     for it in items.values():
@@ -1756,11 +1775,12 @@ def plan_rechecks(items, now, facts, counted=True, default_deadline_s=None, meas
                 f'选项写几种改法，以及退回那次提交、接受现状，并给出推荐；本卡等它的回答，用户选了才照选的做。'
                 f'同期有别的改动落地，前后对比只算初步。'
                 f'本卡是 {it["id"]} 的子卡，结论会自动贴回 {it["id"]}、让它对用户变回未读。{again}\n\n'
-                f'{it["id"]}（{it.get("title") or ""}）的原结果：\n{it.get("result") or ""}')
+                f'{it["id"]}（{inline(it.get("title"), posted_by(it)) or ""}）的原结果：\n'
+                f'{result_marked(it.get("result"), it, items) or ""}')     # R16637
         # R3464 (user, R3466): the recheck card is a child of the card it checks, so its conclusion is
         # noted back on that card (done -> parent note) and, by R3386, makes it unread for the user again
         step = {'id': it['id'], 'why': why,
-                'post': {'to': it.get('by') or it['to'], 'title': f'复查 {it["id"]}: {it.get("title") or ""}'[:200],
+                'post': {'to': it.get('by') or it['to'], 'title': f'复查 {it["id"]}: {inline(it.get("title"), posted_by(it)) or ""}'[:200],
                          'body': body, 'modify': it.get('modify') is not False}}   # R8894: as the card it checks
         if m and m.get('figures'):
             step['figures'] = m['figures']

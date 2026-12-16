@@ -301,9 +301,10 @@ class RemoteBoard:
             'recommend': recommend, 'parent': parent, 'type': type})
         return dict(got, seq=got.get('seq'), ts=got.get('ts'))     # handoff.write_handoff reads both
 
-    def note(self, item_id, text, by=None, instance=None, child=None, relay=None):
+    def note(self, item_id, text, by=None, instance=None, child=None, relay=None, member=None):
         if self.owner:
-            return self.owner_call('note', item_id, text, by, instance, child=child, relay=relay)
+            return self.owner_call('note', item_id, text, by, instance, child=child, relay=relay,
+                                   **({'member': member} if member else {}))
         return self.call('/api/member/note', {'id': item_id, 'text': text, 'instance': self._inst(instance)})
 
     def read(self, item_id, by, instance=None):

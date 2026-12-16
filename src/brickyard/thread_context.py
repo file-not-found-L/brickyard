@@ -15,6 +15,7 @@ pick in R4282) only long asks are cut."""
 import re
 
 from .board_text import CHECKLIST_ID, acceptance_text, checklist_text, in_frame, item_rounds, parse_checklist
+from .membertext import authored_rounds, mark, posted_by, rec_by, result_by, result_marked
 
 BUDGET_TOKENS = 40000    # R4282: the user's pick
 MAX_CARDS = 60           # walk bound; beyond it older rounds are not even named
@@ -133,6 +134,23 @@ def result_text(it):
     return '\n\n'.join(x for x in (round_full(f) for f in rs) if x)
 
 
+def _marked(o, show, items, viewer):
+    """R16637: -> the texts `show` gives of `o`'s rounds, a member's marked as theirs (membertext)."""
+    out = []
+    for f, member in authored_rounds(o):
+        t = show(f)
+        if t:
+            out.append(mark(t, member, viewer) if member else result_marked(t, o, items, viewer, whole=False))
+    return out
+
+
+def _result_for(o, items, viewer):
+    """result_text as a later card's instance reads it: a member's words marked (R16637)."""
+    if not item_rounds(o):
+        return mark(result_text(o), result_by(o), viewer)
+    return '\n\n'.join(_marked(o, round_full, items, viewer))
+
+
 _QUOTING = re.compile(r'Quoting (\S+) \(')
 
 
@@ -170,11 +188,11 @@ def _quote(s):
     return '\n'.join('> ' + ln for ln in (s or '').splitlines() or [''])
 
 
-def short_with_basis(o):
+def short_with_basis(o, items=None, viewer=None):
     """R7936 (R7891): what a round other than the quoted one shows of its result: each round's conclusion and,
     under it, its basis facts (round_short, R9109-3); then where the rest is. None when the result has no
     conclusion (older results)."""
-    rs = [x for x in (round_short(f) for f in item_rounds(o)) if x]
+    rs = _marked(o, round_short, items, viewer)
     if not rs:
         return None
     return '\n'.join(rs) + f'\n(要点和记录：`ab show {o["id"]}`)'
@@ -236,14 +254,15 @@ def latest_checklist(rs):
     return (o, checklist_text(f)) if f else (None, '')
 
 
-def thread_lines(it, items, budget=BUDGET_TOKENS):
+def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
     """-> (lines, ids): the "Thread so far" section for `it` ([] when it builds on nothing) and the ids of the
     rounds in it. R7936 (the user, R7891 / R7895 / R7915): each round carries its ask; the quoted round (the
     nearest along the Quote chain) its full result; the others each result round's conclusion + basis (the
     bases, read in order, are the line of reasoning: never folded or cut); a result without a conclusion (older
     ones) whole; the parent its conclusion + basis once done, else nothing past its ask. No round is folded to
     one line any more: only when the whole is over `budget` are the long asks (and old whole results) cut, to
-    ASK_CAPS in turn, and as a last resort the quoted round's result."""
+    ASK_CAPS in turn, and as a last resort the quoted round's result. R16637: asks, results, child results and the
+    checklist a member wrote come marked as theirs, unless `viewer` is that member (membertext)."""
     rs = rounds(it, items)
     if not rs:
         return [], set()
@@ -254,17 +273,17 @@ def thread_lines(it, items, budget=BUDGET_TOKENS):
         if how == 'parent' and o.get('state') != 'done':
             res = '(not finished: it waits for this card and its other children)'
         elif not quoted:
-            res = short_with_basis(o)
+            res = short_with_basis(o, items, viewer)
         if res is None:
-            res, cuttable = result_text(o), True
-            kids = [(r.get('text') or '').strip() for r in o.get('child_results') or ()]
+            res, cuttable = _result_for(o, items, viewer), True
+            kids = [mark((r.get('text') or '').strip(), rec_by(r, items), viewer) for r in o.get('child_results') or ()]
             if quoted and any(kids):    # R9109-3: a settled card's text held them; its fields do not
                 res = '\n\n'.join(x for x in (res, 'child results:\n' + '\n'.join(k for k in kids if k)) if x)
         if res and old_quote(it, o['id']):   # a card quoted before R4233 has the result in its body: not twice
             res, cuttable = '(quoted in full in this card\'s body above)', False
         head = (f'--- {how} {o["id"]} ({o["state"]}, {o.get("from") or "?"} -> {o.get("to") or "?"}'
                 + (', Plan' if o.get('discuss') else '') + ')')     # R8385: a Plan (discuss) round is marked
-        parts.append([head, asked_text(o), res or '', cuttable, quoted, o['id']])
+        parts.append([head, mark(asked_text(o), posted_by(o), viewer), res or '', cuttable, quoted, o['id']])
 
     def block(p):
         return f'{p[0]}\nasked:\n{_quote(p[1])}\nresult:\n' + (_quote(p[2]) if p[2] else '(no result yet)')
@@ -274,7 +293,7 @@ def thread_lines(it, items, budget=BUDGET_TOKENS):
     if checklist:
         clist = [f'=== The latest checklist on the Quote chain (R8587): {src["id"]}\'s, handed in with its '
                  'result. Items carried on from earlier lists keep their ids; `dropped:` says what was left out. ===',
-                 checklist]
+                 mark(checklist, next(m for f, m in reversed(authored_rounds(src)) if f['checklist']), viewer)]
     budget -= sum(tokens(x) for x in clist)
 
     def total():

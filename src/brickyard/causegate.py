@@ -57,8 +57,8 @@ def clean(cause, names=True):
 def plan_lists(it, items, iid):
     """-> the checklists (nearest first) that hold item `iid`, for card `it` posted from a plan: those of its
     parent's Quote chain (the authorized round that split the list, then the rounds it quotes), then of the card
-    the id names. Each as (the list's items, the item)."""
-    from .board_text import item_rounds
+    the id names. Each as (the list's items, the item, the member who wrote that list or None: R16637)."""
+    from .membertext import authored_rounds
     from .thread_context import rounds
     p = items.get(it.get('parent')) if it.get('parent') else None
     cands = ([p] + [o for o, how in rounds(p, items) if how == 'ref']) if p else []
@@ -66,10 +66,10 @@ def plan_lists(it, items, iid):
     if named is not None:
         cands.append(named)
     for o in cands:
-        for f in reversed(item_rounds(o)):
+        for f, member in reversed(authored_rounds(o)):
             for c in f['checklist']:
                 if c.get('id') == iid:
-                    yield f['checklist'], c
+                    yield f['checklist'], c, member
 
 
 def frame_text(it, items):
@@ -77,9 +77,10 @@ def frame_text(it, items):
     body of card `it`: the acceptance its to-dos serve (a shared one: every acceptance) and all limits, with the
     user's words, so whoever works or reads the card sees what it must meet. '' when it names no item of a tree."""
     from .board_text import asked_items, in_frame, item_text
-    want = {}
+    from .membertext import mark
+    want, by = {}, None
     for ask in asked_items(it):
-        lst, c = next(plan_lists(it, items, ask['id']), (None, None))
+        lst, c, member = next(plan_lists(it, items, ask['id']), (None, None, None))
         if not c or not (c.get('under') or in_frame(c)):
             continue
         # R16517: a card for what an unmet acceptance still needs names that acceptance itself, no to-do
@@ -87,9 +88,12 @@ def frame_text(it, items):
         for x in lst:
             if in_frame(x) and (x['kind'] == 'limit' or x['id'] in serves or 'shared' in serves):
                 want[x['id']] = x
+                by = by or member
     if not want:
         return ''
     rows = [ln for k in ('limit', 'acceptance') for x in want.values() if x['kind'] == k for ln in item_text(x)]
+    if by:      # R16637: a member's list says what the user decided in the member's words
+        return '\n\n这张卡要做的事所在的清单写了这些验收和限制：\n' + mark('\n'.join(rows), by)
     return '\n\n这张卡为下面的验收而做，做法不能违背它们和限制（用户定的）：\n' + '\n'.join(rows)
 
 
@@ -102,13 +106,18 @@ def planned_cause(it, items):
     if not ask:
         return None, None
     iid = ask['id']
-    for _, c in plan_lists(it, items, iid):
+    for _, c, _member in plan_lists(it, items, iid):
         if isinstance(c.get('cause'), dict):
             try:
                 return iid, clean(c['cause'], names=False)
             except ValueError:
                 return None, None
     return None, None
+
+
+def planned_by(it, items, iid):
+    """R16637: -> the member who wrote the cause planned_cause gives card `it` for item `iid`, or None."""
+    return next((m for _, c, m in plan_lists(it, items, iid) if isinstance(c.get('cause'), dict)), None)
 
 
 def settle(cause, plan=None, planned=None):

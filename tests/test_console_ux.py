@@ -350,6 +350,17 @@ class FollowUpTest(ServerBase):
         r2 = self.c.post('/api/quote', {'id': tid, 'text': 'and the male route too'})[1]
         self.assertEqual(self.items()[r2['id']]['refs'], [tid])
 
+    def test_quote_of_a_members_card_does_not_copy_its_title(self):   # R16637: it would read as the owner's words
+        t = self.board.post('request', 'scripts', 'user', 'go read the other family', trigger={'member': 'alice'})['id']
+        self.board.claim(t, 'scripts', 's1')
+        self.board.done(t, 's1', 'done')
+        n = self.c.post('/api/quote', {'id': t, 'text': 'next'})[1]['id']
+        new = self.items()[n]
+        self.assertIn(f'Quoting {t} (a card by member alice)', new['body'])
+        self.assertNotIn('other family', new['body'])
+        from brickyard.itemview import item_lines
+        self.assertIn('［来自成员 alice，', '\n'.join(item_lines(new, self.items())))
+
     def test_authorized_quotes_shown_on_the_quoted_card(self):   # R10271 (R10238-2): warn before a 2nd authorized Quote
         tid = self.finish(result='1. do a\n2. do b')
         self.assertEqual(self.card(tid)['authorized_quotes'], [])
