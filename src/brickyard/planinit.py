@@ -26,24 +26,24 @@ import subprocess
 
 from .board import Board
 from .control import planschema
+from .prompttext import texts
 from .winproc import quiet_kw
 
+TEXT = texts(__file__)
 WORKLOADS_HEAD = ('| Workload | Kind | Executor | Desired | Max | Owns | Notes |\n'
                   '|---|---|---|---|---|---|---|\n')
-MANUAL_NOTE = 'manual mode (ab plan adopt, R1536): no daemon; sessions run ab inbox/claim/done as this workload'
+MANUAL_NOTE = TEXT('manual-note')
 GITIGNORE = ('_board/', '_runtime/', '_status/', '_scratch/', '_drafts/', 'dashboard.md',
              '.brickyard/')     # R11095-1: the knowledge repository, a git repo of its own (knowledge.knowledge_repo)
-FINDINGS_POINTER = ('# Findings\n'
-                    'Kept in `knowledge/` (one file per entry, front matter `title:`, `anchor:` and `evidence:`). '
-                    'Check with `ab plan lint <plan_dir>` before committing.\n')
+FINDINGS_POINTER = TEXT('findings-pointer')
 _STOP = re.compile(r'^##\s+(phases|archived phases)\s*#*\s*$', re.I)
 
 
 def _sections_blank(name):
     """Body for an inserted section; the order of REQUIRED + workloads below is the insertion order."""
     return {
-        'goal': '<!-- one paragraph: what done looks like (written from a user-decided item) -->\n',
-        'direction': '<!-- rules still in force that need judgment, each citing its item -->\n',
+        'goal': TEXT('blank.goal'),
+        'direction': TEXT('blank.direction'),
     }[name]
 
 
