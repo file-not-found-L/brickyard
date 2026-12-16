@@ -445,6 +445,7 @@ class DaemonDenialTests(Base):
         self.assertEqual(len(pats), 2)
         self.assertIn('git -C <dir> show <rev>:<path>', paras[0])
         self.assertIn('merge queue', paras[1])
+        self.assertIn('`merge card/<id>`', paras[1])                # the one merge a knowledge card asks for
         r = actionrules.rules_of(self.fam)['denied']
         self.assertTrue(r['each'])
         self.assertEqual(len(r['blocks']), 2)

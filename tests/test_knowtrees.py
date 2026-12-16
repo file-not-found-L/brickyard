@@ -121,6 +121,54 @@ def test_member_knowledge_becomes_the_card_branch(tmp_path):
     assert _read(kr, 'm.md') is None                                       # nothing reached master
 
 
+def _member_conflict(tmp_path):
+    """R9 as take_member leaves it on a conflict: the host's side on card/R9, the member's in their namespace."""
+    plan, kr = _plan(tmp_path)
+    _write(kr, 'a.md', '---\ntitle: A\n---\nmember side\n')
+    _git('-C', kr, 'commit', '-qam', 'R9: member')
+    sha = _git('-C', kr, 'rev-parse', 'HEAD')
+    ref = knowtrees.member_ref('m-alice', 'R9')
+    _git('-C', kr, 'update-ref', ref, sha)
+    _git('-C', kr, 'reset', '-q', '--hard', 'HEAD~1')
+    h9 = knowtrees.ensure(plan, 'R9')
+    _write(h9, 'a.md', '---\ntitle: A\n---\nhost side\n')
+    assert knowtrees.take_member(plan, 'R9', 'm-alice', sha) == 'conflict'
+    return plan, kr, h9, ref
+
+
+def _settle(home, ref):
+    """Step 2 of the member-conflict card, with the git calls its text gives."""
+    body = knowtrees.member_conflict_body('R9', 'm-alice')
+    assert f'git -C <dir> diff HEAD...{ref}' in body and f'git -C <dir> show {ref}:<path>' in body
+    assert '+member side' in _git('-C', home, 'diff', f'HEAD...{ref}')
+    assert 'member side' in _git('-C', home, 'show', f'{ref}:knowledge/a.md')
+    _write(home, 'a.md', '---\ntitle: A\n---\nhost and member side\n')
+    _git('-C', home, 'add', '-A')
+    _git('-C', home, 'commit', '-q', '-m', 'R11: both sides')
+
+
+def test_member_conflict_is_settled_after_the_card_landed_and_its_folder_is_gone(tmp_path):
+    """R17589: the card is done right after its conflict card is posted, so its folder and branch are mostly gone."""
+    plan, kr, h9, ref = _member_conflict(tmp_path)
+    assert knowtrees.land(plan, 'R9')['status'] == 'landed'
+    assert not os.path.exists(h9) and knowtrees.branches(kr) == []
+    _settle(knowtrees.ensure(plan, 'R11'), ref)
+    assert knowtrees.land(plan, 'R11')['status'] == 'landed'
+    assert 'host and member side' in _read(kr, 'a.md')
+
+
+def test_member_conflict_is_settled_while_the_card_still_waits_for_its_code(tmp_path):
+    plan, kr, _h9, ref = _member_conflict(tmp_path)
+    h11 = knowtrees.ensure(plan, 'R11')
+    assert 'merge card/R9' in knowtrees.member_conflict_body('R9', 'm-alice')
+    _git('-C', h11, 'merge', '-q', 'card/R9')
+    _settle(h11, ref)
+    assert 'one' in _read(kr, 'a.md')                                      # master waits for R9 (after:R9)
+    assert knowtrees.land(plan, 'R9')['status'] == 'landed'
+    assert knowtrees.land(plan, 'R11')['status'] == 'landed'
+    assert 'host and member side' in _read(kr, 'a.md')
+
+
 def test_cancelled_card_branch_is_thrown_away(tmp_path):
     plan, kr = _plan(tmp_path)
     h = knowtrees.ensure(plan, 'R3')
