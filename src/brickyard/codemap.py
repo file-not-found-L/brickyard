@@ -23,7 +23,9 @@ import re
 import sys
 
 from . import knowledge as kn
+from .prompttext import texts
 
+TEXT = texts(__file__)
 CODE_EXT = ('.py', '.js', '.mjs', '.ts', '.jsx', '.tsx', '.md')
 SKIP_DIRS = {'.git', '__pycache__', '.pytest_cache', 'node_modules', '.mypy_cache', '.ruff_cache',
              'dist', 'build', '.venv', 'venv', '_scratch', '.planning', 'egg-info'}
@@ -239,27 +241,25 @@ def _split_target(target, rmap):
             return target, ''
         return None, ('path')                          # a bare path -> default repo
     if repo not in rmap:
-        return None, (f"unknown repo '{repo}'. Known: {', '.join(sorted(rmap)) or '(none)'}")
+        return None, TEXT('unknown-repo', repo=repo, known=', '.join(sorted(rmap)) or TEXT('none'))
     return repo, path.strip().lstrip('/')
 
 
 def render(rmap, target=None, grep=None):
     """-> (text, exit code). Pure (takes the repo map), so tests can drive it directly."""
     if not rmap:
-        return ('ab code map: no code repos (policy.json `repos`/`worktrees`, or AB_WORKTREE); '
-                'pass --plan-dir or run inside a plan family.'), 2
+        return TEXT('no-repos'), 2
     if target is None:
         repo = _default_repo(rmap)
         if not repo:
-            return (f'ab code map: name a repo: {", ".join(sorted(rmap))} (e.g. `ab code map {sorted(rmap)[0]}`).'), 2
+            return TEXT('name-a-repo', repos=", ".join(sorted(rmap)), first=sorted(rmap)[0]), 2
         rel = ''
     else:
         repo, rel = _split_target(target, rmap)
         if repo is None and rel == 'path':
             repo = _default_repo(rmap)
             if not repo:
-                return (f'ab code map: no default repo for path "{target}"; prefix it with a repo: '
-                        f'{", ".join(sorted(rmap))}.'), 2
+                return TEXT('no-default-repo', target=target, repos=", ".join(sorted(rmap))), 2
             rel = target.strip().lstrip('/')
         elif repo is None:
             return f'ab code map: {rel}', 2
@@ -270,7 +270,7 @@ def render(rmap, target=None, grep=None):
         if not rel and os.path.isdir(os.path.join(root, 'src')):
             full, rel = os.path.join(root, 'src'), 'src'
         else:
-            return f'ab code map: {repo}:{rel} does not exist under {root}', 2
+            return TEXT('missing', repo=repo, rel=rel, root=root), 2
     if not rel and os.path.isdir(os.path.join(full, 'src')):
         full, rel = os.path.join(full, 'src'), 'src'   # default overview = the src/ tree
     g = grep.lower() if grep else None
@@ -284,7 +284,7 @@ def render(rmap, target=None, grep=None):
             shown = f'{rel}/{relpath}' if rel else relpath
             lines += _render_file(root, shown, detail=bool(g), grep=g)
     body = '\n'.join(x for x in lines if x is not None)
-    return (body or f'ab code map: nothing matched {("grep " + grep) if grep else target or repo}'), 0
+    return (body or TEXT('no-match', what=("grep " + grep) if grep else target or repo)), 0
 
 
 def _render_file(root, relpath, detail, grep):
@@ -312,12 +312,12 @@ def main(argv):
             stream.reconfigure(encoding='utf-8')
         except Exception:
             pass
-    ap = argparse.ArgumentParser(prog='ab code', description='Live code map (ab code map).')
+    ap = argparse.ArgumentParser(prog='ab code', description=TEXT('help'))
     sub = ap.add_subparsers(dest='cmd', required=True)
-    m = sub.add_parser('map', help='print a generated map of the code')
-    m.add_argument('target', nargs='?', help='<repo>:<path|dir>, a repo name, or a path (default: the repo overview)')
-    m.add_argument('--grep', help='keep only files/symbols matching this word (shows symbols)')
-    m.add_argument('--plan-dir', dest='plan_dir', help='the plan family dir (default: AB_PLAN_DIR / AB_FAMILY_DIR)')
+    m = sub.add_parser('map', help=TEXT('help.map'))
+    m.add_argument('target', nargs='?', help=TEXT('help.target'))
+    m.add_argument('--grep', help=TEXT('help.grep'))
+    m.add_argument('--plan-dir', dest='plan_dir', help=TEXT('help.plan-dir'))
     a = ap.parse_args(argv)
     rmap = repo_map(resolve_plan_dir(a.plan_dir))
     text, code = render(rmap, a.target, a.grep)
