@@ -124,7 +124,9 @@ import sys
 
 from .. import promptclass
 from ..frontmatter import front_matter    # the repo's one front matter reader (flat keys, `- item` lists)
+from ..prompttext import texts
 
+TEXT = texts(__file__)
 HERE = os.path.dirname(os.path.abspath(__file__))
 RULE_FILE = 'RULE.md'
 HOOK_EVENTS = ('PreToolUse', 'PostToolUse')
@@ -271,7 +273,7 @@ def parse_cond(word):
         return f[1], False
     if len(f) == 2 and f[0] in FACTS and all(f[1].split('|')):
         return f[0], tuple(f[1].split('|'))
-    raise ValueError(f'start skill condition not understood: {word!r} (facts: {", ".join(FACTS)})')
+    raise ValueError(TEXT('cond.unknown', word=f'{word!r}', facts=", ".join(FACTS)))
 
 
 def holds(conds, facts):
@@ -291,7 +293,7 @@ def parse_trigger(line):
         return REFLECT_EVENT, (), 'card', ''
     if len(f) == 4 and f[0] in HOOK_EVENTS and f[2] in TRIGGER_KINDS:
         return f[0], tuple(t for t in f[1].split(',') if t), f[2], f[3].strip()
-    raise ValueError(f'action rule trigger not understood: {line!r}')
+    raise ValueError(TEXT('trigger.unknown', line=f'{line!r}'))
 
 
 def _rule_files(root):
@@ -310,7 +312,7 @@ def _rule_files(root):
             out.append((None, name, os.path.join(d, RULE_FILE)))
     for _k, topic, p in out:
         if topic in seen:
-            raise ValueError(f'{p}: the skill `{topic}` is also at {seen[topic]}: one folder per topic')
+            raise ValueError(TEXT('files.twice', path=p, topic=topic, other=seen[topic]))
         seen[topic] = p
     return out
 
@@ -324,20 +326,17 @@ def load(root=None, family=None):
     out = {}
     for kind, name, path in _rule_files(root):
         if kind is None and os.path.normcase(os.path.abspath(root)) == os.path.normcase(HERE):
-            raise ValueError(f'{path}: a skill of the brickyard package sits in {", ".join(KINDS)}/ (R4844)')
+            raise ValueError(TEXT('load.no-kind', path=path, kinds=", ".join(KINDS)))
         with open(path, encoding='utf-8') as fh:
             raw = fh.read()
         fm = front_matter(raw)
         if fm is None:
-            raise ValueError(f'{path}: no front matter')
+            raise ValueError(TEXT('load.no-front-matter', path=path))
         if 'families' in fm:    # R3438: the scope is where the file sits, not a key
-            raise ValueError(f'{path}: `families:` is gone (R3438): a skill for one plan family goes in that '
-                             f'family\'s folder, <family dir>/{FAMILY_SKILLS}/<topic>/RULE.md, without the key; one '
-                             'in the brickyard package is for every family')
+            raise ValueError(TEXT('load.families', path=path, skills=FAMILY_SKILLS))
         unknown = [k for k in fm if k not in KEYS]
         if unknown:     # a misspelt key would otherwise be dropped
-            raise ValueError(f'{path}: front matter key not understood: {", ".join(unknown)} '
-                             f'(keys: {", ".join(KEYS)})')
+            raise ValueError(TEXT('load.unknown-key', path=path, unknown=", ".join(unknown), keys=", ".join(KEYS)))
         try:
             classes = promptclass.parse(fm.get('class'))
         except ValueError as e:
@@ -355,38 +354,30 @@ def load(root=None, family=None):
         conds = tuple(parse_cond(c) for c in ([conds] if isinstance(conds, str) else conds))
         sent = any(t[0] in SENT_EVENTS for t in triggers)
         if start and (len(triggers) != 1 or fm.get('part') not in PARTS):
-            raise ValueError(f'{path}: a start skill has `trigger: start` alone and `part:` one of '
-                             f'{", ".join(PARTS)}')
+            raise ValueError(TEXT('load.start', path=path, parts=", ".join(PARTS)))
         if not start and (conds or 'part' in fm):
-            raise ValueError(f'{path}: `if:` and `part:` are for a start skill (`trigger: start`)')
+            raise ValueError(TEXT('load.not-start', path=path))
         if sent and (not all(t[0] in SENT_EVENTS for t in triggers) or not fm.get('when')):
-            raise ValueError(f'{path}: a sent skill has only `daemon …` / `hook …` / `value …` triggers and a '
-                             '`when:`')
+            raise ValueError(TEXT('load.sent', path=path))
         if sent and family:
-            raise ValueError(f'{path}: a sent skill is not a family\'s own (the sender decides who is sent it): it '
-                             'belongs in the brickyard package')
+            raise ValueError(TEXT('load.sent-family', path=path))
         # R4844: a manual skill: `trigger: button` alone, a label; the folder says the kind and must match
         manual = any(t[0] == BUTTON_EVENT for t in triggers)
         if manual and (len(triggers) != 1 or not fm.get('button') or not fm.get('brief')):
-            raise ValueError(f'{path}: a manual skill has `trigger: button` alone, a `button:` label and a `brief:` '
-                             '(the card\'s title)')
+            raise ValueError(TEXT('load.manual', path=path))
         if not manual and ('button' in fm or 'default' in fm or 'input' in fm):
-            raise ValueError(f'{path}: `button:`, `default:` and `input:` are for a manual skill '
-                             '(`trigger: button`)')
+            raise ValueError(TEXT('load.not-manual', path=path))
         dflt = str(fm.get('default') or 'on').lower()
         if dflt not in ('on', 'off') or (dflt == 'off' and family):
-            raise ValueError(f'{path}: `default:` is on or off, and only a skill of the brickyard package has it '
-                             '(a family\'s own manual skill is on for that family)')
+            raise ValueError(TEXT('load.default', path=path))
         each = str(fm.get('each') or '').strip().lower()
         blocks = [b.strip() for b in re.split(r'\n[ \t]*\n', body) if b.strip()]
         if each and (each != 'trigger' or not triggers or not all(t[0] in HOOK_EVENTS for t in triggers)
                      or len(blocks) != len(triggers)):
-            raise ValueError(f'{path}: `each: trigger` is for a hook skill whose body has one '
-                             f'paragraph per `trigger:` line ({len(triggers)} lines, {len(blocks)} paragraphs)')
+            raise ValueError(TEXT('load.each', path=path, lines=len(triggers), paragraphs=len(blocks)))
         want = KIND_PRINCIPLE if start else KIND_MANUAL if manual else KIND_JIT
         if kind is not None and kind != want:
-            raise ValueError(f'{path}: this skill belongs in {want}/ (R4844: `trigger: start` in principle/, '
-                             f'`trigger: button` (a Playbook) in playbooks/, every other trigger in jit/), not in {kind}/')
+            raise ValueError(TEXT('load.kind', path=path, want=want, kind=kind))
         # R2187: what `ab post` prints is written the same way (R3054: and what `ab done` / `ab wait` print)
         posted = any(t[0] in (POST_EVENT, DONE_EVENT) for t in triggers)
         if start or sent or posted or manual:   # R2049 / R2084: a body with conditions and values; what it asks and names
@@ -396,8 +387,7 @@ def load(root=None, family=None):
             rest = _IF.sub(lambda m: m.group(2), body)
             bad = [v for v in _VALUE.findall(rest) if v not in VALUES] + ['{if'] * ('{if ' in rest or '{end}' in rest)
             if bad:
-                raise ValueError(f'{path}: not a value a start skill can name: {", ".join(bad)} '
-                                 f'(values: {", ".join(VALUES)}; `{{if <condition>}}…{{end}}` does not nest)')
+                raise ValueError(TEXT('load.value', path=path, bad=", ".join(bad), values=", ".join(VALUES)))
         out[name] = {'brief': fm.get('brief') or '', 'stale_if': fm.get('stale_if') or '', 'watch': fm.get('watch') or '',
                      'class': classes,
                      'when': fm.get('when') or '', 'head': fm.get('head') or '',
@@ -411,9 +401,10 @@ def load(root=None, family=None):
                      'families': (family,) if family else None, 'src': os.path.dirname(path),
                      'pointer': hooked and str(fm.get('pointer') or '').lower() != 'no',
                      'elsewhere': fm.get('elsewhere') or ('' if hooked else
-                                                         'not in the start brief: the card its button posts'
+                                                         # for `document`, no instance is given them
+                                                         'not in the start brief: the card its button posts'  # not-prompt: the settings page
                                                          if manual else
-                                                         'not in the start brief: `ab post` prints it then'),
+                                                         'not in the start brief: `ab post` prints it then'),  # not-prompt: the settings page
                      'triggers': triggers, 'body': body}
     return dict(sorted(out.items(), key=lambda kv: (kv[1]['order'], kv[0])))
 
@@ -459,8 +450,7 @@ def rules_of(family=None):
     own = load(src, family=family_name(family))
     clash = sorted(set(own) & set(RULES))
     if clash:
-        raise ValueError(f'{src}: {", ".join(clash)} is also a skill of the brickyard package: give the family\'s '
-                         'own skill another name')
+        raise ValueError(TEXT('rules-of.clash', src=src, clash=", ".join(clash)))
     return dict(sorted({**RULES, **own}.items(), key=lambda kv: (kv[1]['order'], kv[0])))
 
 
@@ -509,7 +499,7 @@ def family_of(env=None, board_root=None):
 def scope(topic, family=None):
     """The topic's scope in words, for `ab rules`."""
     fams = rules_of(family)[topic]['families']
-    return 'all plan families' if fams is None else 'only plan family ' + ', '.join(fams)
+    return TEXT('scope.all') if fams is None else TEXT('scope.family', names=', '.join(fams))
 
 
 def by_hook(topic, family=None):
@@ -661,15 +651,15 @@ def pointer(family=None):
 def main(argv=None):
     """`ab rules [<topic> ...] [--plan-dir DIR]`: print the rules of the topics (no topic: the list)."""
     import argparse
-    p = argparse.ArgumentParser(prog='ab rules', description='rules for one moment of work (R574)')
+    p = argparse.ArgumentParser(prog='ab rules', description=TEXT('main.what'))
     family = family_dir_of()     # R3438: the family's own skills (<family dir>/skills/) are topics here too
     topics = topics_of(family)
     p.add_argument('topic', nargs='*', help=' | '.join(topics))
-    p.add_argument('--plan-dir', dest='plan_dir', help='the plan dir (default: $AB_PLAN_DIR / $AB_FAMILY_DIR)')
+    p.add_argument('--plan-dir', dest='plan_dir', help=TEXT('main.plan-dir'))
     a = p.parse_args(argv)
     bad = [t for t in a.topic if t not in topics]
     if bad:
-        print(f'ab rules: no topic {", ".join(bad)} (topics: {", ".join(topics)})', file=sys.stderr)
+        print(TEXT('main.no-topic', bad=", ".join(bad), topics=", ".join(topics)), file=sys.stderr)
         return 2
     rs = rules_of(family)
     if not a.topic:
@@ -681,7 +671,7 @@ def main(argv=None):
 
     def one(t):     # R2047/R3438: a family's own topic prints with its scope said first
         note = '' if rs[t]['families'] is None else \
-            f'[`{t}` is for {scope(t, family)}, from {rs[t]["src"]}]\n'.replace('\\', '/')
+            TEXT('main.scope-note', topic=t, scope=scope(t, family), src=rs[t]["src"]).replace('\\', '/')
         return note + text(t, plan, os.environ.get('AB_PLAN_LINT') or None, family)
     print('\n\n'.join(one(t) for t in a.topic))
     return 0
