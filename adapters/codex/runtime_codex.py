@@ -61,8 +61,11 @@ if os.path.join(REPO, 'src') not in sys.path:
     sys.path.insert(0, os.path.join(REPO, 'src'))
 
 from brickyard.procs import pid_alive, proc_ctime, proc_exe, same_process  # noqa: E402
+from brickyard.prompttext import texts  # noqa: E402
 from brickyard.runtime import Runtime, RuntimeError_, clip, editor_env  # noqa: E402
 from brickyard.winproc import background_kw  # noqa: E402
+
+TEXT = texts(__file__)
 
 # The credentials of the other backends (R1574; held here since R12838 removed the vertex adapter it came from).
 OTHER_BACKEND_KEYS = ('AB_GEMINI_SA_FILE', 'AB_GEMINI_SECRETS', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'DEEPSEEK_API_KEY')
@@ -339,13 +342,11 @@ class CodexRuntime(Runtime):
                 'lint': f'{self.python} -m brickyard ab plan lint'}
 
     def setup_steps(self, workload, plan_dir, workdir):
-        steps = ['You are a headless Codex agent: no human is watching and nobody can approve a command, so do '
-                 'the work with your tools and report only through the board. Run each board command as its own '
-                 'shell command.']
+        steps = [TEXT('setup.headless')]
         try:
             from brickyard import userprefs
-            steps.append("The user's standing preferences (values from "
-                         f"{userprefs.path().replace(os.sep, '/')} [user]): " + userprefs.prefs_text())
+            steps.append(TEXT('setup.preferences', path=userprefs.path().replace(os.sep, '/'),
+                              prefs=userprefs.prefs_text()))
         except Exception:
             pass
         return steps
