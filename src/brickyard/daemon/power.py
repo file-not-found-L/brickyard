@@ -2,8 +2,8 @@
 
 Three user-driven controls over a whole plan family, by a marker file — never Windows scheduled tasks:
 
-  pause(fdir, ref)   set every workload's `Desired` to `paused` in task_plan.md and commit (the message must
-                     cite the user-decided item `ref`, R1129/spechook). The daemon keeps ticking cheaply and
+  pause(fdir, ref)   set every workload's `Desired` to `paused` in task_plan.md and commit (`ref`, the
+                     item it came from, goes in the message). The daemon keeps ticking cheaply and
                      the watchdog keeps it alive; reconcile's pause proposals then stop the running instances.
                      Cheapest and reversible. -> {ok, message, changed}.
 
@@ -192,7 +192,7 @@ def retire_manual_note(fdir, ref=None):
         return {'ok': True, 'changed': 0, 'message': 'no manual-mode note on a running workload'}
     atomic_write(plan, new)
     msg = f'{ref}: ' if ref else ''
-    ok, sha, err = _commit_plan(fdir, f'{msg}drop the manual-mode note from {changed} running workload(s)')
+    ok, sha, err = _commit_plan(fdir, f'{msg}drop the manual-mode note from {changed} running workload(s)', text)
     if not ok:
         atomic_write(plan, text)
         return {'ok': False, 'changed': 0, 'message': f'manual-mode note kept, commit not made ({err})'}
@@ -209,13 +209,27 @@ def _git(repo, *args):
     return p.stdout
 
 
-def _commit_plan(fdir, message):
+def _only_ours(fdir, before):
+    """True when `before`, task_plan.md as it was just before the program's own edit, holds no uncommitted change to a
+    section only the user decides on: what is committed there is then the program's edit alone."""
+    from ..control import spechook
+    try:
+        head = _git(fdir, 'show', 'HEAD:./task_plan.md')
+    except Exception:
+        return False
+    return not spechook.changed_sections(head, before) & set(spechook.USER_KEYS)
+
+
+def _commit_plan(fdir, message, before):
     """Commit task_plan.md with `message`. -> (ok, sha_or_None, error_or_None). A non-repo / hook refusal is
-    returned, not raised: the on-disk edit already took effect (reconcile reads the file, not git)."""
+    returned, not raised: the on-disk edit already took effect (reconcile reads the file, not git). R17650: the
+    program's own edit (`before`: the text it edited) is not held to the spechook, which asks for a card of this
+    family's board and for a running board service; with someone's uncommitted spec edit in the file it is."""
+    skip = ['--no-verify'] if _only_ours(fdir, before) else []
     plan = paths(fdir)['plan']
     try:
         _git(fdir, 'add', '--', plan)
-        _git(fdir, 'commit', '-q', '-m', message, '--', plan)
+        _git(fdir, 'commit', '-q', *skip, '-m', message, '--', plan)
         return True, _git(fdir, 'rev-parse', 'HEAD').strip(), None
     except Exception as e:
         return False, None, str(e)
@@ -233,7 +247,7 @@ def _edit_desired(fdir, target, only_paused, ref, verb):
         return {'ok': True, 'changed': 0, 'message': f'no workload to {verb} (Desired already as wanted)'}
     atomic_write(plan, new)
     msg = f'{ref}: ' if ref else ''
-    ok, sha, err = _commit_plan(fdir, f'{msg}{verb} family - set {changed} workload(s) Desired={target}')
+    ok, sha, err = _commit_plan(fdir, f'{msg}{verb} family - set {changed} workload(s) Desired={target}', text)
     tail = f'committed {sha[:10]}' if ok else f'commit not made ({err})'
     return {'ok': True, 'changed': changed, 'message': f'{changed} workload(s) set to {target}; {tail}'}
 

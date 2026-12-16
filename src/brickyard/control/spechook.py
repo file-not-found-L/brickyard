@@ -9,8 +9,11 @@ guard ("what can be intercepted must not rely on memory"):
 - any other change (findings.md, other sections) needs nothing. (`## Goal Ledger` was dropped, R445, and
   `## Principles`, R2472: a leftover one is an ordinary section, so removing it needs no citation.)
 
-Installed as `.git/hooks/commit-msg` of the knowledge repo:  exec python -m brickyard.control.spechook "$1"
-Git runs hooks from the top of the work tree, so the repo is the cwd and the board is `<repo>/_board`.
+Installed (R17650) as `.git/hooks/commit-msg` of every family's plan folder: by a starting daemon for its own family
+and the ones beside it (install_all), by `ab plan init|adopt` for a new one; nobody installs it by hand. The program's
+own edits of the Workloads table (Pause, Start, a rename) pass without a citation (daemon/power.py _commit_plan).
+Git runs hooks from the top of the work tree, so the repo is the cwd; the board is `_board` there, or beside the
+repository's `.git` when the commit is made in a linked worktree.
 """
 import argparse
 import os
@@ -18,6 +21,7 @@ import re
 import subprocess
 import sys
 
+from .. import famcount, knowcheck
 from ..board_base import BoardError
 from ..boardclient import open_board
 from ..prompttext import texts
@@ -107,6 +111,41 @@ def staged_plan(repo):
     return old, new
 
 
+def board_dir(repo):
+    """-> `<repo>/_board`; in a linked worktree, which has none, the one of the plan folder it belongs to."""
+    here = os.path.join(repo, '_board')
+    if not os.path.isdir(here):
+        code, out = _git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+        main_one = os.path.join(os.path.dirname(os.path.normpath(out.strip())), '_board') if code == 0 else ''
+        if main_one and os.path.isdir(main_one):
+            return main_one
+    return here
+
+
+def install(plan_dir, python=None, src=None):
+    """R17650: write this check as the commit-msg hook of the plan folder's own repository. -> True when something
+    was written; a folder without a repository of its own, or without task_plan.md, is left alone. Idempotent."""
+    if not os.path.isfile(os.path.join(plan_dir, PLAN)):
+        return False
+    py, src = knowcheck.where(python, src)
+    return knowcheck.write_hooks(plan_dir, ('commit-msg',), TEXT('hook-script', py=py, src=src))
+
+
+def install_all(family_dir):
+    """install() for this family and every one beside it: one whose daemon is off gets it too. -> [plan dirs
+    written]. A folder that cannot be written is skipped."""
+    out = []
+    for name, d in famcount.family_dirs(family_dir):
+        if name[:1] in ('_', '.'):
+            continue        # archive, trash
+        try:
+            if install(d):
+                out.append(d)
+        except OSError:
+            pass
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='python -m brickyard.control.spechook', description=__doc__.split('\n')[0])
     ap.add_argument('msgfile')
@@ -119,7 +158,7 @@ def main(argv=None):
         return 0
     with open(a.msgfile, encoding='utf-8', errors='replace') as fh:
         message = fh.read()
-    board = open_board(a.board or os.path.join(repo, '_board'))     # R14986: through the board service
+    board = open_board(a.board or board_dir(repo))     # R14986: through the board service
     try:
         there = board.exists()
         items = board.fold() if there else {}

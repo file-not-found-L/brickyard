@@ -31,7 +31,7 @@ from ..board import Conflict
 from ..control.common import ControlError, UsageError, atomic_write, paths
 from ..control.spec import _HEAD, _SEP, _cells, _name
 
-REF = 'R563'    # cited by the task_plan.md commit of a rename (spechook; a refusal there is only noted)
+REF = 'R563'    # named by the task_plan.md commit of a rename
 TRASH = '_trash'
 _NAME = re.compile(r'[^\W_][\w.-]{0,63}')
 _RESERVED = {'con', 'prn', 'aux', 'nul'} | {f'com{i}' for i in range(1, 10)} | {f'lpt{i}' for i in range(1, 10)}
@@ -207,7 +207,8 @@ def rename(fams, name, new):
     if changed:
         from ..daemon import power
         atomic_write(paths(nd)['plan'], new_text)
-        ok, _sha, err = power._commit_plan(nd, f'{REF}: family renamed {name} -> {new} - workload row renamed too')
+        ok, _sha, err = power._commit_plan(nd, f'{REF}: family renamed {name} -> {new} - workload row renamed too',
+                                            text)
         notes.append(f'workload `{name}` renamed to `{new}` in task_plan.md' + ('' if ok else f' (not committed: {err})'))
     _forget(fams, d)
     return {'name': new, 'dir': nd, 'notes': notes,

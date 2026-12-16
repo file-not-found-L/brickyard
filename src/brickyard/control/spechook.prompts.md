@@ -31,3 +31,18 @@ class: interface
 watch: [#main, #check]
 
 commit refused by brickyard spechook: {why}
+
+@@ hook-script
+class: interface
+watch: [#install, #main]
+
+#!/bin/sh
+# brickyard: check on the plan's Goal / Direction / Workloads (R1129, R17650). Written by the daemon
+# (brickyard.control.spechook.install); an edit here is overwritten.
+PY='{py}'
+SRC='{src}'
+if [ ! -f "$PY" ] || [ ! -d "$SRC/brickyard" ]; then
+  echo "brickyard spechook: $PY or $SRC/brickyard is gone: not checked" >&2
+  exit 0
+fi
+PYTHONPATH="$SRC" exec "$PY" -m brickyard.control.spechook "$1"{nl}

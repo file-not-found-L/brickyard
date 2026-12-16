@@ -1,7 +1,6 @@
 """R1197 (R1129 = 1B + hook): commit-msg guard on task_plan.md spec sections in the knowledge repo."""
 import os
 import subprocess
-import sys
 
 import pytest
 
@@ -115,12 +114,8 @@ def repo(tmp_path):
     b.claim(q, 'user', 'u')
     b.done(q, 'u', 'B')
     mine = b.post('request', 'w', 'w', 'chore')['id']
-    hook = r / '.git' / 'hooks' / 'commit-msg'
-    src = os.path.join(os.path.dirname(os.path.dirname(spechook.__file__)), '..')
-    hook.write_text('#!/bin/sh\nPYTHONPATH="%s" exec "%s" -m brickyard.control.spechook "$1"\n'
-                    % (os.path.abspath(src).replace('\\', '/'), sys.executable.replace('\\', '/')),
-                    encoding='utf-8', newline='\n')
-    hook.chmod(0o755)
+    assert spechook.install(str(r)) is True
+    assert spechook.install(str(r)) is False             # written once, then left alone
     return r, q, mine
 
 
@@ -166,3 +161,70 @@ def test_main_reads_the_board_through_its_service_only(tmp_path, repo, monkeypat
     monkeypatch.setattr(Board, 'events', lambda b: pytest.fail('read the board files'))
     assert spechook.main([str(msg), '--repo', str(r)]) == 5
     assert 'no board service recorded' in capsys.readouterr().err
+
+
+def test_linked_worktree_reads_the_plan_folders_board(repo, tmp_path):
+    """R17650: a spec branch in a worktree of the plan folder has no `_board` of its own."""
+    r, user_q, mine = repo
+    wt = tmp_path / 'wt'
+    _git(r, 'worktree', 'add', '-q', '-b', 'spec', str(wt))
+    (wt / 'task_plan.md').write_text(edit(PLAN, 'Do the thing.', 'Do more.'), encoding='utf-8', newline='\n')
+    _git(wt, 'add', 'task_plan.md')
+    assert _commit(wt, f'{mine}: goal').returncode != 0
+    assert _commit(wt, f'{user_q}=B: goal').returncode == 0
+
+
+def test_install_all_reaches_the_families_beside_it(repo, monkeypatch):
+    """R17650: a starting daemon installs it for every family, also one whose own daemon is off; not the archive,
+    not a folder that is no repository."""
+    r, _, _ = repo
+    monkeypatch.delenv('AB_FAMILIES_ROOT', raising=False)
+    for name, git in (('other', True), ('_archive', True), ('plain', False)):
+        d = r.parent / name
+        (d / '_board').mkdir(parents=True)
+        (d / '_board' / 'board.jsonl').write_text('', encoding='utf-8')
+        (d / 'task_plan.md').write_text(PLAN, encoding='utf-8')
+        if git:
+            _git(d, 'init', '-q')
+    assert [os.path.basename(d) for d in spechook.install_all(str(r))] == ['other']
+    assert (r.parent / 'other' / '.git' / 'hooks' / 'commit-msg').is_file()
+    assert spechook.install_all(str(r)) == []
+
+
+def test_moved_install_lets_the_commit_through(repo, tmp_path):
+    r, _, mine = repo
+    spechook.install(str(r), src=str(tmp_path / 'nowhere'))
+    (r / 'task_plan.md').write_text(edit(PLAN, 'Do the thing.', 'Do more.'), encoding='utf-8', newline='\n')
+    _git(r, 'add', 'task_plan.md')
+    res = _commit(r, f'{mine}: goal')
+    assert res.returncode == 0 and 'not checked' in res.stderr
+
+
+def test_program_edit_passes_but_carries_no_one_elses_spec_edit(repo):
+    """R17650: Pause names a card this board does not hold; it still commits, unless the file already held an
+    uncommitted Goal edit, which would go in with it."""
+    from brickyard.daemon import power
+    r, _, _ = repo
+    p = r / 'task_plan.md'
+    old = p.read_text(encoding='utf-8')
+    mine = edit(old, '| w | long |', '| w | script |')
+    p.write_text(mine, encoding='utf-8', newline='\n')
+    ok, sha, err = power._commit_plan(str(r), 'R2267: pause', old)
+    assert ok and sha, err
+    sneaked = edit(mine, 'Do the thing.', 'Do less.')
+    p.write_text(edit(sneaked, '| w | script |', '| w | long |'), encoding='utf-8', newline='\n')
+    ok, _sha, err = power._commit_plan(str(r), 'R2267: pause', sneaked)
+    assert not ok
+
+
+def test_a_starting_daemon_installs_it(repo):
+    """R17650: the first tick of a daemon run, once; a later one finds it as it should be and logs nothing."""
+    from brickyard.daemon import core
+    r, _, _ = repo
+    hook = r / '.git' / 'hooks' / 'commit-msg'
+    hook.unlink()
+    seen = []
+    core._install_spechooks(str(r), lambda what, **kw: seen.append((what, kw)))
+    assert hook.is_file() and [w for w, _ in seen] == ['spechook_installed']
+    core._install_spechooks(str(r), lambda what, **kw: seen.append((what, kw)))
+    assert len(seen) == 1

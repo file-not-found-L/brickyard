@@ -132,28 +132,39 @@ def main(argv=None):
     return 1
 
 
-def script(python=None, src=None):
-    """The hook file: runs this module with the daemon's Python and package; passes (with a note) when either is
-    gone, so a moved install does not stop every knowledge commit."""
+def where(python=None, src=None):
+    """-> (Python, package source folder) a hook file runs with, posix: the daemon's own by default."""
     py = python or sys.executable
     d, b = os.path.split(py)
     if b.lower() == 'pythonw.exe':          # no console: what the hook prints would be lost
         py = os.path.join(d, 'python.exe')
     src = src or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    py, src = py.replace('\\', '/'), src.replace('\\', '/')
+    return py.replace('\\', '/'), src.replace('\\', '/')
+
+
+def script(python=None, src=None):
+    """The hook file: runs this module with the daemon's Python and package; passes (with a note) when either is
+    gone, so a moved install does not stop every knowledge commit."""
+    py, src = where(python, src)
     return TEXT('hook-script', py=py, src=src, mark=MARK)
 
 
 def install(repo, python=None, src=None):
-    """Write the hooks into knowledge repository `repo` (shared by its card worktrees) and point core.hooksPath at
-    them (over a global hooksPath, as runner.py does). -> True when something was written. Idempotent."""
+    """Write the hooks into knowledge repository `repo` (shared by its card worktrees). -> True when something was
+    written. Idempotent."""
+    return write_hooks(repo, HOOKS, script(python, src))
+
+
+def write_hooks(repo, names, body):
+    """Write `body` as the hooks `names` of `repo` (control/spechook.py installs the plan folder's with it) and point
+    core.hooksPath at them (over a global hooksPath, as runner.py does). -> True when something was written."""
     gd = os.path.join(repo, '.git')
     if not os.path.isdir(gd):
         return False
     hooks = os.path.join(gd, 'hooks')
     os.makedirs(hooks, exist_ok=True)
-    body, wrote = script(python, src), False
-    for h in HOOKS:
+    wrote = False
+    for h in names:
         p = os.path.join(hooks, h)
         try:
             with open(p, encoding='utf-8') as fh:

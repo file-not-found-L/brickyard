@@ -15,7 +15,8 @@ Both end in the same state, the shape docs/plan.md calls `ab/v1`, in *manual mod
 - `.gitignore` lists the runtime dirs (`_board/` ...), missing lines appended,
 - git: `git init` + a first commit of the plan files (.gitignore and every top-level *.md but
   dashboard.md), unless the dir is already inside a work tree: the plan's own repo (top == dir) only
-  gets its untracked plan files committed; a repo above it is the user's, nothing is committed.
+  gets its untracked plan files committed; a repo above it is the user's, nothing is committed,
+- the plan's own repo has the commit check on Goal / Direction / Workloads (control/spechook.py, R17650).
 Idempotent, and it never deletes or rewrites existing text: it only adds what is missing and prints
 each step. What it cannot fix (e.g. a retired `## Next Step`) is printed as a note from planschema.
 """
@@ -25,7 +26,7 @@ import re
 import subprocess
 
 from .board import Board
-from .control import planschema
+from .control import planschema, spechook
 from .prompttext import texts
 from .winproc import quiet_kw
 
@@ -156,7 +157,8 @@ def _git_setup(d, verb, say):
             say(f'git: already inside the work tree {top}; plan files all tracked')
             return
         _git(d, 'add', '--', *files)
-        r = _git(d, 'commit', '-q', '-m', f'ab plan {verb}: plan files left untracked', '--', *files)
+        # --no-verify: a file never committed before holds no decided spec the spechook could guard
+        r = _git(d, 'commit', '-q', '--no-verify', '-m', f'ab plan {verb}: plan files left untracked', '--', *files)
         if r.returncode:
             say(f'git: already inside the work tree {top}; commit of {", ".join(files)} failed '
                 f'({(r.stderr or r.stdout).strip()[:200]}): commit by hand')
@@ -218,6 +220,11 @@ def setup(plan_dir, verb, workload=None, goal=None, git=True, say=print):
         say(f'.gitignore: added {" ".join(missing)}')
     if git:
         _git_setup(d, verb, say)
+        try:
+            if spechook.install(d):     # after the first commit, which has no card to cite
+                say('git: commit check on Goal, Direction and Workloads installed')
+        except OSError as e:
+            say(f'git: commit check not installed ({e}); the next daemon start installs it')
     for p in planschema.check(_read(tp)):
         say(f'note: {p}')
     say(f'ready: work it with ab --board "{os.path.join(d, "_board")}" --as {workload} inbox|claim|done '

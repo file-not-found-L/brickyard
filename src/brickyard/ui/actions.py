@@ -889,7 +889,7 @@ def save_reply(fdir, inst, n, text):
         fh.write(text)
 
 
-POWER_REF = 'R2267'   # the user-decided item the pause / resume commits must cite (R1129/spechook; R2286 OK'd plan A)
+POWER_REF = 'R2267'   # the item the pause / resume commits name (R2286 OK'd plan A)
 
 
 def pause_family(fdir, now=None):

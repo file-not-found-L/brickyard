@@ -299,7 +299,10 @@ class ManualNoteTests(Base):
         self.assertIn('| `scripts/` | owns the db |', self.plan_text())
 
     def test_refused_commit_leaves_file_as_it_was(self):
-        before = self.plan_text()
+        # R17650: an uncommitted spec edit is in the file, so the hook is asked
+        before = self.plan_text().replace('| mirror |', '| mirror2 |', 1)
+        with open(os.path.join(self.fdir, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write(before)
         hook = os.path.join(self.fdir, '.git', 'hooks', 'commit-msg')
         with open(hook, 'w', encoding='utf-8', newline='\n') as fh:
             fh.write('#!/bin/sh\nexit 1\n')

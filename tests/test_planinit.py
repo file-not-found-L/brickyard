@@ -108,6 +108,7 @@ def test_git_init_and_first_commit(tmp_path, capsys):
     tracked = set(r.stdout.split())
     assert {'task_plan.md', 'findings.md', '.gitignore'} <= tracked
     assert not any(t.startswith('_board') for t in tracked)
+    assert (d / '.git' / 'hooks' / 'commit-msg').is_file()      # R17650: the Goal / Direction check
     capsys.readouterr()
     # second run: already a repo, nothing committed
     assert cli.main(['plan', 'adopt', str(d)]) == 0

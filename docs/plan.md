@@ -20,7 +20,7 @@ Encountered, Notes, …).
 
 | Section | Required | Written by | Shape / rule | Source |
 |---|---|---|---|---|
-| `## Goal` | yes | a user-decided item only | not empty (HTML comments don't count); intent and limits only: `ab plan lint` reports a Goal / Direction line that reads as state or names code no plan repo has, and `ab done` asks once when a card's commits or result touch a line's names or terms (control/goalcheck.py, R13580) | SKILL.md State zone; task_plan commit-msg hook (R1129) |
+| `## Goal` | yes | a user-decided item only | not empty (HTML comments don't count); intent and limits only: `ab plan lint` reports a Goal / Direction line that reads as state or names code no plan repo has, and `ab done` asks once when a card's commits or result touch a line's names or terms (control/goalcheck.py, R13580) | SKILL.md State zone; task_plan commit-msg hook (R1129, installed by R17650) |
 | `## Goal Ledger` | dropped (R445 / R449 = B) | nobody | not read, not required, not reported: progress and evidence are the board and git log; acceptance criteria that matter go in `## Goal` | was SKILL.md "Goal Ledger" |
 | `## Direction` | no (optional: still-in-force decisions may live as board pending-user items instead; `planschema.REQUIRED` is Goal only) | a user-decided item only, citing it | if present, once; rules still in force that need judgment; no line cap (R13568) | SKILL.md State zone (R718); R1002 |
 | `## Workloads` | yes (defines daemon-managed) | the user | see control.md | control.md |
@@ -54,7 +54,9 @@ Both are idempotent and never delete or rewrite existing text (`brickyard/planin
 what is missing: `_board/`; `## Goal` / `## Direction` / `## Workloads` in task_plan.md
 (inserted before `## Phases`); `knowledge/` and, if absent, a findings.md pointing to it; the runtime
 lines in `.gitignore`; and `git init` + a first commit of the plan files, unless the dir is already in a
-work tree (then nothing is committed). What they cannot fix without deleting text, such as a leftover
+work tree (then nothing is committed). A plan folder that is a repository of its own also gets the commit check on
+Goal / Direction / Workloads (`control/spechook.py`, R17650); a starting daemon writes it again, for its family and
+the ones beside it, where it is missing or differs. What they cannot fix without deleting text, such as a leftover
 `## Next Step`, is printed as `note:`; edit it by hand. `--no-git` skips the git step.
 
 The Workloads row is `<workload> | long | ai | paused | 6` (Max 6, R49; workload = the dir name unless `--workload`).
