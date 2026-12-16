@@ -339,6 +339,8 @@ class Board:
                     items[e['id']]['discuss'] = True
                 if e.get('repairs'):                # R16438: the repair card of a failed merge (board_repair)
                     repair.tag(items, own, e['id'], e['repairs'])
+                if e.get('carries'):                # R16536: it brings that plan's commits into base (core_plans)
+                    items[e['id']]['carries'] = e['carries']
                 if e.get('needs_changes'):          # R14079: the answer box asks for Allow changes
                     items[e['id']]['needs_changes'] = True
                 if e.get('hands_over') in items:    # R3056: a forward item takes the answer to that question
@@ -562,8 +564,10 @@ class Board:
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None, wait=False,
              options=(), recommend=None, parent=None, route=None, model=None, trigger=None,
              hands_over=None, origin=None, modify=None, cross_family=False, effort=None, discuss=False,
-             assignee=None, touches=None, needs_changes=False, repairs=None):
+             assignee=None, touches=None, needs_changes=False, repairs=None, carries=None):
         """`repairs` (R16438, the daemon's own cards only): the cards whose failed merge this one repairs (board_repair).
+        `carries` (R16536, the daemon's own cards only): the plan whose commits this card brings into base
+        (core_plans): it hands in its whole branch, whatever cards the commits name (gittrack.at_done).
         `needs_changes` (R14079, `ab post --needs-changes`): a worker's question to the user whose every
         answer means changing code; the console marks its answer box "tick Allow changes" (an answer without it
         authorizes nothing). Kept only on a request to a person from a non-person, dropped on a Plan card's question.
@@ -609,6 +613,8 @@ class Board:
             ev['urgent'] = True
         if repairs and frm == 'daemon' and not instance:
             ev['repairs'] = list(repairs)
+        if carries and frm == 'daemon' and not instance:
+            ev['carries'] = carries
         if model:
             ev['model'] = str(model)
         if effort:   # R4221: the effort picked for it in the console (like model)

@@ -19,7 +19,7 @@ import os
 from .. import plans, rewind
 from ..board import Conflict
 from ..board_options import picked_option
-from . import headclock, mergequeue, worktrees
+from . import mergequeue, worktrees
 from .registry import TERMINAL
 
 
@@ -90,12 +90,11 @@ class PlanSteps:
         fix = self.items.get(e.get('fix') or '')
         if fix:
             m = fix.get('merge') or {}
-            landed = m.get('landed') if m.get('state') == 'merged' else headclock.repair_landed(self, fix)
+            landed = m.get('landed') if m.get('state') == 'merged' else None
             if landed and self.plan_carried(repo, base, br):
                 self.plan_landed(cfg, pid, br, key, landed)
                 return None
-            if fix['state'] not in ('done', 'cancelled') or m.get('state') in ('pending', 'failed') \
-                    or self._fix_unmerged(fix):
+            if fix['state'] not in ('done', 'cancelled') or m.get('state') in ('pending', 'failed'):
                 return None
             if fix['state'] == 'cancelled' and tip == e.get('tip'):
                 return None         # the repair was called off: held until the plan's branch changes
@@ -116,15 +115,6 @@ class PlanSteps:
         if e.get('status') == 'base_broken' and e.get('tip') == tip and self.base_still_broken(e, info):
             return None
         return info
-
-    def _fix_unmerged(self, fix):
-        """The done repair card's instance still has commits on its branch that no train has landed (cherry-picked
-        ones name other cards, so the repair may have no merge record of its own: R16261)."""
-        rec = self.reg.instances.get(fix.get('done_instance') or fix.get('instance') or '') or {}
-        wt = rec.get('worktree')
-        if fix['state'] != 'done' or not wt or rec.get('worktree_released'):
-            return False
-        return bool(rec.get('merging')) or mergequeue.precheck(wt, run=self.git)[0] == 'ready'
 
     def plan_carried(self, repo, base, br):
         """Every commit of plan branch `br` has one with its subject on `base` since they parted: the repair card
@@ -195,7 +185,8 @@ class PlanSteps:
         if st in mergequeue.FAILED_STATES:
             title, body = mergequeue.item_text(rec, info, res, items=self.items, how=self._repair_how(info))
             to = 'user' if st == 'merge_failed' else rec['workload']     # the main checkout's state is the user's
-            e['fix'] = self.board.post('request', to, 'daemon', title, body, parent=pid, modify=True)['id']
+            # R16536 `carries`: its hand-in records every commit it brings over, so its merge record says when they landed
+            e['fix'] = self.board.post('request', to, 'daemon', title, body, parent=pid, modify=True, carries=pid)['id']
             self.log('merge_failed', item=e['fix'], files=res.get('files'), failed=res.get('failed_names'), **kw)
         elif st == 'base_broken':
             e.update(item=self.base_broken_item(rec, info, res), base_sha=res.get('base_sha'))

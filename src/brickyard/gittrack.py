@@ -113,8 +113,8 @@ def task_commits(repo, base, item_id):
 
 def branch_commits(env=None):
     """R16438: what a repair card hands in: [[sha, subject], …] of everything on its worktree's branch beyond base,
-    whatever card a subject names (the branch starts from the failed one, board_repair). The branch is read, not
-    HEAD: in the middle of a rebase HEAD stands on base."""
+    whatever card a subject names (the branch starts from the failed one, board_repair; or it carries a plan's
+    commits, core_plans). The branch is read, not HEAD: in the middle of a rebase HEAD stands on base."""
     env = os.environ if env is None else env
     return [ln.split('\t', 1) for ln in _git(
         env['AB_WORKTREE'], 'log', '--reverse', '--format=%H%x09%s', f'-{MAX_COMMITS}',
@@ -167,8 +167,8 @@ def at_done(item, autocommit_left=True, shared=()):
                     errs.append(f'{repo}: left uncommitted changes alone (another instance works in this repo)')
             elif autocommit_left:
                 autocommit(repo, item['id'], item.get('title') or '')
-            cs = branch_commits() if item.get('repairs') and _on_worktree(repo) else \
-                task_commits(repo, sha, item['id'])
+            whole = item.get('repairs') or item.get('carries')      # R16536: or the repair of a plan's landing
+            cs = branch_commits() if whole and _on_worktree(repo) else task_commits(repo, sha, item['id'])
             if cs:
                 commits[repo] = cs
         except Exception as e:

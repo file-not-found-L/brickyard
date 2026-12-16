@@ -6,6 +6,7 @@ Run: python -m pytest tests/test_core_plans.py
 import os
 import sys
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -148,9 +149,15 @@ class PlanLandingTest(Base):
         self.acts(2)
         inst, wt = self.worker(fix)
         self.assertEqual((wt['base'], wt.get('plan')), ('master', None))
-        # the plan's commit over again on master, with its own subject: the repair card records no commit of its own
-        commit(wt['path'], 'p0.txt', 'both\n', msg=f'{a}: p0.txt')
-        self.board.done(fix, inst, 'repaired')
+        # the plan's commit over again on master, with its own subject (it names the part): the repair hands it in (R16536)
+        sha = commit(wt['path'], 'p0.txt', 'both\n', msg=f'{a}: p0.txt')
+        env = {'AB_WORKTREE': wt['path'], 'AB_WORKTREE_REPO': wt['repo'], 'AB_WORKTREE_BASE': wt['base'],
+               'AB_WORKTREE_BRANCH': wt['branch']}
+        with mock.patch.dict(os.environ, env):
+            extra = gittrack.at_done(dict(self.item(fix), git_base={wt['path']: master}))
+            extra['merge'] = gittrack.merge_record(extra['commits'])
+        self.assertEqual(extra['merge']['shas'], [sha])
+        self.board.done(fix, inst, 'repaired', extra=extra)
         self.rt.finish(inst)
         acts = self.acts(5)
         self.assertIn('plan_landed', self.kinds(acts))

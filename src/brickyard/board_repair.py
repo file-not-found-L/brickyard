@@ -7,7 +7,7 @@ becomes the origin's record (awaiting merge, the repair's branch and commits), s
 the same commit, and cancelling the repair card gives the merge up. Whoever waits on a card reads only its merge
 record. It holds for merging, landing and waits only: the repair card keeps its own instance and result.
 
-The one condition: the repair's branch starts from the failed one (core_starts.repair_start), so it has the origin's
+The one condition: the repair's branch starts from the failed one (core_starts.repair_next), so it has the origin's
 change. These are fold helpers (Board.fold); `own(id)` gives an item that may be written."""
 from .board_base import HUMAN, LIVE
 
