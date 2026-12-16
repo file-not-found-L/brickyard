@@ -65,7 +65,9 @@ from .board import (AUTO, CLAIMABLE,DEFAULT_LEASE_S, HUMAN, KINDS, Board, Confli
                     compose_fields, conclusion_problem, deps_done, FIELDS)
 from .board_base import (MACHINE_RE, MEMBER_PREFIX, host_member, machine_of, may_modify, member_of_instance,
                          runner_of, runs_for)
+from .prompttext import texts
 
+TEXT = texts(__file__)
 API_VERSION = 3     # 2 (R9045-4): /api/member/show, `fields` on done; 3 (R14518): items, wait, hand_over, note,
 #                     read, heartbeat with `instances`
 # R16747: what a member's executor that still works with their device's token is told instead (boardsvc.who), so it
@@ -160,7 +162,7 @@ def instance_of(member, inst):
 def _item(items, item_id):
     it = items.get(str(item_id or '').strip().upper())
     if it is None:
-        raise MemberApiError(f'no card {item_id} on this board', 404)
+        raise MemberApiError(TEXT('item.none', item_id=item_id), 404)
     return it
 
 
@@ -232,8 +234,7 @@ def free_gone(fdir, member, b, items):
             b.append({'op': 'release', 'id': it['id'], 'instance': AUTO, 'drop_wait': True}, same)
         except Conflict:
             continue
-        b.note(it['id'], '原来做这张卡的执行端已被作废，卡放回队列，由同一成员的其他执行端接着做。那台机器上没有推送的改动不在'
-                         '这里。', instance=AUTO)
+        b.note(it['id'], TEXT('revoked'), instance=AUTO)
         out.append(it['id'])
     return out
 
@@ -373,8 +374,8 @@ def release(fdir, member, item_id, inst):
 def _held(items, instance, item_id):
     it = _item(items, item_id)
     if it['state'] != 'claimed' or it.get('instance') != instance:
-        raise Conflict(f'{it["id"]} is not claimed by {instance} ({it["state"]}, {it.get("instance")}): claim it '
-                       'again (a lease that ran out folds back to open)')
+        raise Conflict(TEXT('held.not', id=it["id"], instance=instance, state=it["state"],
+                            holder=it.get("instance")))
     return it
 
 
@@ -393,24 +394,25 @@ def done(fdir, member, body):
     if fields is not None:      # R9045-4: a worker's fields file (the member's `ab done --fields-file`)
         from . import result_schema
         from .board_text import norm_fields
-        bad = result_schema.validate(fields) if isinstance(fields, dict) else [('fields', 'is not an object')]
+        bad = result_schema.validate(fields) if isinstance(fields, dict) else \
+            [('fields', TEXT('fields.no-object'))]
         if bad:
-            raise MemberApiError(f'fields: {bad[0][0]} {bad[0][1]}', 400)
+            raise MemberApiError(TEXT('fields.bad', field=bad[0][0], why=bad[0][1]), 400)
         fields = norm_fields(fields)
         conclusion = ' '.join(fields['conclusion'].split())
         bad = conclusion_problem(conclusion)
         if bad:
-            raise MemberApiError(f'conclusion {bad}', 400)
+            raise MemberApiError(TEXT('done.conclusion', why=bad), 400)
         extra = {'fields': fields}
     else:
         conclusion = str(body.get('conclusion') or '').strip()
         bad = conclusion_problem(conclusion)
         if bad:
-            raise MemberApiError(f'conclusion {bad}', 400)
+            raise MemberApiError(TEXT('done.conclusion', why=bad), 400)
         basis = str(body.get('basis') or '').strip()
         bad = basis_problem(basis)
         if bad:
-            raise MemberApiError(f'basis {bad}', 400)
+            raise MemberApiError(TEXT('done.basis', why=bad), 400)
         extra = {'conclusion': conclusion, 'basis': basis}
     if is_owner(member):    # R14782: the owner's merge record is its own `ab done`'s (gittrack), sent in `extra`
         more = body.get('extra')
@@ -421,7 +423,7 @@ def done(fdir, member, body):
     if know is not None:
         if not (isinstance(know, dict) and know.get('branch') == f'ab/{it["id"]}'
                 and isinstance(know.get('commit'), str) and SHA_RE.fullmatch(know['commit'].lower())):
-            raise MemberApiError(f'knowledge_delivery: {{branch: ab/{it["id"]}, commit: <the full sha you pushed>}}', 400)
+            raise MemberApiError(TEXT('done.knowledge-delivery', id=it["id"]), 400)
     timing = timing_of(it, body.get('timing'))
     if timing:
         extra['timing'] = timing
@@ -433,9 +435,9 @@ def done(fdir, member, body):
         try:
             out['knowledge_delivery'] = knowtrees.take_member(fdir, it['id'], ns, know['commit'])
         except ValueError as e:
-            raise MemberApiError(f'knowledge: {e}', 400)
+            raise MemberApiError(TEXT('done.knowledge', e=e), 400)
         if out['knowledge_delivery'] == 'conflict':
-            b.post('request', it['to'], 'daemon', f'[knowledge] 成员交卡 {it["id"]} 的知识和主机原有的冲突',
+            b.post('request', it['to'], 'daemon', TEXT('done.knowledge-conflict', id=it["id"]),
                    knowtrees.member_conflict_body(it['id'], ns), refs=[it['id']], modify=False)
     if fields is not None:
         ev = b.done(it['id'], instance, None, bool(body.get('force')) and is_owner(member), extra=extra)
@@ -470,9 +472,7 @@ def show(fdir, member, item_id):
     if is_owner(member):     # R14782: the owner reads the whole card, paths and all
         return {'id': it['id'], 'text': '\n'.join(item_lines(it, items)), 'item': it}
     if it['id'] not in in_scope(items, member):
-        raise MemberApiError(f'{it["id"]} is not in your scope: an executor reads only its member\'s cards (those '
-                             'assigned to them or posted by their instances, and their children); they can read the '
-                             'others in their console', 403)
+        raise MemberApiError(TEXT('show.scope', id=it["id"]), 403)
     out = {}
     for k in SHOW_KEYS:
         v = it.get(k)
@@ -489,19 +489,18 @@ def delivery_of(fdir, member, it, branch, commit, items):
     if not (branch or commit):
         return {}
     if not members.settings(fdir, member)['can_code']:      # R16744 (R16155-1)
-        raise MemberApiError(f'{it["id"]}: {NO_CODE} Hand the card in without a branch.', 403)
+        raise MemberApiError(TEXT('delivery.no-code', id=it["id"], no_code=NO_CODE), 403)
     if not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
-        raise MemberApiError('branch: the card branch you pushed, ab/R<id> (ab/R<id>-<suffix> allowed)', 400)
+        raise MemberApiError(TEXT('delivery.branch'), 400)
     if not branch.startswith(f'ab/{it["id"]}') or branch[len(it['id']) + 3:][:1] not in ('', '-', '/'):
-        raise MemberApiError(f'branch {branch} is not {it["id"]}\'s (ab/{it["id"]})', 400)
+        raise MemberApiError(TEXT('delivery.other-card', branch=branch, id=it["id"]), 400)
     if not (isinstance(commit, str) and SHA_RE.fullmatch(commit.lower())):
-        raise MemberApiError('commit: the full 40-character sha at the tip of that branch', 400)
+        raise MemberApiError(TEXT('delivery.commit'), 400)
     return {'delivery': {'member': member, 'branch': branch, 'commit': commit.lower()},
             'merge': merge_record(fdir, it, branch, commit.lower(), items)}
 
 
-NO_CODE = ('the owner of this board has not turned on "may contribute code" for you: questions, opinions and knowledge '
-           'are welcome, code is not taken.')
+NO_CODE = TEXT('no-code')
 
 
 def plan_finder(pol, items):
@@ -541,8 +540,7 @@ def merge_record(fdir, it, branch, commit, items):
     from .daemon import worktrees
     cfg, base = card_base(fdir, items, it)
     if not cfg:
-        raise MemberApiError(f'{it["id"]} goes to {it["to"]}, which has no code repo on this board: hand it in '
-                             'without branch and commit', 400)
+        raise MemberApiError(TEXT('merge.no-repo', id=it["id"], to=it["to"]), 400)
     return {'repo': worktrees._posix(cfg['repo']), 'base': base, 'branch': branch, 'shas': [commit],
             'member': it.get('assignee')}
 
@@ -570,8 +568,7 @@ def _post_parent(items, member, parent):
         return None
     it = _item(items, parent)
     if it.get('assignee') != member and not _mine(member, it.get('poster')):
-        raise MemberApiError(f'parent {it["id"]} is not your card: a member posts only under a card assigned to them '
-                             'or posted by their instances (name the card you hold, or leave the parent out)', 403)
+        raise MemberApiError(TEXT('post.parent', id=it["id"]), 403)
     return it['id']
 
 
@@ -589,7 +586,7 @@ def post(fdir, member, body):
         return owner_post(b, body)
     typ = body.get('type') or None
     if typ is not None and typ not in POST_TYPES:
-        raise MemberApiError(f'type: one of {", ".join(POST_TYPES)} (or none)', 400)
+        raise MemberApiError(TEXT('post.type', types=", ".join(POST_TYPES)), 400)
     if body.get('instance') is None:
         instance = instance_of(member, EXECUTOR_INST)
         frm = _post_from(items, member, body.get('from'))
@@ -601,21 +598,21 @@ def post(fdir, member, body):
         elif typ == 'handoff':     # the executor's hand-off note of an instance that released its cards for it
             frm = _post_from(items, member, body.get('from'))
         else:
-            raise Conflict(f'{instance} holds no card: claim one before posting')
+            raise Conflict(TEXT('post.no-card', instance=instance))
     kind, to = body.get('kind') or 'request', str(body.get('to') or '').strip()
     if kind not in POST_KINDS or kind not in KINDS:
-        raise MemberApiError(f'kind: one of {", ".join(POST_KINDS)}', 400)
+        raise MemberApiError(TEXT('post.kind', kinds=", ".join(POST_KINDS)), 400)
     if not to:
-        raise MemberApiError('to: a workload or user', 400)
+        raise MemberApiError(TEXT('post.to'), 400)
     lists = {}
     for k in ('after', 'refs'):
         v = body.get(k) or []
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
-            raise MemberApiError(f'{k}: a list of card ids', 400)
+            raise MemberApiError(TEXT('post.ids', k=k), 400)
         lists[k] = v
     opts = body.get('options') or []
     if not isinstance(opts, list) or not all(isinstance(o, dict) for o in opts):
-        raise MemberApiError('options: a list of {key, label, desc}', 400)
+        raise MemberApiError(TEXT('post.options'), 400)
     ev = b.post(kind, to, frm, str(body.get('title') or ''), str(body.get('body') or ''),
                 lists['after'], lists['refs'], instance, False, typ, False, opts, body.get('recommend'),
                 _post_parent(items, member, body.get('parent')), trigger={'member': member},
@@ -839,8 +836,7 @@ def held_watch(fdir, member, body, clock=None, nap=None):
 def _scoped(items, member, item_id):
     it = _item(items, item_id)
     if it['id'] not in in_scope(items, member):
-        raise MemberApiError(f'{it["id"]} is not in your scope: a member notes / reads only the cards assigned to '
-                             'them or posted by their instances, and their children', 403)
+        raise MemberApiError(TEXT('scoped', id=it["id"]), 403)
     return it
 
 
@@ -883,29 +879,25 @@ def wait(fdir, member, body):
     if isinstance(on, str):
         on = on.split(',')
     if not isinstance(on, list) or not all(isinstance(x, str) for x in on):
-        raise MemberApiError('on: a list of wait conditions (child:<id>, after:<id>, children, user, ...)', 400)
+        raise MemberApiError(TEXT('wait.on'), 400)
     on = [x.strip() for x in on if x.strip()]
     restarts = [x for x in on if x.startswith('restart:')]
     dlv = body.get('delivery')
     owner = is_owner(member)     # R14782: the owner's change lands by its own train record, not a delivery
     if restarts and not owner and not (isinstance(dlv, dict) and dlv.get('branch') and dlv.get('commit')):
         # R14600: what a restart is to load is the card's branch, and only the host's merge train puts it on master
-        raise MemberApiError(f'on: {", ".join(restarts)} waits for your change to be live, so the wait hands the '
-                             f'change in: delivery {{branch: ab/{it["id"]} pushed to the host, commit: its full sha}} '
-                             '(the member `ab wait` sends it when the worktree has a commit past master; nothing '
-                             'committed: no restart to wait for)', 400)
+        raise MemberApiError(TEXT('wait.restart', restarts=", ".join(restarts), id=it["id"]), 400)
     if 'user' in on and not claim_questions(items, it):
-        raise MemberApiError(f'not waiting: {it["id"]} posted no card to the user in this claim, so a `user` wait '
-                             'has nothing the user can answer: post the question first, then wait on after:<its id>',
-                             400)
+        raise MemberApiError(TEXT('wait.no-question', id=it["id"]), 400)
     extra = {}
     fields = body.get('fields')
     if fields is not None:
         from . import result_schema
         from .board_text import norm_fields
-        bad = result_schema.validate(fields) if isinstance(fields, dict) else [('fields', 'is not an object')]
+        bad = result_schema.validate(fields) if isinstance(fields, dict) else \
+            [('fields', TEXT('fields.no-object'))]
         if bad:
-            raise MemberApiError(f'fields: {bad[0][0]} {bad[0][1]}', 400)
+            raise MemberApiError(TEXT('fields.bad', field=bad[0][0], why=bad[0][1]), 400)
         extra['fields'] = norm_fields(fields)
     if owner and isinstance(body.get('extra'), dict):
         extra.update({k: v for k, v in body['extra'].items() if k not in extra})
@@ -913,11 +905,11 @@ def wait(fdir, member, body):
         extra.update(delivery_of(fdir, member, it, dlv['branch'], dlv['commit'], items))
     deadline = body.get('deadline_s')
     if deadline is not None and (not isinstance(deadline, int) or isinstance(deadline, bool) or deadline <= 0):
-        raise MemberApiError('deadline_s: whole seconds > 0', 400)
+        raise MemberApiError(TEXT('wait.deadline'), 400)
     # the change the restart loads; the train rebases it, and the wait is judged by the commit it landed as
     commit = body.get('commit') or (extra['delivery']['commit'] if restarts and not owner else None)
     if commit is not None and not (isinstance(commit, str) and SHA_RE.fullmatch(commit.lower())):
-        raise MemberApiError('commit: a full 40-character sha', 400)
+        raise MemberApiError(TEXT('wait.commit'), 400)
     from .cli import dependency_waits      # R601: a children / child: / after: wait always resumes, as `ab wait`
     note = body.get('note')     # R14595: the line a proc wait finishes with (cli._proc_wait's), else none
     ev = b.wait(it['id'], instance, on, str(note) if note else None, commit.lower() if commit else None,
@@ -1023,7 +1015,7 @@ def note(fdir, member, body):
     instance = instance_of(member, EXECUTOR_INST if body.get('instance') is None else body['instance'])
     text = str(body.get('text') or '').strip()
     if not text:
-        raise MemberApiError('text: the line to add', 400)
+        raise MemberApiError(TEXT('note.text'), 400)
     b = _board(fdir)
     items = b.fold()
     it = _scoped(items, member, body.get('id'))
@@ -1048,7 +1040,7 @@ def cause(fdir, member, body):
     instance = instance_of(member, body.get('instance'))
     c = body.get('cause')
     if not isinstance(c, dict) or not all(isinstance(v, (str, type(None))) for v in c.values()):
-        raise MemberApiError('cause: an object of the `ab cause` fields (strings)', 400)
+        raise MemberApiError(TEXT('cause.form'), 400)
     b = _board(fdir)
     items = b.fold()
     it = _held(items, instance, body.get('id'))
@@ -1084,33 +1076,32 @@ def resolve_restart(fdir, member, body, run=None):
     from .board import AUTO
     from .daemon import loaded
     if is_owner(member):
-        raise MemberApiError('the owner\'s restart: waits are met by the host daemon\'s own restart settling', 400)
+        raise MemberApiError(TEXT('restart.owner'), 400)
     head = str(body.get('head') or '').lower()
     if not SHA_RE.fullmatch(head):
-        raise MemberApiError('head: the full sha of the code your executor started on', 400)
+        raise MemberApiError(TEXT('restart.head'), 400)
     b = _board(fdir)
     items = b.fold()
     it = _scoped(items, member, body.get('id'))
     w = it.get('waiting') or {}
     key = 'restart:daemon'
     if not (it['state'] == 'claimed' and key in (w.get('on') or ()) and key not in (w.get('resolved') or {})):
-        raise Conflict(f'{it["id"]} is not waiting on {key} ({it["state"]})')
+        raise Conflict(TEXT('restart.not-waiting', id=it["id"], key=key, state=it["state"]))
     if not runs_for(w.get('instance'), member):
-        raise MemberApiError(f'{it["id"]} waits for {w.get("instance")}, not one of this executor\'s instances: its '
-                             f'{key} is that daemon\'s', 403)
+        raise MemberApiError(TEXT('restart.not-yours', id=it["id"], instance=w.get("instance"), key=key), 403)
     verdict = loaded.card_loaded(it, {'head': head}, repo=(it.get('merge') or {}).get('repo') or None, run=run)
     if verdict is not True:
         kind = loaded.restart_target(it)[0]
-        why = ('its branch has not landed yet' if kind == 'pending' else
-               f'{head[:12]} does not have its change' if verdict is False else
-               'the host cannot place it (no landed commit, or a sha its repo does not have)')
+        why = (TEXT('restart.pending') if kind == 'pending' else
+               TEXT('restart.without', head=head[:12]) if verdict is False else
+               TEXT('restart.unplaced'))
         return {'id': it['id'], 'met': False, 'state': it['state'], 'why': why}
 
     def still(items):
         x = items.get(it['id']) or {}
         ww = x.get('waiting') or {}
         if not (x.get('state') == 'claimed' and ww.get('t') == w.get('t') and key not in (ww.get('resolved') or {})):
-            raise Conflict(f'{it["id"]} is no longer in that wait')
+            raise Conflict(TEXT('restart.over', id=it["id"]))
     b.append({'op': 'resolve', 'id': it['id'], 'on': key, 'instance': AUTO, 'member': member, 'head': head,
               'commit_loaded': (it.get('merge') or {}).get('landed') or w.get('commit')}, still)
     b.settle()
