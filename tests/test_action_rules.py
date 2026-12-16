@@ -177,6 +177,20 @@ class ActionRulesHook(unittest.TestCase):
             t = self.call('Bash', pre, env=dict(self.env, AB_INSTANCE=f't{n}'), command=cmd)
             self.assertIn('refused for good', t or '', cmd)
 
+    def test_refused_rule_on_rm_run_as_a_command_not_as_a_search_word(self):
+        """R17526: `rm -r` counts where rm is the command being run, not as a word in a search pattern or a message."""
+        pre = 'PreToolUse'
+        env = dict(self.env, AB_INSTANCE='m')
+        for cmd in ('grep -n -i "deny\\|rm -rf\\|Remove-Item" a.py', 'grep -rn "rm -rf" src', "rg 'rm -r' .",
+                    'git commit -m "R1: no rm -rf here"', 'rm a.txt', 'rm -f a.txt', 'git -C x rm -q a.md'):
+            self.assertIsNone(self.call('Bash', pre, env=env, command=cmd), cmd)
+        for n, cmd in enumerate(('rm -rf x', 'rm -r x', 'cd a && rm -rf x', 'ls; rm -fr x', 'ls | xargs rm -rf',
+                                 'ls | xargs -0 rm -rf', 'ls\nrm -rf x', 'sudo rm -rf x', '/bin/rm -rf x',
+                                 'find . -name a -exec rm -rf {} +', 'bash -c "rm -rf x"', 'A=1 rm -rf x', '(rm -rf x)',
+                                 'for d in a b; do rm -rf $d; done', 'if [ -d x ]; then rm -rf x; fi')):
+            t = self.call('Bash', pre, env=dict(self.env, AB_INSTANCE=f'm{n}'), command=cmd)
+            self.assertIn('refused for good', t or '', cmd)
+
     def test_refused_rule_on_the_git_subcommand_not_on_its_words_elsewhere(self):
         """R17373: `push`, `worktree remove` and `branch -D` count as the git command itself, not in a search word or a
         path; but after `git -C <dir>` the deny rules (`git -C * push*`) match those words anywhere, so there the
