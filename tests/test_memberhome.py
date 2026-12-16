@@ -109,6 +109,22 @@ class HomeTest(unittest.TestCase):
         h.save_status()
         self.assertFalse(memberhome.console_status(cfgfile)['running'])
 
+    def test_a_reader_of_the_status_file_does_not_end_the_executor(self):
+        """R16747: on Windows the replace fails while someone (the member's console) has status.json open."""
+        from unittest import mock
+        h = memberhome.Home(self.cfg, call=self.host(), out=self.out.append)
+        real, hits = os.replace, []
+
+        def busy(src, dst):
+            hits.append(dst)
+            if len(hits) == 1:
+                raise PermissionError(5, 'Access is denied', dst)
+            return real(src, dst)
+        with mock.patch('os.replace', busy):
+            h.save_status()
+        self.assertEqual(len(hits), 2)
+        self.assertTrue(os.path.isfile(os.path.join(self.home, 'status.json')))
+
     def test_identity(self):
         self.assertFalse(memberhome.identity('')[0])
         ok, msg = memberhome.identity('me@example.com')

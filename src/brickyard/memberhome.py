@@ -379,12 +379,7 @@ def identity(email):
     return True, f'commits are signed {email}'
 
 
-def write_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+write_json = members._write      # R16747: retried while a reader (the console reads status.json) has the file open
 
 
 # ------------------------------------------------------------------ the executor's home
