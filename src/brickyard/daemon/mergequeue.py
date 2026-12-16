@@ -63,9 +63,12 @@ import time
 from .. import wakeup
 from ..lock import LockTimeout, base_lock
 from ..membertext import carried_by, inline, posted_by
+from ..prompttext import texts
 from ..turnaudit import pytest_run
 from . import worktrees
 from .registry import runtime_dir
+
+TEXT = texts(__file__)
 
 FAILED_STATES = ('conflict', 'tests_failed', 'merge_failed')
 OUTPUT_TAIL = 3000
@@ -238,15 +241,14 @@ def run_tests(cmd, cwd, timeout=TEST_TIMEOUT, env=None, limit=TEST_LIMIT):
                                **quiet_kw(low_priority=True))
     except subprocess.TimeoutExpired as e:
         out = (e.stdout or '') if isinstance(e.stdout, str) else ''
-        return 124, out + f'\n[merge queue] test run timed out after {timeout}s' + _waited_line(waited)
+        return 124, out + TEXT('run.timeout', timeout=timeout) + _waited_line(waited)
     except OSError as e:
-        return 127, f'[merge queue] could not run {cmd!r}: {e}'
+        return 127, TEXT('run.not-started', cmd=f'{cmd!r}', error=e)
     out = (p.stdout or '') + (p.stderr or '') + _waited_line(waited)
     if p.returncode != 0 and 'No module named pytest' in out:
         # R8802: not the branch's fault -- the interpreter running the suite (the daemon's, the [release] run
         # copy's venv when one is configured) lacks the test extras
-        out += (f'\n[merge queue] the suite\'s Python has no pytest; the branch is not at fault. Install the test '
-                f'extras into it: {sys.executable} -m pip install -e "<its checkout>[test]"')
+        out += TEXT('run.no-pytest', python=sys.executable)
     return p.returncode, out
 
 
@@ -370,7 +372,7 @@ def failure_text(out, limit=FAILURE_MAX):
     text = text.strip()
     if len(text) > limit:
         head = int(limit * 0.7)
-        text = text[:head] + '\n…（中间略，完整输出见文件）…\n' + text[-(limit - head):]
+        text = text[:head] + TEXT('output.cut') + text[-(limit - head):]
     return text
 
 
@@ -1944,9 +1946,8 @@ def _side_text(commits, items):
             r = ' '.join(str(it.get('result') or '').split())
             r = r[:SIDE_RESULT_MAX] + ('…' if len(r) > SIDE_RESULT_MAX else '')
             r = inline(r, carried_by(it, items))      # R16637: a member's words say so
-            lines.append(f'  {c["item"]}「{inline(it.get("title"), posted_by(it)) or ""}」'
-                         + (f' 结果：{r}' if r else '（还没有结果）'))
-    return '\n'.join(lines) or '- （git 没找到改过这些文件的提交）'
+            lines.append(TEXT('side.item', id=c["item"], title=inline(it.get("title"), posted_by(it)) or "", result=r))
+    return '\n'.join(lines) or TEXT('side.none')
 
 
 def _output_text(res, tests):
@@ -1955,27 +1956,20 @@ def _output_text(res, tests):
     output) the tail."""
     out = (res.get('output') or '').strip()
     if not tests:
-        return f'\n\n输出末尾：\n```\n{out[-OUTPUT_TAIL:]}\n```\n\n'
+        return TEXT('output.tail', out=out[-OUTPUT_TAIL:])
     f = res.get('output_file')
-    return (f'\n\n失败详情（测试名、断言、报错）：\n```\n{out}\n```\n'
-            + (f'完整输出（含逐条耗时表）：\n```\n{f}\n```\n' if f else '') + '\n')
+    return TEXT('output.failure', out=out, file=f)
 
 
 def base_item_text(info, res, branch):
     """R8890: -> (title, body) of the ONE item for a base (or environment) that fails tests by itself."""
     base, names = info['base'], res.get('failed_names') or []
     sha = (res.get('base_sha') or '')[:10]
-    title = (f'[merge] {base} 本身测试不过（合并队列暂停）：' + (', '.join(names[:3]) + (' …' if len(names) > 3 else '')
-                                                             if names else f'退出码 {res.get("returncode")}'))
-    body = (f'合并队列给 {branch} 等分支跑全量测试失败后，把失败的测试单独在 {base}（{sha}，不带任何分支）上又跑了一次，'
-            f'还是失败：坏的是 {base} 本身或跑测试的环境（解释器、依赖），不是这些分支。所以分支都没有退回、也不会各发一张卡，'
-            f'它们留在队列里：{base} 有新提交、或这张卡关掉后自动重试（R8890）。\n\n在 {base} 上也失败的测试：\n'
-            + ('\n'.join(f'- {n}' for n in names) or '（没解析出测试名，整套测试在它上面就失败，看下面的输出）')
-            + _output_text(res, True) +
-            f'怎么处理：在你自己的 worktree 里查原因。代码问题：修好、提交、ab done，修复分支合入后其余分支自动重排；'
-            f'环境问题（如解释器缺包，实例里 pip install 会被拒）：用 ab post --to user --type unblock --parent <本卡> 把要装什么交给用户，'
-            f'再 ab wait <本卡> --on children；'
-            f'环境修好后 ab done 这张卡，队列就重试。仓库：{info["repo"]}，基线：{base}。')
+    title = TEXT('base.title', base=base, names=names, some=', '.join(names[:3]), more=len(names) > 3,
+                 code=res.get("returncode"))
+    body = TEXT('base.body', branch=branch, base=base, sha=sha,
+                names='\n'.join(f'- {n}' for n in names) or TEXT('base.no-names'), output=_output_text(res, True),
+                repo=info["repo"])
     return title[:200], body
 
 
@@ -1988,44 +1982,29 @@ def item_text(rec, info, res, items=None, how=None):
     st = res['status']
     commits = res.get('commits') or []
     if st == 'conflict':
-        title = f'[merge] {br} 和 {base} 冲突：{", ".join(res.get("files") or []) or "见正文"}'
-        what = (f'合并队列把 {br}（{name} 的工作，{len(commits)} 个提交）rebase 到 {base} 时冲突，已 rebase --abort，'
-                f'分支原样保留。\n\n冲突文件：\n' + '\n'.join(f'- {f}' for f in res.get('files') or ['（git 没列出）']))
+        title = TEXT('item.conflict.title', br=br, base=base,
+                     files=", ".join(res.get("files") or []) or TEXT('item.conflict.see-body'))
+        what = TEXT('item.conflict.what', br=br, name=name, n=len(commits), base=base,
+                    files='\n'.join(f'- {f}' for f in res.get('files') or [TEXT('item.conflict.no-files')]))
         if 'theirs' in res or 'ours' in res:
-            what += (f'\n\n对方（分叉点之后已先落在 {base} 上、改过这些文件的提交）：\n' + _side_text(res.get('theirs'), items)
-                     + f'\n\n本方（{br} 上改过这些文件的提交）：\n' + _side_text(res.get('ours'), items))
-        what += ('\n\n动手前先判断是哪一种冲突（R1151），并把判断和理由写进 explain（阐述）：\n'
-                 '1) 两边目的不矛盾，只是改到同一段代码：先落地的为准。保留对方的效果，在它之上重做本方的意图，'
-                 '不要只取自己一边；解完用 `git range-diff` 对照两边，确认对方的改动还在。\n'
-                 '2) 两边目的本身矛盾（一个要 X，另一个要非 X），不存在同时满足两边的代码：不许自己选。'
-                 '用 ab post --to user --kind request 把两边的条目和目的并排列出、给出选项，然后 ab wait <本卡> --on after:<问题卡>。\n'
-                 '若判定本方提交和对方已落地的是同一件事，用 rebase --skip 丢掉本方提交，再照常 ab done。')
+            what += TEXT('item.conflict.sides', base=base, br=br, theirs=_side_text(res.get('theirs'), items),
+                         ours=_side_text(res.get('ours'), items))
+        what += TEXT('item.conflict.how')
     elif st == 'tests_failed':
         names = res.get('failed_names') or []
         q = res.get('quick')
         rest = res.get('part') == 'rest'
-        title = (f'[merge] {br} ' + ('快速轮测试没过：' if q else '剩余全量测试没过：' if rest else '全量测试没过：')
-                 + (', '.join(names[:3]) + (' …' if len(names) > 3 else '') if names
-                    else f'退出码 {res.get("returncode")}'))
+        title = TEXT('item.tests.title', br=br, quick=q, rest=rest, names=names, some=', '.join(names[:3]),
+                     more=len(names) > 3, code=res.get("returncode"))
         stack = res.get('stacked_on') or []
-        what = (f'合并队列把 {br}（{name} 的工作）rebase 到 {base} 后'
-                + ('先跑了快速轮（按预检的挑法选出的测试：守卫测试、改动文件对应的测试、上次失败的测试），'
-                   '失败在快速轮里，没再跑全量（R9754-3）' if q else
-                   '快速轮通过后跑了剩余全量（快速轮和同一份代码上已通过的测试不再跑，R13200），失败在剩余全量里'
-                   if rest else '跑了全量测试，没有 0 失败')
-                + '（失败不复跑，R11189），所以没合并；分支已恢复成原来的提交。'
-                + (f'\n这一批里它叠在 {", ".join(stack)} 之上（那些已经通过并合并），二分查到是它让测试失败。' if stack else '')
-                + '\n\n失败的测试：\n' + ('\n'.join(f'- {n}' for n in names) or '（没解析出测试名，看下面的输出）'))
+        what = TEXT('item.tests.what', br=br, name=name, base=base, quick=q, rest=rest, stack=stack,
+                    under=", ".join(stack),
+                    names='\n'.join(f'- {n}' for n in names) or TEXT('item.tests.no-names'))
         if names:
-            what += ('\n\n修的时候只跑上面失败的测试和你改的文件对应的测试，不要跑全量：这些失败的测试已记在这个工作树里，'
-                     'ab done 的预检会连同守卫测试、改动文件对应的测试一起再跑一遍；全量由合并队列跑（R9754-3）。')
+            what += TEXT('item.tests.how')
     else:
-        title = f'[merge] {br} ff-only 合并被拒'
-        what = f'合并队列把 {br}（{name} 的工作）rebase 并测试通过后，ff-only 合并进 {base} 被拒。'
+        title = TEXT('item.refused.title', br=br)
+        what = TEXT('item.refused.what', br=br, name=name, base=base)
     body = (what + _output_text(res, st == 'tests_failed') + (how or
-            f'怎么处理：简报里给你的工作树（下面写作 <wt>）已经带着这个分支的全部提交，不用再复制。在里面 '
-            f'`git -C <wt> rebase {base}`，冲突就改文件、`git -C <wt> add <文件>`、`git -C <wt> rebase --continue`；'
-            f'测试没过就修好再 commit；跑相关测试文件后 ab done，合并队列会再合并，合进去后工作树自动删掉。\n'
-            f'本卡和原卡共用一份合并记录（R16438）：你的分支合进去，原卡就同时记成已合并；取消本卡，原卡的改动就不合了。'
-            f'\n分支：{br}，worktree：{info["path"]}，实例：{name}（{rec["id"]}）。'))
+            TEXT('item.how', base=base, br=br, path=info["path"], name=name, id=rec["id"])))
     return title[:200], body
