@@ -21,8 +21,10 @@ import subprocess
 import sys
 import tempfile
 
+from .prompttext import texts
 from .winproc import quiet_kw
 
+TEXT = texts(__file__)
 MARK = 'brickyard knowcheck'     # every line the hook prints starts with it (knowtrees.land tells a refusal by it)
 HOOKS = ('pre-commit', 'pre-merge-commit')
 
@@ -94,11 +96,9 @@ def _skill_problems(root, skills):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
         if topic in ar.RULES:
-            out.append(f'{rel}: `{topic}` is also a skill of the brickyard package: give the family\'s own skill '
-                       'another name')
+            out.append(TEXT('skill.package-name', rel=rel, topic=topic))
         if len(topics.get(topic, ())) > 1:
-            out.append(f'{rel}: the skill `{topic}` is also at {", ".join(t for t in topics[topic] if t != rel)}: '
-                       'one folder per topic')
+            out.append(TEXT('skill.twice', rel=rel, topic=topic, others=", ".join(t for t in topics[topic] if t != rel)))
     return out
 
 
@@ -122,13 +122,11 @@ def main(argv=None):
     try:
         probs = check_index()
     except Exception as e:      # the checker's own fault: let the commit through, say so
-        print(f'{MARK}: the check itself failed ({e!r}); not checked', file=sys.stderr)
+        print(TEXT('broken', mark=MARK, e=f'{e!r}'), file=sys.stderr)
         return 0
     if not probs:
         return 0
-    print(f'{MARK}: {hook} refused: fix these and commit again (R11968-3; the rules: '
-          '`ab plan knowledge rules <plan folder>`, a skill file is read like the ones under the brickyard package\'s '
-          'actionrules/)', file=sys.stderr)
+    print(TEXT('refused', mark=MARK, hook=hook), file=sys.stderr)
     for p in probs:
         print(f'{MARK}: {p}', file=sys.stderr)
     return 1
@@ -143,16 +141,7 @@ def script(python=None, src=None):
         py = os.path.join(d, 'python.exe')
     src = src or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     py, src = py.replace('\\', '/'), src.replace('\\', '/')
-    return ('#!/bin/sh\n'
-            '# brickyard: knowledge repository check (R11968-3). Written by the daemon (brickyard.knowcheck.install);\n'
-            '# an edit here is overwritten.\n'
-            f"PY='{py}'\n"
-            f"SRC='{src}'\n"
-            'if [ ! -f "$PY" ] || [ ! -d "$SRC/brickyard" ]; then\n'
-            f'  echo "{MARK}: $PY or $SRC/brickyard is gone: not checked" >&2\n'
-            '  exit 0\n'
-            'fi\n'
-            'PYTHONPATH="$SRC" exec "$PY" -m brickyard.knowcheck "$(basename "$0")"\n')
+    return TEXT('hook-script', py=py, src=src, mark=MARK)
 
 
 def install(repo, python=None, src=None):
