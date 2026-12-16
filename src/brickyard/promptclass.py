@@ -12,6 +12,9 @@ A prompt's front matter (a RULE.md; any text file that holds prompts uses the sa
     habit       a mistake models make, and what to do instead. Of no use once no model in use makes it
 
 No `class:` line: the text counts as still to be reviewed (needs_review), never as `interface`."""
+from .prompttext import texts
+
+TEXT = texts(__file__)
 CLASSES = ('interface', 'wish', 'habit')
 
 
@@ -25,9 +28,9 @@ def parse(value):
         cls, _, part = ln.partition(':')
         cls, part = cls.strip().lower(), part.strip()
         if cls not in CLASSES:
-            raise ValueError(f'`class:` {ln!r}: not one of {", ".join(CLASSES)}')
+            raise ValueError(TEXT('parse.unknown', line=f'{ln!r}', classes=", ".join(CLASSES)))
         if not part and len(lines) > 1:
-            raise ValueError(f'`class:` {ln!r}: a text of several classes names the part each is for (`{cls}: <part>`)')
+            raise ValueError(TEXT('parse.no-part', line=f'{ln!r}', cls=cls))
         out.append((cls, part))
     return out or None
 
