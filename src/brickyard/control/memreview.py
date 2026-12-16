@@ -48,8 +48,10 @@ from .. import knowledge as kn
 from .. import promptclass, promptscan
 from ..frontmatter import front_matter
 from ..promptscope import RULES_DIR, is_engine
+from ..prompttext import texts
 from .common import paths
 
+TEXT = texts(__file__)
 SECTIONS = ('goal', 'direction')
 PREFS = 'user-prefs'
 ENGINE = promptscan.ENGINE
@@ -248,8 +250,8 @@ def code_moved(deps, st, repo_map, skip=()):
         k, fs = sorted(files.items())[0]
         rows = [h for h, touched in logs[k] if fs & set(touched)]
         sha, day, subj = (rows[-1].split(' ', 2) + ['', ''])[:3]       # the oldest one
-        why = (f'{len(rows)} commit(s) on {", ".join(f"{k}:{f}" for f in sorted(fs)[:3])} since the last pass: '
-               f'first {sha} {day} "{subj[:50]}"')
+        why = TEXT('code-moved', n=len(rows), files=", ".join(f"{k}:{f}" for f in sorted(fs)[:3]), sha=sha, day=day,
+                   subject=subj[:50])
         names = {*ks.entry_names(d.text), *d.named}
         hit = ks.names_hit(sorted(names), mine, repos, heads, d.named)
         if hit or not names and not is_program(n):      # a rule that names nothing: as an entry that does
@@ -341,8 +343,7 @@ def model_new(deps, st):
     def say(n):
         use = ', '.join((m.get('use') or {}).get(scope(n)) or ()) or 'none'
         unread = ', '.join(m.get('unread') or ()) if scope(n) == 'all' else ''
-        return (f'{", ".join(waiting[n])} (in use in the last {MODEL_DAYS} days: {use}'
-                + (f'; not known for {unread}, whose board did not answer' if unread else '') + ')')
+        return TEXT('model-new', new=", ".join(waiting[n]), days=MODEL_DAYS, use=use, unread=unread)
     return {n: say(n) for n in waiting}
 
 
@@ -365,16 +366,12 @@ def unwatched(family):
         w = watch_of(fm)
         try:
             if promptclass.parse(fm.get('class')) is None:
-                out.append(f'skills/{n}: no `class:` line: say whether it is `interface` (how the program is used), '
-                           '`wish` (what the user requires) or `habit` (a mistake models make), one `- <class>: <part>` '
-                           'line each for a mixed text; without it every new model calls all of it up for review')
+                out.append(TEXT('unwatched.no-class', n=n))
         except ValueError as e:
             out.append(f'skills/{n}: {e}')
         if w is None:
-            out.append(f'skills/{n}: no `watch:` line: name the code it depends on (`watch: [<repo>:<path>#<symbol>]`, '
-                       'or `watch: none (<why>)`), else a change of that code never calls it up for review')
-        out += [f'skills/{n}: watch "{x}" names no repo of this family (`<repo>:<path>`, or `{ENGINE}:<path>` for '
-                'brickyard\'s own code): it is never checked'
+            out.append(TEXT('unwatched.no-watch', n=n))
+        out += [TEXT('unwatched.no-repo', n=n, x=x, engine=ENGINE)
                 for x in w or () if x.partition(':')[0].casefold() not in known or ':' not in x]
     return out
 
@@ -392,7 +389,7 @@ def fingerprint(family, repo_map):
     return h.hexdigest()[:16]
 
 
-WHY = 'written or changed since the last pass'
+WHY = TEXT('why')
 
 
 def rows(names, lines, family, repo_map, written, moved, deps, models=None):
@@ -404,87 +401,43 @@ def rows(names, lines, family, repo_map, written, moved, deps, models=None):
     def why(n):
         d = deps.get(n)
         out = '; '.join(([WHY] if n in written else [])
-                        + ([f'its text did not change, the code it depends on did: {moved[n]}'
-                            if n not in written else f'its code changed too: {moved[n]}'] if n in moved else [])
-                        + ([f'a model runs that did not run before: {models[n]}'] if n in models else []))
+                        + ([TEXT('why.code', moved=moved[n])
+                            if n not in written else TEXT('why.code-too', moved=moved[n])] if n in moved else [])
+                        + ([TEXT('why.model', models=models[n])] if n in models else []))
         if d and d.watch is None:
-            out += '; it has no `watch:` line: add one that names the code it depends on'
+            out += TEXT('why.no-watch')
         if d and d.classes:
-            out += f'; class: {promptclass.words(d.classes)}'
+            out += TEXT('why.class', classes=promptclass.words(d.classes))
         elif d and is_program(n):
-            out += '; class: not said' if n in models else ''
+            out += TEXT('why.class-not-said') if n in models else ''
         elif d:
-            out += '; it has no `class:` line: add one'
-        return out + (f'; stale_if: {d.stale_if}' if d and d.stale_if else '')
+            out += TEXT('why.no-class')
+        return out + (TEXT('why.stale-if', stale_if=d.stale_if) if d and d.stale_if else '')
     out = []
     plan = [lines[n] for n in names if n.startswith('task_plan.md#') and n in lines]
     if plan:
         quoted = '\n'.join(f'    > {ln}' for ln in plan)
-        out.append(('task_plan.md', f'{len(plan)} Goal / Direction line{"s" if len(plan) > 1 else ""} {WHY} '
-                                    f'(the user decides; {fs["task_plan.md"]}):\n{quoted}'))
+        out.append(('task_plan.md', TEXT('row.plan-lines', n=len(plan), many=len(plan) > 1, why=WHY,
+                                         path=fs["task_plan.md"], quoted=quoted)))
     for n in names:
         if n.startswith('task_plan.md#'):
             continue
         p = fs.get(n, '').replace('\\', '/')
         if n.startswith('skills/'):
-            what = f'this plan\'s rule, {why(n)} ({p}, the repository of knowledge/: change it in place)'
+            what = TEXT('row.skill', why=why(n), path=p)
         elif n.startswith('actionrules/'):
-            what = f'a rule every family shares, {why(n)} (brickyard code {p}: a change is a card to brickyard)'
+            what = TEXT('row.actionrule', why=why(n), path=p)
         elif is_program(n):
-            what = f'a prompt the program puts together, {why(n)} (brickyard code: a change is a card to brickyard)'
+            what = TEXT('row.program', why=why(n))
         elif n == PREFS:
-            what = f'the user\'s preferences ([user] of {p}), {WHY} (the user decides)'
+            what = TEXT('row.prefs', path=p, why=WHY)
         else:
-            what = f'this family\'s config, {WHY} ({p}; the user decides)'
+            what = TEXT('row.config', why=WHY, path=p)
         out.append((n, what))
     return out
 
 
 def section(mem_rows):
     """The review's part for the memory that is not knowledge/ (mem_rows: rows())."""
-    lines = '\n'.join(f'- memory: {n}: {what}' for n, what in mem_rows)
-    return (f'Other memory to go through, keep / rewrite / delete (R13573: the same pass, for the goal, direction, '
-            f'rules, the prompts the program puts together, preferences and configs; called up because their text or '
-            f'the code they depend on changed, or a model runs that did not run before):\n\n{lines}\n\n'
-            'Go through each one unit by unit (a rule one by one, a goal/direction line one by one, a config entry by '
-            'entry), sentence by sentence, as above: a sentence stays only when there is a clear moment that calls '
-            'on it and nothing else already says it. A line or rule the user just wrote or answered (git log names '
-            'a user item) is kept. Then:\n'
-            '- called up by its code: look at what changed (`git -C <repo> log -p <the commit named>^.. -- <path>`), '
-            'then check each sentence against the code as it is now, and its `stale_if` first: the condition is met '
-            '-> delete the rule; the condition itself names something that is gone -> correct it. `watch:` names the '
-            'wrong code -> correct that line.\n'
-            '- called up by a new model (R17209): by the class of each part, which its row names. `habit` (it makes up '
-            'for a mistake models make): for every model the row says is in use, not only the new one, ask whether it '
-            'would still make that mistake without the sentence; delete it only when none would; not sure, or a '
-            'board did not answer -> keep it. `wish` (what the user requires): the meaning stays as it is; look only '
-            'whether fewer words, without emphasis or urging, say the same. `interface` (how the program is used): '
-            'not looked at for a model. No class given: judge which one each sentence is, then the same.\n'
-            '- no `class:` line in a rule: add it. `class: interface`, `class: wish` or `class: habit`; a text of '
-            'several classes has under `class:` one line `  - <class>: <which part>` for each.\n'
-            '- an important requirement that only words hold up (nothing in the program refuses or checks it when an '
-            'instance does not follow it), and a program could tell for certain that it was broken: ask the user '
-            'whether to make it a check in the program, one question card per requirement (`ab post --to user --kind '
-            'request --needs-changes`): what is required, what happens now when it is ignored, what the check would look '
-            'at and refuse; options: make the check / leave it as words. Not when a program can only guess, '
-            'and not what the user was asked already (`ab list` has the cards). Keep the words meanwhile and name the '
-            'card in that memory\'s line of the result.\n'
-            '- a rule (skills/, actionrules/) or a program prompt (`<file>#<symbol>`; `ab plan prompts <plan> --text` '
-            'prints each): it misfires (fires at moments it does not fit) or repeats another '
-            'rule, the code or docs -> delete it (or the sentence) yourself, no question to the user (R13323, '
-            'R13340); a rule with no clear moment that calls on it -> rewrite it to name that moment, or ask the '
-            'user with delete as your pick. No record of how often a rule fired or was followed. A plan rule: '
-            'change skills/ and commit it with `ab plan knowledge commit`; a shared rule or a program prompt '
-            '(brickyard code): post one card per rule or prompt, `ab post --to brickyard --parent <id> --title ... --body ...` (what is '
-            'wrong, the new text or trigger, the test): it carries this card\'s `modify: prompts`, so its worker '
-            'changes the rule, its trigger and the tests itself and the merge queue lands it. In a program '
-            'file that card may rewrite or empty the words of a prompt, not the code around them; '
-            'the code it depends on is listed in `src/brickyard/prompt_index.json`.\n'
-            '- a goal / direction line, the preferences, guardrails.json or approval.json: only the user decides '
-            '(R13315; dropping an approval class widens permissions): out of date or of no use -> one question card '
-            'to the user (`ab post --to user --kind request`) with each line and the rewrite or delete you propose; '
-            'change nothing yourself. A goal/direction line that says how it is done now or how far it got belongs '
-            'in a knowledge entry with an anchor: propose moving it.\n'
-            'In the result write one line per listed memory, its name first (`task_plan.md`, `skills/<k>/<t>`, '
-            '`actionrules/<k>/<t>`, `<file>#<symbol>`, `user-prefs`, `guardrails.json`, `approval.json`): '
-            '`<name>: keep | rewrite | delete | asked <card id> — <reason>`.')
+    lines = '\n'.join(TEXT('section.row', n=n, what=what) for n, what in mem_rows)
+    return TEXT('section', lines=lines)
