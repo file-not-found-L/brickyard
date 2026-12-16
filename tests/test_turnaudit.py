@@ -151,7 +151,9 @@ class GateTests(unittest.TestCase):
         self.assertIsNone(gate([pytest_run('pytest', '314 passed in 9s')]))
 
     def test_full_run_failures_block(self):
-        self.assertIn('no later passing rerun', gate([self.full], 'flaky'))
+        why = gate([self.full], 'flaky')
+        self.assertIn('no later passing rerun', why)
+        self.assertIn('name it in `changes`', why)      # R17547: explain refuses test names (records_in_answer)
 
     def test_failures_without_names_block(self):
         self.assertIn('printed no test names', gate([pytest_run('pytest -q | tail -1', '4 failed, 9 passed in 2s')]))

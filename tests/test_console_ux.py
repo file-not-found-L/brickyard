@@ -488,7 +488,7 @@ class FollowUpTest(ServerBase):
                  'R3': dict(base, id='R3', body='only R1-3', seq=3, **{'from': 'fam'}),
                  'R4': dict(base, id='R4', parent='R2', **{'from': 'fam'})}
         text = '\n'.join(thread_lines(items['R2'], items)[0])          # the round the user authorized: both ways
-        for want in ('--parent <id>', 'ab post --to <workload> --ref R1 ', 'no `--parent`',
+        for want in ('--parent <id>', 'Except when the limits', 'ab post --to <workload> --ref R1 ', 'no `--parent`',
                      '--after <the plan card before it>', 'never ask the user for another',
                      'ab wait <id> --on after:<plan card>,after:<plan card>'):
             self.assertIn(want, text)
@@ -502,7 +502,7 @@ class FollowUpTest(ServerBase):
         self.assertIn('only the to-dos this card\'s body names', text)
         self.assertIn('--parent <id>', text)
         self.assertIn('another part is `unverified`', text)
-        self.assertNotIn('EXCEPT when the limits', text)               # never split again
+        self.assertNotIn('Except when the limits', text)               # never split again
         self.assertNotIn('One of several plans', '\n'.join(thread_lines(items['R4'], items)[0]))
         self.assertEqual([plans.plan_of(items, i) for i in ('R2', 'R3', 'R4')], ['R2', 'R3', 'R2'])
 

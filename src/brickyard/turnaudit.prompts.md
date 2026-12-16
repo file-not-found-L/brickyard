@@ -22,11 +22,11 @@ not named in the result: {tests}
 
 @@ gate.refusal
 class:
-  - habit: Fix them, or rerun each by itself, name it in explain and say why
+  - habit: Fix them, or rerun each by itself, name it in `changes` and say why
   - interface: the rest
 watch: [#gate]
 
-the full test run had {n} failing test(s); {why}. Fix them, or (if one is really environmental) rerun each by itself, name it in explain and say why.
+the full test run had {n} failing test(s); {why}. Fix them, or (if one is really environmental) rerun each by itself, name it in `changes` and say why.
 
 @@ main.parallel
 class: interface
