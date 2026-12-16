@@ -5,9 +5,12 @@ import os
 import threading
 import time
 
+from ..prompttext import texts
 from . import mergequeue
 from .policy import read_policy_raw
 from .registry import action
+
+TEXT = texts(__file__)
 
 _FUNNEL_STARTED, _FUNNEL_DUE = set(), set()   # R10169: families (normcase dir) checked in this process / to recheck
 _DEVICES_SEEN = {}      # R16743: family (normcase dir) -> when the "My devices" switch this process last acted on was set
@@ -78,8 +81,8 @@ class CloudSteps:
             held = sorted(it['id'] for it in self.items.values()
                           if it.get('state') == 'claimed' and str(it.get('by') or '').lower() in names)
             if held:
-                msg = ('有成员已领还没交的卡，没关闭：' + '、'.join(held)
-                       + '。等它们交卡，或在成员列表里吊销那个成员后再关')
+                msg = ('有成员已领还没交的卡，没关闭：' + '、'.join(held)     # not-prompt: the user (console)
+                       + '。等它们交卡，或在成员列表里吊销那个成员后再关')     # not-prompt: the user (console)
                 members.finish_switch(self.family_dir, op, False, msg, now=self.now, held=held)
                 self.log('cooperate_switch', op=op, ok=False, held=held)
                 self.changed = True
@@ -163,26 +166,19 @@ class CloudSteps:
             cur['item'] = prev.get('item') if prev.get('status') == s.get('status') else None
             if not cur['item']:
                 name = str(s.get('ref') or '').replace('refs/heads/', '')
-                repo = s.get('repo') or '主仓库'
+                repo = s.get('repo') or TEXT('sync.main-repo')
                 if s.get('status') == 'join_tests_failed':
                     failed = ', '.join((s.get('failed_names') or [])[:10]) or '?'
-                    title = f'[merge] 并入 GitHub 上的 {name} 后测试失败，没有并入'
-                    body = (f"本地主分支和 GitHub 上的 {s.get('remote')}/{name} 各有新提交。合并队列在旁边的检出里把两边合起来"
-                            f"跑了全量测试，失败了：{failed}。主分支没动，本地的提交暂时推不上去。请在 {repo} 里手动 "
-                            f"`git merge {s.get('remote')}/{name}`、修好测试并提交；之后推送线程会照常推送。")
+                    title = TEXT('sync.join-tests-failed.title', name=name)
+                    body = TEXT('sync.join-tests-failed.body', remote=s.get('remote'), name=name, failed=failed,
+                                repo=repo)
                 elif s.get('status') == 'conflict':
                     files = ', '.join(s.get('files') or []) or '?'
-                    title = f'[merge] 与 GitHub 上的 {name} 冲突，解决前不合并'
-                    body = (f"合并队列在合并前把 GitHub 上的 {s.get('remote')}/{name} 拉下来并入本地主分支时冲突了"
-                            f"（别人推上去的改动和这边的改动改了同一处）：{files}。已撤销这次并入；解决前不合并，"
-                            f"排队的分支都留在队列里。请在 {repo} 里手动 `git merge {s.get('remote')}/{name}`、"
-                            f"解决冲突并提交；下一轮合并就照常合并并推送。")
+                    title = TEXT('sync.conflict.title', name=name)
+                    body = TEXT('sync.conflict.body', remote=s.get('remote'), name=name, files=files, repo=repo)
                 else:
-                    title = f'[merge] {repo} 没有 origin 远程，协作开着时不合并'
-                    body = (f"协作开着，但 {repo} 找不到要同步的远程（origin 被删了，或没有跟踪配置）："
-                            f"合并队列停了，排队的分支都留在队列里。把 origin 加回来"
-                            f"（`git -C {repo} remote add origin <云端仓库地址>`）后下一轮自动恢复。"
-                            f"关协作也要先和云端同步一次，所以没有 origin 时关不掉。")
+                    title = TEXT('sync.no-upstream.title', repo=repo)
+                    body = TEXT('sync.no-upstream.body', repo=repo)
                 ev = self.board.post('request', 'user', 'daemon', title, body)
                 cur['item'] = ev['id']
         self.reg.data['merge_sync'] = cur
@@ -205,13 +201,9 @@ class CloudSteps:
         remote, guard = s.get('remote') or 'origin', mergequeue.PUSH_GUARD
         listing = '\n'.join(f'- {h}' for h in hits)
         ev = self.board.post(
-            'request', 'user', 'daemon', f'[push] {os.path.basename(os.path.normpath(repo))} 推送被隐私扫描拦下，没推到 {remote}/{name}'[:200],
-            f'推送线程要把 {repo} 的主分支推到 {remote}/{name}，推送前扫描了云端还没有的那些提交（改动的内容、路径、'
-            f'提交说明、作者），找到了禁用词或私人信息（家目录路径、邮箱），这次没推，本地合并照常进行：\n{listing}\n\n'
-            f'每行是：提交号 在哪（文件、路径、提交说明或作者）: 命中的词 | 那一行。处理办法：\n'
-            f'1. 真不该公开：改写这些还没推的本地提交把它去掉（只删在新提交里没用：旧提交照样会被推上去）。\n'
-            f'2. 这个词其实可以公开：从计划文件夹的 {guard} 的 forbid 里删掉它，或把那个文件加进 allow。\n'
-            f'改完后推送线程会自己重扫并推送；同样的命中不会再发卡。')
+            'request', 'user', 'daemon', TEXT('push-guard.title', repo=os.path.basename(os.path.normpath(repo)),
+                                              remote=remote, name=name)[:200],
+            TEXT('push-guard.body', repo=repo, remote=remote, name=name, listing=listing, guard=guard))
         seen[repo] = {'hits': hits, 'item': ev['id'], 't': self.now}
         self.changed = True
 
@@ -233,9 +225,7 @@ class CloudSteps:
         to = to if to in self.wls else 'user'
         files = ', '.join(s.get('files') or []) or '?'
         ev = self.board.post(
-            'request', to, 'daemon', f'[knowledge] 知识仓库与云端 {remote}/{name} 冲突，未推送'[:200],
-            f'推送线程把云端 {remote}/{name} 并入本机知识仓库 {repo} 时冲突（两边改了同一条知识）：{files}。'
-            f'已撤销这次并入，本机的知识提交暂时推不上去。请在 {repo} 里 `git merge {remote}/{name}`，'
-            f'按两边的意思合并这些条目并提交；推送线程随后推上去。只改知识，不碰代码。', modify=True)
+            'request', to, 'daemon', TEXT('knowledge-conflict.title', remote=remote, name=name)[:200],
+            TEXT('knowledge-conflict.body', remote=remote, name=name, repo=repo, files=files), modify=True)
         self.reg.data['knowledge_sync'] = {'pair': pair, 'item': ev['id'], 't': self.now}
         self.changed = True
