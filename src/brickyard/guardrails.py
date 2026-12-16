@@ -25,7 +25,9 @@ from datetime import date, datetime, timedelta
 
 from . import famcount
 from .knowledge import HOME_DIR
+from .prompttext import texts
 
+TEXT = texts(__file__)
 SPEC_FILE = 'guardrails.json'
 DEFAULTS = {'baseline_days': 14, 'min_days': 7, 'sigma': 3.0}
 
@@ -151,32 +153,26 @@ def _num(x, is_mean):
 def card_text(day, rows, spec, errors=None):
     """-> (title, body) of the card for the rows that are over (Chinese, as the family's cards)."""
     over = [r for r in rows if r['over']]
-    title = f'护栏指标 {day} 越出平时范围：' + '；'.join(
-        f'{r["label"]} {_num(r["value"], r["is_mean"])}（平时上限 {_num(r["upper"], r["is_mean"])}）' for r in over)
-    lines = [f'daemon 每天按一小套固定的护栏指标，把所有族前一天的数和之前 {spec["baseline_days"]} 天里 daemon 在跑的日子比'
-             f'（平时上限 = 均值 + {float(spec["sigma"]):g} 倍标准差，有的指标另要求至少高出均值一个固定数）。'
-             f'{day} 这天下面几项越出了平时范围：', '']
+    title = TEXT('card.title', day=day, over='；'.join(
+        TEXT('card.title-one', label=r["label"], value=_num(r["value"], r["is_mean"]),
+             upper=_num(r["upper"], r["is_mean"])) for r in over))
+    lines = [TEXT('card.head', days=spec["baseline_days"], sigma=f'{float(spec["sigma"]):g}', day=day), '']
     for r in over:
         fam = '、'.join(f'{n} {_num(v, r["is_mean"])}'
                        for n, v in sorted(r['by'].items(), key=lambda kv: -(kv[1] or 0)))
-        lines.append(f'- {r["label"]}（{r["name"]}）：{_num(r["value"], r["is_mean"])}；平时均值 '
-                     f'{_num(r["mean"], r["is_mean"])}、上限 {_num(r["upper"], r["is_mean"])}（{r["n_days"]} 天）；'
-                     f'按族：{fam or "无"}')
+        lines.append(TEXT('card.one', label=r["label"], name=r["name"], value=_num(r["value"], r["is_mean"]),
+                          mean=_num(r["mean"], r["is_mean"]), upper=_num(r["upper"], r["is_mean"]),
+                          n_days=r["n_days"], fam=fam or "无"))
     rest = [r for r in rows if not r['over']]
     if rest:
-        lines += ['', '其余指标在平时范围内：' + '；'.join(
-            f'{r["label"]} {_num(r["value"], r["is_mean"])}'
-            + (f'（上限 {_num(r["upper"], r["is_mean"])}）' if r['upper'] is not None else '（天数不够，未判断）')
-            for r in rest)]
+        lines += ['', TEXT('card.rest', rest='；'.join(
+            TEXT('card.rest-one', label=r["label"], value=_num(r["value"], r["is_mean"]),
+                 judged=r['upper'] is not None, upper=_num(r["upper"], r["is_mean"]))
+            for r in rest))]
     if errors:
-        lines += ['', f'读不到的族（按没有记录算）：{"、".join(sorted(errors))}']
-    lines += ['', '请找出原因并在结果里写明三者之一：',
-              '1. 是那天（或前一两天）落地的某次改动弄坏的：写明是哪次提交、哪些记录为证，发修复卡或建议回退；',
-              '2. 不是坏了（那天活特别多、某个族在做特殊的事、外部原因）：写明依据，结项即可；',
-              '3. 查不出：写明查了什么。',
-              f'记录在各族的 _runtime/actions.jsonl（滚动出去的在 _runtime/actions/{day}.jsonl）和 _board/board.jsonl'
-              f'（压缩出去的在 _board/archive/）；指标的定义在本族 .brickyard/{SPEC_FILE}。'
-              f'这张卡只看这一天，不是某个改动的复查。']
+        lines += ['', TEXT('card.errors', names="、".join(sorted(errors)))]
+    lines += ['', TEXT('card.ask'), TEXT('card.ask-broken'), TEXT('card.ask-not-broken'), TEXT('card.ask-unknown'),
+              TEXT('card.records', day=day, spec=SPEC_FILE)]
     return title[:200], '\n'.join(lines)
 
 
