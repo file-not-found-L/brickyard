@@ -176,6 +176,14 @@ class TestTickArchive(Base):
         self.tick(reg, items).archive()          # same day: not again
         self.assertIn('old2', reg.instances)
 
+    def test_keeps_the_instance_of_a_recheck_still_counting(self):
+        # R16994: where its gate starts counting is read from its worktree record (own_merge_start)
+        reg = self.reg(rec('counting'), rec('fired'))
+        items = {'R1': {'id': 'R1', 'state': 'done', 'recheck': {'instance': 'counting'}},
+                 'R2': {'id': 'R2', 'state': 'done', 'recheck': {'instance': 'fired', 'fired': {'why': 'met'}}}}
+        self.tick(reg, items).archive()
+        self.assertEqual(sorted(reg.instances), ['counting'])
+
     def test_off(self):
         reg = self.reg(rec('old'))
         self.tick(reg, keep_s=0.0).archive()

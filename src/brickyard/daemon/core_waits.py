@@ -4,6 +4,7 @@ helpers and constants from core_lib, never from core."""
 import os
 
 from ..board import AUTO, Conflict, answer_taken, claim_questions, delivered_to, merges_after, own_merge_start
+from ..board_waits import START_ACTIONS
 from ..control.status import MARK_KEEP_S, mark_keepers, retire_marks
 from .. import famcount, memsnap
 from . import headclock
@@ -39,6 +40,9 @@ class WaitSteps:
         if self.reg.data.get('archive_mark') == mark:
             return
         keep = {i['instance'] for i in self.items.values() if i['state'] == 'claimed' and i.get('instance')}
+        # R16994: a recheck still counting reads its instance's record (which branch, which plan: own_merge_start)
+        keep |= {r['instance'] for i in self.items.values()
+                 for r in [i.get('recheck') or {}] if r.get('instance') and not r.get('fired')}
         try:
             moved = self.reg.archive_instances(self.now, keep_s, keep)
             rolled = self.reg.roll_actions(self.now, keep_s)
@@ -222,18 +226,18 @@ class WaitSteps:
                 return read[k]
 
             def merged_since(t):
-                # R15933: merges_after / own_merge_start look only at 'merged' records: picked out once a tick per
+                # R15933: merges_after / own_merge_start look only at START_ACTIONS records: picked out once a tick per
                 # day, not scanned out of every record (days of them for an old gate) by each gate again
                 k = ('merged', day_of(t) if t else '')
                 if k not in read:
                     src = actions_since(t)
                     with parts.part('merged_pick'):
-                        read[k] = [a for a in src if a.get('action') == 'merged']
+                        read[k] = [a for a in src if a.get('action') in START_ACTIONS]
                 return read[k]
 
             def merges_since(t, inst=None):
                 # R2577: from the waiting instance's own merge on (0 while its branch has not landed)
-                return merges_after(merged_since(t), t, inst, self.reg.instances)[0]
+                return merges_after(merged_since(t), t, inst, self.reg.instances, getattr(self, 'items', None))[0]
 
             # R12171 (R12144-2): every family's board and action log, not only this one's: brickyard's changes run
             # in all families. The own board with its archive (famcount.board_records), so a window back in time
@@ -296,7 +300,7 @@ class WaitSteps:
                 # R10675: count: also counts from the waiting instance's own merge on (none while it has not landed);
                 # an unreadable log counts nothing (branch '?'), like count_since's error path
                 try:     # R15722: the tick's one read of the log (own_merge_start filters by `t` itself)
-                    return own_merge_start(merged_since(t), t, inst, self.reg.instances)
+                    return own_merge_start(merged_since(t), t, inst, self.reg.instances, getattr(self, 'items', None))
                 except Exception as e:
                     self.log('count_gate_error', source='own_merge', error=repr(e)[:200])
                     return t, '?'

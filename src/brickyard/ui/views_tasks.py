@@ -1171,7 +1171,8 @@ def wait_facts(snap):
     reg = getattr(snap, 'reg', None)
 
     def merges(t, inst=None):    # R2577: from the waiting instance's own merge on
-        return merges_after(snap.actions(), t, inst, reg.instances if reg is not None else None)
+        return merges_after(snap.actions(), t, inst, reg.instances if reg is not None else None,
+               getattr(snap, 'items', None))
 
     # R12171: every family's records, as the daemon counts them (famcount); the own family from this snapshot.
     # R15792: the other families' records and counts are kept COUNT_EVERY as the daemon's run loop keeps them (their
@@ -1185,7 +1186,8 @@ def wait_facts(snap):
     def count(source, pattern, t, card=None):     # raises on a bad pattern: wait_gate shows it as unreadable
         return fams.count(source, pattern, t, None, card)['total']
     def own_start(t, inst=None):  # R10675: count: gates too
-        return own_merge_start(snap.actions(), t, inst, reg.instances if reg is not None else None)
+        return own_merge_start(snap.actions(), t, inst, reg.instances if reg is not None else None,
+               getattr(snap, 'items', None))
     f = WaitFacts(merges, count, lambda it: merge_status(snap, it),
                   (getattr(snap, 'dpol', None) or {}).get('wait_deadline_default'), own_start)
     try:

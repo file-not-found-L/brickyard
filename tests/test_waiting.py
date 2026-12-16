@@ -651,6 +651,68 @@ class WaitingTests(unittest.TestCase):
         Tick.gate_waits(t)
         self.assertEqual([w for w, _ in logged], ['recheck_fired'])
 
+    def test_a_plans_card_counts_only_once_the_plan_is_in_base(self):
+        """R16994 (R16669): R16669's branch merged into plan/R15715 at 21:40, the plan went into master at 23:19;
+        the old code's records in between met its count:actions:15."""
+        from types import SimpleNamespace
+        from brickyard.daemon.core import Tick
+        from brickyard.ui.views import gate_progress
+        rid = self.user_item()
+        self.clock.t += 10
+        wt = self.clock.t
+        self.b.wait(rid, 'i1', ['count:actions:1'], 'stats\n' + V, deadline_s=86400, count_pattern='kill')
+        insts = {'i1': {'worktree': {'branch': 'w/own', 'base': 'plan/R7'}, 'worktree_released': True}}
+        log = [{'t': wt + 1, 'action': 'merged', 'instance': 'i1', 'branch': 'w/own', 'commit': 'a'},
+               {'t': wt + 2, 'action': 'kill'},                                         # old code still runs
+               {'t': wt + 2, 'action': 'plan_landed', 'plan': 'R8', 'commit': 'x'}]     # another plan
+        logged = []
+        reg = SimpleNamespace(instances=insts, actions=lambda since_t=None: list(log))
+        t = SimpleNamespace(dry=False, board=self.b, reg=reg, now=wt + 9, pol={},
+                            log=lambda what, **kw: logged.append((what, kw)))
+        Tick.gate_waits(t)
+        self.assertEqual(logged, [])
+        it = self.b.fold()[rid]
+
+        def text():
+            return gate_progress(SimpleNamespace(actions=lambda: list(log), reg=reg), it, 'count:actions:1')['text']
+        self.assertIn('waiting for own branch plan/R7 to merge', text())
+        log.append({'t': wt + 4, 'action': 'plan_landed', 'plan': 'R7', 'commit': 'b'})
+        Tick.gate_waits(t)
+        self.assertEqual(logged, [])                            # landed: the old record is still not counted
+        self.assertIn('0/1', text())
+        log.append({'t': wt + 5, 'action': 'kill'})
+        Tick.gate_waits(t)
+        self.assertEqual([w for w, _ in logged], ['recheck_fired'])
+
+    def test_where_a_plans_card_starts_counting(self):
+        from brickyard.board import merges_after, own_merge_start
+        insts = {'i1': {'worktree': {'branch': 'w/1', 'base': 'plan/R7'}, 'worktree_released': True},
+                 'i2': {'worktree': {'branch': 'w/2', 'base': 'master'}, 'worktree_released': True}}
+        own = [{'t': 11, 'action': 'merged', 'instance': 'i1', 'commit': 'a'},
+               {'t': 12, 'action': 'merged', 'instance': 'i2', 'commit': 'b'}]
+        self.assertEqual(own_merge_start(own, 10, 'i1', insts), (10, 'plan/R7'))
+        self.assertEqual(merges_after(own, 10, 'i1', insts), (0, 'plan/R7'))
+        self.assertEqual(own_merge_start(own, 10, 'i2', insts), (12, None))       # no plan: as before
+        self.assertEqual(merges_after(own, 10, 'i2', insts), (1, None))
+        # the plan's own train; a later second landing of the plan does not move the start
+        train = own + [{'t': 20, 'action': 'merged', 'instance': 'plan:R7|r', 'plan': 'R7', 'commit': 'c'},
+                       {'t': 21, 'action': 'plan_landed', 'plan': 'R7', 'commit': 'c'},
+                       {'t': 30, 'action': 'plan_landed', 'plan': 'R7', 'commit': 'd'}]
+        self.assertEqual(own_merge_start(train, 10, 'i1', insts), (20, None))
+        self.assertEqual(merges_after(train, 10, 'i1', insts), (1, None))
+        # landed by its repair card's branch: that merge is the moment, and counts as the first
+        fix = own + [{'t': 18, 'action': 'merge_failed', 'plan': 'R7'},
+                     {'t': 20, 'action': 'merged', 'instance': 'i9', 'commit': 'c'},
+                     {'t': 25, 'action': 'plan_landed', 'plan': 'R7', 'commit': 'c'}]
+        self.assertEqual(own_merge_start(fix, 10, 'i1', insts), (20, None))
+        self.assertEqual(merges_after(fix, 10, 'i1', insts), (1, None))
+        # nothing of its own to land (a plan card's closing round): held while a part sits in the plan's branch
+        part = {'R8': {'merge': {'state': 'merged', 'base': 'plan/R7'}}}
+        live = {'R8': {'merge': {'state': 'merged', 'base': 'master', 'plan': 'R7'}}}
+        self.assertEqual(own_merge_start(own, 15, 'i1', insts, part), (15, 'plan/R7'))
+        self.assertEqual(own_merge_start(train, 15, 'i1', insts, live), (20, None))
+        self.assertEqual(own_merge_start(own, 15, 'i1', insts, live), (15, None))
+
     def test_count_since_matches_only_newer_records_of_the_source(self):
         from brickyard.board import count_since
         board = [{'t': 5, 'title': 'R1 已复查'}, {'t': 15, 'result': 'R2 已复查'}, {'t': 16, 'body': 'nope'},

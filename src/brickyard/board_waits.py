@@ -5,7 +5,7 @@ import re
 
 from .board_base import COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, HUMAN, ITEM_ID_RE, Conflict, _get
 from .board_text import answer_taken, delivered_to, links  # noqa: F401  (delivered_to: re-exported)
-from .plans import holds_outside, in_plan_branch, parked, plan_of
+from .plans import holds_outside, in_plan_branch, parked, plan_id, plan_of
 
 
 def shown_items(items, keep, hops=4):
@@ -93,38 +93,69 @@ def count_record_text(source, rec):
     return txt[:COUNT_TEXT_MAX]
 
 
-def merges_after(actions, t, inst=None, instances=None):
+START_ACTIONS = ('merged', 'plan_landed')    # the action-log records merges_after / own_merge_start look at
+
+
+def merges_after(actions, t, inst=None, instances=None, items=None):
     """R2577: progress of a `merges:<n>` gate -> (merges counted, branch still to land or None).
     `merges:<n>` means "n merges once this change is live": when the waiting instance `inst` has its own
     worktree branch, the count starts at that branch's own 'merged' record (it counts as the first), and is 0
     while the branch has not landed yet (its worktree not released, no 'merged' for it after `t`) — another
     branch merging first used to fire the recheck before the change was on base (R2570). No own branch (no
     worktree, released with nothing to land, instance unknown / old record): every merge after `t` counts.
+    A branch of a plan (R16994): from the merge that brought the plan into base, see own_merge_start.
     `actions`: the daemon action log; `instances`: registry instance records by id. Registry-only, no git."""
     merged = [a for a in actions if a.get('action') == 'merged' and (a.get('t') or 0) > (t or 0)]
-    start, branch = own_merge_start(merged, t, inst, instances)
+    start, branch = own_merge_start(actions, t, inst, instances, items)
     if branch:
         return 0, branch
     return sum(1 for a in merged if (a.get('t') or 0) >= start), None
 
 
-def own_merge_start(actions, t, inst=None, instances=None):
+def _plan_live_t(actions, t, pid):
+    """R16994: when plan `pid`'s branch first went into base at or after `t`, else None. Its own train logs 'merged'
+    with `plan`; a landing by its repair card's branch, or one found in base later, only 'plan_landed', some ticks
+    after the 'merged' record with the same commit that brought it in: that record's time then."""
+    t = t or 0
+    lands = [a for a in actions if a.get('action') in START_ACTIONS and a.get('plan') == pid and (a.get('t') or 0) >= t]
+    if not lands:
+        return None
+    first = min(lands, key=lambda a: a.get('t') or 0)
+    return min([first.get('t') or 0] + [a.get('t') or 0 for a in actions if first.get('commit')
+                                        and a.get('action') == 'merged' and a.get('commit') == first['commit']
+                                        and (a.get('t') or 0) >= t])
+
+
+def own_merge_start(actions, t, inst=None, instances=None, items=None):
     """R2577/R10675: where a recheck gate of the waiting instance `inst` starts counting -> (start t, branch still
     to land or None). Its own worktree branch merged after `t`: that 'merged' record's time; not landed yet (worktree
     not released): (t, branch) -- the gate counts nothing until it lands; no own branch / unknown instance: (t, None).
     merges: counts merges from it (merges_after); count: counts records after it, so a count:actions recheck is
     not met by old code's records while its change sits in the merge queue (R10671: R10652 counted the watchdog's
-    old-code kills)."""
+    old-code kills).
+    R16994 (R16669): a worktree made from a plan's branch lands there, which is not live: the start is the plan's
+    landing in base (_plan_live_t), and until then the branch still to land is the plan's. With nothing of its own
+    to land (a plan card's closing round), the plan is still to land while a card of `items` (the board's cards)
+    has its change in, or on the way to, the plan's branch; without `items` that case counts from `t`."""
     rec = (instances or {}).get(inst) if inst else None
     if not rec:
         return t, None
     own = [a.get('t') or 0 for a in actions
            if a.get('action') == 'merged' and a.get('instance') == inst and (a.get('t') or 0) > (t or 0)]
-    if own:
-        return min(own), None
     wt = rec.get('worktree') or {}
-    if wt and not rec.get('worktree_released'):
+    if not own and wt and not rec.get('worktree_released'):
         return t, wt.get('branch') or '?'
+    since = min(own) if own else t
+    base = wt.get('base')
+    pid = plan_id(base)
+    if not pid:
+        return since, None
+    live = _plan_live_t(actions, since, pid)
+    if live is not None:
+        return live, None
+    if own or any((i.get('merge') or {}).get('base') == base
+                  and i['merge'].get('state') in ('pending', 'failed', 'merged') for i in (items or {}).values()):
+        return t, base
     return t, None
 
 
