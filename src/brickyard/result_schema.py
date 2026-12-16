@@ -16,7 +16,9 @@ import os
 import re
 
 from . import causegate
+from .prompttext import texts
 
+TEXT = texts(__file__)
 _PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'result_schema.json')
 _SCHEMA = None
 _TYPES = {'object': dict, 'array': list, 'string': str}
@@ -45,35 +47,35 @@ def _join(path, key):
 def _check(v, s, path, out):
     t = s.get('type')
     if t and not isinstance(v, _TYPES[t]):
-        out.append((path or '(the file)', f'must be a JSON {t}, not {type(v).__name__}'))
+        out.append((path or TEXT('check.the-file'), TEXT('check.type', type=t, given=type(v).__name__)))
         return
     if isinstance(v, dict):
         props = s.get('properties') or {}
         for k in s.get('required') or ():
             if k not in v:
-                out.append((_join(path, k), 'is missing'))
+                out.append((_join(path, k), TEXT('check.missing')))
         if s.get('additionalProperties') is False:
             for k in v:
                 if k not in props:
-                    out.append((_join(path, k), 'is no field of the result (fields: ' + ', '.join(props) + ')'))
+                    out.append((_join(path, k), TEXT('check.no-field', fields=', '.join(props))))
         for k, sub in props.items():
             if k in v:
                 _check(v[k], sub, _join(path, k), out)
     elif isinstance(v, list):
         if 'minItems' in s and len(v) < s['minItems']:
-            out.append((path, f'has {len(v)} item(s), at least {s["minItems"]}'))
+            out.append((path, TEXT('check.too-few', n=len(v), least=s["minItems"])))
         if 'maxItems' in s and len(v) > s['maxItems']:
-            out.append((path, f'has {len(v)} items, at most {s["maxItems"]}'))
+            out.append((path, TEXT('check.too-many', n=len(v), most=s["maxItems"])))
         for i, x in enumerate(v):
             _check(x, s.get('items') or {}, _join(path, i), out)
     elif isinstance(v, str):
         n = len(v.strip())
         if 'minLength' in s and n < s['minLength']:
-            out.append((path, 'is empty'))
+            out.append((path, TEXT('check.empty')))
         if 'maxLength' in s and n > s['maxLength']:
-            out.append((path, f'is {n} characters long, at most {s["maxLength"]}'))
+            out.append((path, TEXT('check.too-long', n=n, most=s["maxLength"])))
         if 'pattern' in s and n and not re.search(s['pattern'], v.strip()):
-            out.append((path, f'"{v.strip()[:40]}" does not match {s["pattern"]}'))
+            out.append((path, TEXT('check.pattern', given=v.strip()[:40], pattern=s["pattern"])))
 
 
 def validate(data):
@@ -86,15 +88,15 @@ def validate(data):
     todos = {c['id'] for c in data.get('checklist') or () if c['kind'] == 'todo'}
     for i, c in enumerate(data.get('checklist') or ()):
         if c['id'] in seen:
-            out.append((f'checklist[{i}].id', f'{c["id"]} is listed twice'))
+            out.append((f'checklist[{i}].id', TEXT('checklist.twice', i=c["id"])))
         seen.add(c['id'])
         for j, x in enumerate(c.get('after') or ()):
             if x not in todos:
-                out.append((f'checklist[{i}].after[{j}]', f'{x} is not a to-do of this checklist'))
+                out.append((f'checklist[{i}].after[{j}]', TEXT('checklist.after-no-todo', i=x)))
         if c['kind'] != 'todo':
             continue
         if 'cause' not in c:
-            out.append((f'checklist[{i}].cause', 'is missing'))
+            out.append((f'checklist[{i}].cause', TEXT('check.missing')))
             continue
         try:                # R12148-3: the five fields of a fix, or not_a_fix alone (causegate's one form)
             causegate.clean(c.get('cause'), names=False)
@@ -119,30 +121,28 @@ def _tree(items):
         if c['kind'] != 'todo':
             for k in ('under', 'also', 'after', 'cause', 'files'):
                 if k in c:
-                    out.append((f'{at}.{k}', f'goes only on a to-do; {c["id"]} is of kind {c["kind"]}'))
+                    out.append((f'{at}.{k}', TEXT('tree.only-todo', i=c["id"], kind=c["kind"])))
             if not c.get('decided') and not c.get('open'):
-                out.append((at, f'{c["id"]} has neither `decided` (the user\'s own words, with their card) nor `open` '
-                                '(the question to the user): the frame holds what the user said or is asked'))
+                out.append((at, TEXT('tree.no-words', i=c["id"])))
             for j, d in enumerate(c.get('decided') or ()):
                 if not _SAID_IN.search(d):
-                    out.append((f'{at}.decided[{j}]', 'names no card where the user said it, e.g. `(R413)`'))
+                    out.append((f'{at}.decided[{j}]', TEXT('tree.no-card')))
             continue
         for k in ('decided', 'open'):
             if c.get(k):
-                out.append((f'{at}.{k}', 'goes on an acceptance or a limit, not on a to-do: what the user settled or '
-                                         'is asked is part of the frame'))
+                out.append((f'{at}.{k}', TEXT('tree.not-on-todo')))
         under = c.get('under')
         if not under:
-            out.append((f'{at}.under', 'is missing: the acceptance this to-do serves, or "shared"'))
+            out.append((f'{at}.under', TEXT('tree.no-under')))
         elif under == SHARED:
             if not acc:
-                out.append((f'{at}.under', 'is "shared", but the list has no acceptance it prepares'))
+                out.append((f'{at}.under', TEXT('tree.shared-for-none')))
         elif under not in acc:
-            out.append((f'{at}.under', f'{under} is not an acceptance of this checklist'))
+            out.append((f'{at}.under', TEXT('tree.under-unknown', under=under)))
         for j, x in enumerate(c.get('also') or ()):
             if x not in acc or x == under or under == SHARED:
-                out.append((f'{at}.also[{j}]', f'{x} is not another acceptance of this checklist' if under != SHARED
-                            else 'a shared to-do serves every acceptance already'))
+                out.append((f'{at}.also[{j}]', TEXT('tree.also-unknown', i=x) if under != SHARED
+                            else TEXT('tree.also-on-shared')))
     return out
 
 
@@ -172,8 +172,8 @@ def _one_todo_per_file(items):
                 if same_file(path, q) and (repo == r or not (repo and r)) and not any({c['id'], other} <= a for a in apart):
                     hit.setdefault(other, []).append(path)
         for other, paths in hit.items():
-            out.append((f'checklist[{i}].files', f'{c["id"]} changes the same file as {other} '
-                        f'({", ".join(dict.fromkeys(paths))}): make them one to-do'))
+            out.append((f'checklist[{i}].files',
+                        TEXT('files.same', i=c["id"], other=other, paths=", ".join(dict.fromkeys(paths)))))
         seen += mine
     return out
 
@@ -184,11 +184,11 @@ def read(path):
         with open(path, encoding='utf-8-sig') as fh:
             text = fh.read()
     except OSError as e:
-        raise ValueError(f'cannot read {path}: {e.strerror or e}') from None
+        raise ValueError(TEXT('read.cannot', path=path, why=e.strerror or e)) from None
     try:
         return json.loads(text)
     except json.JSONDecodeError as e:
-        raise ValueError(f'{path} is not JSON: {e.msg} at line {e.lineno} column {e.colno}') from None
+        raise ValueError(TEXT('read.not-json', path=path, why=e.msg, line=e.lineno, column=e.colno)) from None
 
 
 def brief_lines(facts, values, only=None):
