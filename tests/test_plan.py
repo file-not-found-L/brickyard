@@ -505,3 +505,4 @@ def test_audit_playbook_body_names_the_family(tmp_path):
     plan = str(fam).replace('\\', '/')
     assert f'--plan {plan}' in body and f'{plan}/_runtime/audit/' in body
     assert '{' not in body and 'D:/expert/review/run.py audit <workspace>' in body
+    assert '--topic' not in body      # R17989: the command ignores it; it takes the claims from the project itself
