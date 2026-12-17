@@ -28,12 +28,12 @@
   <ol>
     <li>手机装 Tailscale 并登录你自己的网络；电脑上 ⚙ → <b>My devices</b> 打开开关，手机浏览器打开那里显示的地址。</li>
     <li><b>iPhone / iPad</b>（Safari）：先点分享 → “添加到主屏幕”，再从主屏幕打开 Brickyard，在里面登记；在 Safari 里登记的带不过去。<b>安卓</b>（Chrome）：点页面上的 Add to home screen，或菜单 ⋮ 里的“添加到主屏幕”，先登记后登记都行。</li>
-    <li>填你的名字和手机的名字，电脑上 ⚙ → <b>Cooperate</b> 里按 <b>My own device</b>。之后一直保持登录，90 天没用才要重新登记。</li>
+    <li>填手机的名字，电脑上 ⚙ → <b>Cooperate</b> 里按 <b>My own device</b>。之后一直保持登录，90 天没用才要重新登记。</li>
   </ol>
   <h3>和别人协作</h3>
   <ol>
-    <li><b>你是主人</b>：Code 里每个仓库都要有 GitHub 远程（没有就照红字给的命令建一个），本机开 Tailscale Funnel（⚙ 里会显示要敲的命令）。然后 ⚙ → <b>Cooperate</b> 打开 <b>Share this board</b>，把显示的 8 位码发给对方；对方申请后在同一处按 <b>New member</b>（你自己的手机、另一台电脑经 Tailscale 打开控制台申请，不用码，按 <b>My own device</b>）。协作期间这台机器要开着不睡眠。</li>
-    <li><b>你是成员</b>：在自己的控制台点左上角的加入键（Join），填主人给的码和你的名字，等主人批准；之后族列表里多一项“&lt;族名&gt; · shared”，选它就是共用看板。要让你的任务在本机跑，再照 docs/ui.md 的 Cooperate 一节配好并运行 runner。不需要 GitHub 账号或邀请。</li>
+    <li><b>你是主人</b>：Code 里每个仓库都要有 GitHub 远程（没有就照红字给的命令建一个），本机开 Tailscale Funnel（⚙ 里会显示要敲的命令）。然后 ⚙ → <b>Cooperate</b> 打开 <b>Share this board</b>，把显示的 8 位码发给对方；对方申请后在同一处按 <b>New member</b>。一台设备就是一个成员：同一个人的手机和电脑也各算各的，Mine 里只有这台设备发的卡（你自己的手机、另一台电脑经 Tailscale 打开控制台申请，不用码，按 <b>My own device</b>）。协作期间这台机器要开着不睡眠。</li>
+    <li><b>你是成员</b>：在自己的控制台点左上角的加入键（Join），填主人给的码和这台电脑的名字，等主人批准；之后族列表里多一项“&lt;族名&gt; · shared”，选它就是共用看板。要让你的任务在本机跑，再照 docs/ui.md 的 Cooperate 一节配好并运行 runner。不需要 GitHub 账号或邀请。</li>
     <li><b>怎么合起来</b>：成员的任务用成员自己的模型额度在成员机器上做，做完交给主人这边的合并队列测试后合进主分支，再推到 GitHub。成员不能直接改主分支。</li>
   </ol>
 </div>
@@ -58,12 +58,12 @@
   <ol>
     <li>Install Tailscale on the phone and sign in to your own network; on the computer turn on ⚙ → <b>My devices</b> and open the address it shows in the phone's browser.</li>
     <li><b>iPhone / iPad</b> (Safari): first Share → Add to Home Screen, then open Brickyard from the home screen and register in it; what you register in Safari does not carry over. <b>Android</b> (Chrome): the page's Add to home screen button or the ⋮ menu, before or after registering.</li>
-    <li>Fill in your name and the phone's name; on the computer press <b>My own device</b> under ⚙ → <b>Cooperate</b>. It stays signed in; only after 90 days unused it must register again.</li>
+    <li>Fill in the phone's name; on the computer press <b>My own device</b> under ⚙ → <b>Cooperate</b>. It stays signed in; only after 90 days unused it must register again.</li>
   </ol>
   <h3>Working with others</h3>
   <ol>
-    <li><b>You host</b>: every repository under Code needs a GitHub remote (the red line gives the command to make one), and Tailscale Funnel must be on (⚙ shows the command). Then ⚙ → <b>Cooperate</b> → <b>Share this board</b>, send the 8-character code, and press <b>New member</b> at the request there (your own phone or other computer asks by opening the console over Tailscale, without a code: press <b>My own device</b>). Keep this machine on and awake while you share.</li>
-    <li><b>You join</b>: in your own console click the Join button next to the family buttons, enter the code and your name, and wait for approval; the family list then has "&lt;family&gt; · shared", the shared board. To have your tasks worked on your machine, set up and run the runner as in docs/ui.md, section Cooperate. No GitHub account or invite is needed.</li>
+    <li><b>You host</b>: every repository under Code needs a GitHub remote (the red line gives the command to make one), and Tailscale Funnel must be on (⚙ shows the command). Then ⚙ → <b>Cooperate</b> → <b>Share this board</b>, send the 8-character code, and press <b>New member</b> at the request there. Each device is a member of its own, also two of the same person's: Mine shows only what that device posted (your own phone or other computer asks by opening the console over Tailscale, without a code: press <b>My own device</b>). Keep this machine on and awake while you share.</li>
+    <li><b>You join</b>: in your own console click the Join button next to the family buttons, enter the code and this computer's name, and wait for approval; the family list then has "&lt;family&gt; · shared", the shared board. To have your tasks worked on your machine, set up and run the runner as in docs/ui.md, section Cooperate. No GitHub account or invite is needed.</li>
     <li><b>How it comes together</b>: a member's task runs on the member's machine with their own model quota; the host's merge queue tests it and merges it into the main branch, then pushes to GitHub. Members never change the main branch directly.</li>
   </ol>
 </div>

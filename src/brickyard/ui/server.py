@@ -89,20 +89,22 @@ GET  /api/own_devices  owner only, R16743: the "My devices" switch, one for this
                       {enabled, pending, state: public|lan|off|other|unknown, address, missing, url, last}
 POST /api/own_devices  {op: enable|disable} this computer only (LOCAL_ONLY): records the wish, a daemon turns it
 GET  /api/cooperate   owner only: {enabled, code, public_url, pending, approved, owner, members, funnel} (no
-                      hashes/tokens); R16742: owner.devices and each member's devices, one entry per token
+                      hashes/tokens); R16742: owner.devices, R17998: members, one entry per device (a member is a
+                      device)
 POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke|set, id?, name?, role?, key?, value?} owner
                       at this computer only; R16744: set turns a member's switch (name, key, value);
                       R9104-1: enable/disable only record the request (`switching`), the daemon turns it;
                       R16742: approve needs role owner | member
 POST /api/join/info   {} -> {via, code_needed}  no token: R16742, what the registration page must ask for
-POST /api/join/apply  {code?, name, device?, credential?, family?}  no token: a join request to the family whose code
-                      matches; R16742: over the tailnet without a code, to `family` (none: this console's own)
+POST /api/join/apply  {code?, device, credential?, family?}  no token: a join request to the family whose code
+                      matches; R16742: over the tailnet without a code, to `family` (none: this console's own);
+                      `name` instead of `device`: a console from before R17998
 POST /api/join/claim  {credential, family?, hold_s?, peek?}  no token: how it stands; the token once after approval;
                       R14214: with hold_s (<= 25) held while still pending, answered when the owner decides;
                       R16742: peek = say 'approved' without giving the token out
 
 R8635-3 (the applicant's side, members.joining_op; owner only, as every route outside MEMBER_POST):
-POST /api/joining     {op: apply, code, name, url?} -> send a join request to the host (url default
+POST /api/joining     {op: apply, code, device, url?} -> send a join request to the host (url default
                       members.PUBLIC_URL) with a credential made here; {op: check} -> ask the host, store the
                       token on approval; {op: open} -> {link} to the host's board with the token; {op: forget}
 /api/state's `joining` = members.joining_status (none | pending | joined | rejected | unknown | lost; no secrets)
@@ -1253,7 +1255,7 @@ def make_handler(fams):
             self._err(code, msg)
 
         def _join(self, path, body):
-            """R8635-1: apply {code?, name, device?, credential?, family?} -> {id, family, credential?}; claim
+            """R8635-1: apply {code?, device, credential?, family?} -> {id, family, credential?}; claim
             {credential, family?, hold_s?, peek?} -> {state, name?, role?, token? (once, after approval), family,
             url}. The family is the one whose code matches (apply) or that holds the credential (claim), among the
             families this console serves. R16742: over the tailnet no code is needed: the family is then the one

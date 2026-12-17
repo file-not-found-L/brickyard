@@ -116,9 +116,6 @@
     <p id="enroll-why" class="small muted"></p>
     <div class="install" hidden></div>
     <div id="enroll-fields" class="famform">
-      <label>Your name (letters, digits, . _ -)
-        <input type="text" id="enroll-name" maxlength="40" placeholder="alice" autocomplete="off" autocapitalize="off" spellcheck="false" required>
-      </label>
       <label>This device's name
         <input type="text" id="enroll-device" maxlength="40" placeholder="phone" autocomplete="off" autocapitalize="off" spellcheck="false" required>
       </label>
@@ -155,11 +152,8 @@
     <label class="small">Code (8 characters, from the board's owner)
       <input type="text" id="join-code" maxlength="16" placeholder="ABCD2345" autocomplete="off" spellcheck="false" required>
     </label>
-    <label class="small">Your name on that board (letters, digits, . _ -)
-      <input type="text" id="join-name" maxlength="40" placeholder="alice" autocomplete="off" spellcheck="false" required>
-    </label>
-    <label class="small">This computer's name, as the owner sees it (optional)
-      <input type="text" id="join-device" maxlength="40" placeholder="laptop" autocomplete="off" spellcheck="false">
+    <label class="small">This computer's name, as that board lists it
+      <input type="text" id="join-device" maxlength="40" placeholder="laptop" autocomplete="off" spellcheck="false" required>
     </label>
     <p class="small muted">The owner approves the request; this page then gets your member token by itself and lists the shared board in the family list (top left) as "&lt;family&gt; · shared".</p>
     <div class="row">

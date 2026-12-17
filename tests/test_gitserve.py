@@ -43,7 +43,7 @@ class GitServeTest(ServerBase):
 
     def setUp(self):
         super().setUp()
-        members.add(self.fdir, 'alice')
+        self.device = members.add(self.fdir, 'alice')
         got = members.add_machine(self.fdir, 'alice', 'box')       # R16747: the executor's own token
         self.tok, self.mid = got['token'], got['id']
         self.bob = members.add(self.fdir, 'bob.b')
@@ -243,7 +243,7 @@ exit 0
         """R16747: the device's token fetches (an executor from before machine tokens gets the new code with it) but
         pushes nothing, nor does the member's other executor; both repositories."""
         cid = self.held_card()
-        device = gitserve.auth_env(self.url, members.add(self.fdir, 'alice', device='pc'))
+        device = gitserve.auth_env(self.url, self.device)
         two = gitserve.auth_env(self.url, members.add_machine(self.fdir, 'alice', 'two')['token'])
         for which in ('code', 'knowledge'):
             dst = os.path.join(self.tmp.name, 'a-' + which)

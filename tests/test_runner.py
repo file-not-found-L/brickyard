@@ -46,7 +46,7 @@ class MemberHostTest(ServerBase):
 
     def setUp(self):
         super().setUp()
-        members.add(self.fdir, 'alice')
+        self.device = members.add(self.fdir, 'alice')
         got = members.add_machine(self.fdir, 'alice', 'box')       # R16747: the executor's own token
         self.tok, self.mid = got['token'], got['id']
         members.enable(self.fdir)
@@ -227,7 +227,7 @@ class MemberHostTest(ServerBase):
         """R16747: a runner.json from before machine tokens (the device's token typed in, or only the joined family
         folder): the first start swaps it, keeps the rest of the file, and the next start asks for nothing. A
         revoked one is not replaced by itself."""
-        device = members.add(self.fdir, 'alice', device='pc')
+        device = self.device
         joined = os.path.join(self.tmp.name, 'joined')
         members.join(joined, self.c.base, device)
         members._save_joining(joined, {'state': 'joined', 'family': 'fam', 'name': 'alice', 'url': self.c.base})
@@ -276,7 +276,7 @@ class MemberHostTest(ServerBase):
         import contextlib
         import io
         joined = os.path.join(self.tmp.name, 'joined')
-        members.join(joined, self.c.base, members.add(self.fdir, 'alice', device='pc'))
+        members.join(joined, self.c.base, self.device)
         none = ['--config', os.path.join(self.tmp.name, 'none.json'), 'machine', 'server']
         with contextlib.redirect_stderr(io.StringIO()) as err:
             self.assertEqual(runner.main(none), 2)

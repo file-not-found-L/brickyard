@@ -36,7 +36,7 @@ class MembersFileTest(unittest.TestCase):
         with open(members.members_path(self.f), encoding='utf-8') as fh:
             self.assertNotIn(tok, fh.read())          # only the hash is stored
         with self.assertRaises(members.MemberError):
-            members.add(self.f, 'alice')              # one active token per name
+            members.add(self.f, 'Alice')              # one device per name, any case
         with self.assertRaises(members.MemberError):
             members.add(self.f, 'user')
         with self.assertRaises(members.MemberError):
@@ -44,37 +44,36 @@ class MembersFileTest(unittest.TestCase):
         self.assertTrue(members.revoke(self.f, 'alice'))
         self.assertIsNone(members.check(self.f, tok))
         self.assertFalse(members.revoke(self.f, 'alice'))
-        tok2 = members.add(self.f, 'alice')
-        self.assertEqual(members.check(self.f, tok2), 'alice')
+        with self.assertRaises(members.MemberError):  # R17998: not a revoked one's either: its cards would show
+            members.add(self.f, 'alice')
+        tok2 = members.add(self.f, 'alice-2')
+        self.assertEqual(members.check(self.f, tok2), 'alice-2')
         self.assertEqual([bool(m['revoked']) for m in members.listing(self.f)], [True, False])
 
     def _raw(self):
         with open(members.members_path(self.f), encoding='utf-8') as fh:
             return json.load(fh)['members']
 
-    def test_the_owners_switches_per_person(self):
-        """R16744: both off by default, independent, the person's (every device), kept by the other writes to the
-        file, and off again for whoever comes back under the name after a revoke."""
+    def test_the_owners_switches_per_member(self):
+        """R16744: both off by default, independent, kept by the other writes to the file, gone with a revoke.
+        R17998: each device has its own."""
         off = {'host_runs': False, 'can_code': False}
-        members.add(self.f, 'alice', device='pc')
+        tok = members.add(self.f, 'alice', now=1000.0)
         members.add(self.f, 'bob')
         self.assertEqual(members.settings(self.f, 'alice'), off)
         members.set_setting(self.f, 'alice', 'can_code', True)
         self.assertEqual(members.settings(self.f, 'alice'), dict(off, can_code=True))
         members.set_setting(self.f, 'alice', 'host_runs', True)
         self.assertEqual(members.settings(self.f, 'bob'), off)
-        members.add(self.f, 'alice', device='phone')
-        members.revoke(self.f, 'alice', id=members.listing(self.f)[0]['id'])       # one device of two
-        self.assertEqual(members.settings(self.f, 'alice'), {'host_runs': True, 'can_code': True})
         # R16825: noting a device's use (R16742) writes the same file: the switches stay
-        tok = members.add(self.f, 'alice', now=1000.0, device='tablet')
         self.assertEqual(members.check(self.f, tok, now=1000.0 + 86400), 'alice')
-        self.assertEqual(next(m for m in members.listing(self.f) if m['device'] == 'tablet')['used'], 1000.0 + 86400)
+        self.assertEqual(members.listing(self.f)[0]['used'], 1000.0 + 86400)
         self.assertEqual(members.settings(self.f, 'alice'), {'host_runs': True, 'can_code': True})
+        self.assertEqual([m['settings']['can_code'] for m in members._member_rows(self.f)], [True, False])
         members.revoke(self.f, 'alice')
         self.assertEqual(members.settings(self.f, 'alice'), off)
-        members.add(self.f, 'alice')
-        self.assertEqual(members.settings(self.f, 'alice'), off)
+        with open(members.members_path(self.f), encoding='utf-8') as fh:
+            self.assertEqual(json.load(fh)['people'], {})
         for name, key, value in (('nobody', 'can_code', True), ('bob', 'admin', True), ('bob', 'can_code', 'yes')):
             with self.assertRaises(members.MemberError):
                 members.set_setting(self.f, name, key, value)
@@ -91,27 +90,30 @@ class MembersFileTest(unittest.TestCase):
         self.assertIsNone(members.check(self.f, 'abm_gone'))
         self.assertEqual(self._raw(), [dict(before[0], used=1e12), before[1]])     # R16742: only the last use is noted
         self.assertEqual(members.listing(self.f)[0]['id'], who['id'])
-        members.add(self.f, 'alice', device='phone')
         self.assertTrue(members.revoke(self.f, id=who['id']))
         self.assertIsNone(members.check(self.f, 'abm_old'))
-        self.assertEqual(members.people(self.f), {'alice'})
+        self.assertEqual(members.people(self.f), set())
 
-    def test_two_devices_one_revoked(self):
-        pc, phone = (members.add(self.f, 'alice', now=t, device=d) for t, d in ((100.0, 'pc'), (200.0, 'phone')))
-        with self.assertRaises(members.MemberError):
-            members.add(self.f, 'alice', now=200.0, device='Phone')         # one usable token per device
+    def test_devices_that_shared_a_name_before_one_revoked(self):
+        """R17998: rows from when a member could have several devices: a line each, each revoked alone."""
+        pc, phone = 'abm_pc', 'abm_phone'
+        members._write(members.members_path(self.f), {'members': [
+            {'id': d, 'name': 'alice', 'device': d, 'role': 'member', 'sha256': members._hash('abm_' + d),
+             'created': t, 'expires': None} for t, d in ((100.0, 'pc'), (200.0, 'phone'))]})
         ids = {m['device']: m['id'] for m in members.listing(self.f)}
         self.assertFalse(members.revoke(self.f, 'bob', id=ids['pc']))       # not bob's
-        st = members._people_rows(self.f)                                   # a person counts once
-        self.assertEqual([(m['name'], len(m['devices'])) for m in st], [('alice', 2)])
+        self.assertEqual([(m['name'], m['device']) for m in members._member_rows(self.f)],
+                         [('alice', 'pc'), ('alice', 'phone')])
         self.assertEqual(list(members.executor_state(self.f)), ['alice'])
         self.assertEqual(members.joined(self.f, 'alice'), 100.0)
         self.assertTrue(members.revoke(self.f, id=ids['pc']))
         self.assertIsNone(members.check(self.f, pc, now=300.0))
         self.assertEqual(members.check(self.f, phone, now=300.0), 'alice')
-        self.assertIsNone(members._people_rows(self.f)[0]['revoked'])
+        self.assertEqual([bool(m['revoked']) for m in members._member_rows(self.f)], [True, False])
         members.add(self.f, 'alice', now=300.0, device='box', role='executor')
-        self.assertTrue(members.revoke(self.f, 'alice'))                    # by person: all of them
+        row = members._member_rows(self.f)[1]
+        self.assertEqual(([x['device'] for x in row['executors']], row['executor']['state']), (['box'], 'never'))
+        self.assertTrue(members.revoke(self.f, id=ids['phone']))            # its executor goes with it
         self.assertTrue(all(m['revoked'] for m in members.listing(self.f)))
         self.assertEqual(members.people(self.f), set())
 
@@ -128,8 +130,8 @@ class MembersFileTest(unittest.TestCase):
         self.assertIsNone(members.check(self.f, tok, now=end + day))                    # a refused use renews nothing
         self.assertTrue(members.listing(self.f, now=end)[0]['expired'])
         self.assertEqual(members.people(self.f), {'alice'})                             # still a member
-        new = members.add(self.f, 'alice', now=end, device='pc')                        # the same device again
-        self.assertEqual(members.check(self.f, new, now=end), 'alice')
+        with self.assertRaises(members.MemberError):                                    # R17998: and keeps its name
+            members.add(self.f, 'alice', now=end)
         box = members.add(self.f, 'alice', now=1000.0, device='box', role='executor')
         self.assertEqual(members.identify(self.f, box, now=1e12)['role'], 'executor')   # never expires
 
@@ -152,7 +154,6 @@ class MembersFileTest(unittest.TestCase):
         self.assertEqual(members.executor_state(self.f, now=1010.0)['alice']['state'], 'online')
         box = members.add(self.f, members.OWNER, device='box', role='executor')
         members.revoke(self.f, id=members.identify(self.f, pc)['id'])                   # alice is gone
-        members.add(self.f, 'alice')                                                    # someone under that name
         self.assertIsNone(members.identify(self.f, two['token']))
         self.assertTrue(members.identify(self.f, box))
 
@@ -175,7 +176,7 @@ class MembersFileTest(unittest.TestCase):
         for tok in (local, phone, box):
             self.assertIsNone(members.check(self.f, tok))                   # none of them is a member
         self.assertEqual([members.is_owner_token(self.f, t) for t in (local, phone, box)], [True, False, False])
-        self.assertEqual((members.people(self.f), members._people_rows(self.f)), (set(), []))
+        self.assertEqual((members.people(self.f), members._member_rows(self.f)), (set(), []))
         with self.assertRaises(members.MemberError):
             members.revoke(self.f, id=members.LOCAL_ID)
         members.revoke(self.f, members.OWNER)
@@ -557,7 +558,7 @@ class CooperateTest(ServerBase):
         self.assertEqual(c, 200, res)
         cred = res['credential']
         self.assertEqual(self.apply(code, 'eve', cred)[0], 409)          # one credential, one request
-        self.assertEqual(self.apply(code, 'user', 'd' * 24)[0], 400)
+        self.assertEqual(self.apply(code, ' ', 'd' * 24)[0], 400)        # no device name
         self.assertEqual(self.apply(code, 'x' * 41, 'd' * 24)[0], 400)   # name too long
         self.assertEqual(self.apply(code, 'eve', 'short')[0], 400)
         self.coop('reject', id=res['id'])
@@ -594,8 +595,8 @@ class CooperateTest(ServerBase):
         c, res, _ = self.register('sam', 'phone', self.CRED)            # sharing is off, no family named
         self.assertEqual((c, res['family']), (200, 'fam'), res)
         p = self.c.get('/api/cooperate')[1]['pending'][0]
-        self.assertEqual([p[k] for k in ('name', 'device', 'via', 'addr', 'existing', 'may_be_owner')],
-                         ['sam', 'phone', 'tailnet', '100.101.102.103', None, True])
+        self.assertEqual([p[k] for k in ('device', 'via', 'addr', 'member_name', 'may_be_owner')],
+                         ['phone', 'tailnet', '100.101.102.103', 'phone', True])
         self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': p['id']})[0], 400)    # no default role
         self.coop('approve', id=p['id'], role='owner')
         peek = self.c.post('/api/join/claim', {'credential': self.CRED, 'peek': True}, headers=TAILNET)[1]
@@ -629,30 +630,61 @@ class CooperateTest(ServerBase):
         self.assertEqual(c, 400)
         self.assertIn('public address', err['error'])
         self.coop('approve', id=res['id'], role='member')
-        self.assertEqual(members.check(self.fdir, self.collect(self.CRED, FUNNEL)['token']), 'eve')
+        self.assertEqual(members.check(self.fdir, self.collect(self.CRED, FUNNEL)['token']), 'pc')
 
-    def test_second_device_of_a_member_and_one_revoked(self):
-        first = members.add(self.fdir, 'alice', device='pc')
-        c, res, _ = self.register('Alice', 'phone', self.CRED)
-        self.assertEqual((c, sorted(res)), (200, ['family', 'id', 'ok']))      # nothing says the name exists
-        self.assertEqual(self.c.get('/api/cooperate')[1]['pending'][0]['existing'], 'alice')
+    def let_in(self, device, cred, role='member', **body):
+        rid = self.c.post('/api/join/apply', dict(body, device=device, credential=cred), headers=TAILNET)[1]['id']
+        self.coop('approve', id=rid, role=role)
+        return self.collect(cred)
+
+    def test_a_device_is_never_added_to_another_member(self):
+        """R17998: whatever it is called, each device let in is a member of its own, with its own switches and line; a
+        name in use, or once in use, gets a number, and only the owner hears of it."""
+        first = self.let_in('phone', 'a' * 24)
+        c, res, _ = self.c.post('/api/join/apply', {'device': 'Phone', 'credential': 'b' * 24}, headers=TAILNET)
+        self.assertEqual((c, sorted(res)), (200, ['family', 'id', 'ok']))      # nothing says the name is in use
+        self.assertEqual(self.c.get('/api/cooperate')[1]['pending'][0]['member_name'], 'Phone-2')
         self.coop('approve', id=res['id'], role='member')
-        got = self.collect(self.CRED)
-        self.assertEqual(members.check(self.fdir, got['token']), 'alice')
-        st = self.c.get('/api/cooperate')[1]
-        self.assertEqual([(m['name'], [d['device'] for d in m['devices']]) for m in st['members']],
-                         [('alice', ['pc', 'phone'])])
-        on = self.coop('set', name='alice', key='can_code', value=True)['members'][0]       # R16744: per person
-        self.assertEqual((on['settings'], len(on['devices'])), ({'host_runs': False, 'can_code': True}, 2))
-        # a device name in use is refused when approving, and told to the owner only
-        c, res, _ = self.register('alice', 'PC', 'd' * 24)
-        self.assertEqual(c, 200)
-        c, err, _ = self.c.post('/api/cooperate', {'op': 'approve', 'id': res['id'], 'role': 'member'})
-        self.assertEqual(c, 400)
-        self.assertIn('already has a device', err['error'])
-        self.coop('revoke', id=next(d['id'] for d in st['members'][0]['devices'] if d['device'] == 'pc'))
-        self.assertIsNone(members.check(self.fdir, first))
-        self.assertEqual(members.check(self.fdir, got['token']), 'alice')
+        third = self.let_in('phone', 'c' * 24)                              # one approved, not collected, counts too
+        second = self.collect('b' * 24)
+        self.assertEqual([members.check(self.fdir, r['token']) for r in (first, second, third)],
+                         ['phone', 'Phone-2', 'phone-3'])
+        self.assertEqual([r['name'] for r in (first, second, third)], ['phone', 'Phone-2', 'phone-3'])
+        st = self.coop('set', name='phone', key='can_code', value=True)        # R16744: that device's only
+        self.assertEqual([(m['name'], m['settings']['can_code']) for m in st['members']],
+                         [('phone', True), ('phone-3', False), ('Phone-2', False)])
+        self.coop('revoke', id=st['members'][0]['id'])
+        self.assertEqual([members.check(self.fdir, r['token']) for r in (first, second)], [None, 'Phone-2'])
+        self.assertEqual(self.let_in('phone', 'd' * 24)['name'], 'phone-4')     # not the revoked one's name
+        # a name that cannot stand in a branch name, or is reserved
+        for n, (said, want) in enumerate((('张三的手机', 'device'), ("Sam's iPad", 'Sam-s-iPad'), ('user', 'user-2'))):
+            got = self.let_in(said, f'{n}' * 24)
+            self.assertEqual(members.check(self.fdir, got['token']), want)
+            self.assertEqual(members.listing(self.fdir)[-1]['device'], said)
+
+    def test_own_devices_of_every_board_are_listed_and_revoked_here(self):
+        """R17998: the owner's devices, one line each, also those registered on a board beside this one."""
+        here = self.let_in('phone', 'a' * 24, 'owner')
+        beside = os.path.join(os.path.dirname(self.fdir), 'other')
+        os.makedirs(os.path.join(beside, '_board'))
+        tv = members.add(beside, members.OWNER, device='tv', role='owner')
+        members.add(beside, 'stranger')                                     # that board's member is not listed here
+        devs = self.c.get('/api/cooperate')[1]['owner']['devices']
+        self.assertEqual([(d['device'], d.get('family')) for d in devs], [('', None), ('phone', None), ('tv', 'other')])
+        self.let_in('TV', 'b' * 24, 'owner')                                # numbered among all of them
+        self.assertEqual(members.listing(self.fdir)[-1]['device'], 'TV-2')
+        self.assertEqual(self.c.post('/api/cooperate', {'op': 'revoke', 'id': members.listing(beside)[1]['id']})[0], 400)
+        self.coop('revoke', id=devs[2]['id'])
+        self.assertIsNone(members.identify(beside, tv))
+        self.assertTrue(members.identify(self.fdir, here['token']))
+
+    def test_approved_before_for_a_member_there_was(self):
+        """R17998: an approval from before it, to add a device to a member, not collected yet: a member of its own."""
+        members.add(self.fdir, 'alice')
+        rid = self.register('alice', 'phone', self.CRED)[1]['id']
+        self.coop('approve', id=rid, role='member')
+        members._coop_update(self.fdir, lambda c: c['requests'][0].update(name='alice', person='alice'))
+        self.assertEqual(self.collect(self.CRED)['name'], 'alice-2')
 
     def test_older_console_without_a_device_name_still_joins(self):
         code = self.coop('enable')['code']
@@ -660,10 +692,8 @@ class CooperateTest(ServerBase):
         for cred in ('e' * 24, 'f' * 24):
             rid = self.apply(code, 'alice', cred)[1]['id']
             self.coop('approve', id=rid, role='member')
-        for cred in ('e' * 24, 'f' * 24):
-            self.assertEqual(members.check(self.fdir, self.collect(cred, FWD)['token']), 'alice')
-        names = [m['device'] for m in members.listing(self.fdir)]
-        self.assertEqual((len(set(names)), names[0]), (3, ''))
+        self.assertEqual([members.check(self.fdir, self.collect(cred, FWD)['token']) for cred in ('e' * 24, 'f' * 24)],
+                         ['alice-2', 'alice-3'])
 
     @unittest.skipUnless(shutil.which('node'), 'node not installed')
     def test_page_offers_own_device_only_from_inside_the_tailnet(self):
@@ -672,19 +702,25 @@ class CooperateTest(ServerBase):
         import subprocess
         with open(os.path.join(os.path.dirname(HERE), 'src', 'brickyard', 'ui', 'static', 'app.js'), encoding='utf-8') as fh:
             js = fh.read()
-        part = js[js.index('const COOP_VIA'):js.index("// R14501: a member's executor as")]
+        part = js[js.index('const COOP_VIA'):js.index('async function coopSet(')]
+        m = ("{id: 'm', name: 'pc', device: 'pc', used: 1, settings: {}, executor: {state: 'online'}, "
+             "executors: [{id: 'e1', device: 'box', role: 'executor'}%s]}")
         run = ("const esc = s => String(s), age = t => 'T', badge = t => t;" + part + ';process.stdout.write(JSON.stringify(['
-               "coopAsk({id: 'a', name: 'sam', device: 'phone', via: 'tailnet', may_be_owner: true, existing: null}),"
-               "coopAsk({id: 'b', name: 'alice', device: 'pc', via: 'public', may_be_owner: false, existing: 'alice'}),"
-               "coopDevice({id: 'local'}, 'your'), coopDevice({id: 'x', device: 'phone', used: 1, expires: 1}, 'your')]))")
+               "coopAsk({id: 'a', name: 'phone', device: 'phone', via: 'tailnet', may_be_owner: true, member_name: 'phone'}),"
+               "coopAsk({id: 'b', name: 'pc', device: 'pc', via: 'public', may_be_owner: false, member_name: 'pc-2'}),"
+               "coopDevice({id: 'local'}), coopDevice({id: 'x', device: 'phone', used: 1, expires: 1, family: 'other'}),"
+               "coopMember(" + m % '' + "), coopMember(" + m % ", {id: 'e2', device: 'two', role: 'executor'}" + ")]))")
         r = subprocess.run(['node', '-e', run], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8')
         self.assertEqual(r.returncode, 0, r.stderr)
-        mine, theirs, here, phone = json.loads(r.stdout)
+        mine, theirs, here, phone, one, two = json.loads(r.stdout)
         roles = lambda h: re.findall(r'data-role="(\w+)"', h)                # noqa: E731
         self.assertEqual((roles(mine), roles(theirs)), (['owner', 'member'], ['member']))
-        self.assertIn('adds this device to alice', theirs)
+        self.assertIn('will be called pc-2', theirs)
+        self.assertNotIn('will be called', mine)
         self.assertNotIn('<button', here)
-        self.assertIn('data-op="revoke" data-id="x"', phone)
+        self.assertIn('registered on other', phone)
+        revokes = lambda h: re.findall(r'data-op="revoke" data-id="(\w+)"', h)      # noqa: E731
+        self.assertEqual([revokes(h) for h in (phone, one, two)], [['x'], ['m'], ['m', 'e1', 'e2']])
 
     def test_approval_taken_back_before_the_token_is_collected(self):
         rid = self.register('sam', 'phone', self.CRED)[1]['id']
@@ -1371,7 +1407,7 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertEqual(c, 403)
         self.assertIn('wrong code', res['error'])
         self.assertEqual(self.j.get('/api/state')[1]['joining']['state'], 'none')
-        self.assertEqual(self.joining(op='apply', code=code, name='user', url=self.host)[0], 400)   # reserved
+        self.assertEqual(self.joining(op='apply', code=code, name='', url=self.host)[0], 400)     # no device name
         self.assertEqual(self.joining(op='apply', code=code, name='eve', url=self.host)[0], 200)
         rid = self.c.get('/api/cooperate')[1]['pending'][0]['id']
         self.c.post('/api/cooperate', {'op': 'reject', 'id': rid})

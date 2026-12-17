@@ -392,18 +392,23 @@ the owner's own page, never on one opened with a member token):
 - **Share this board** switch. On issues an 8-character code (letters and digits without 0/O, 1/I/L, any case);
   Off drops it (a new one comes with the next On), keeps waiting requests for you to decide, and leaves members in.
 - **Code** with Copy and New code (the old code stops working at once). Send the code to whoever should join; they
-  apply at the fixed public address `https://ftttank.taile0c8dd.ts.net` with the code and a name
+  apply at the fixed public address `https://ftttank.taile0c8dd.ts.net` with the code and their device's name
   (`POST /api/join/apply`, at most 20 waiting).
-- **Waiting for you**: each request's name, device, way in (your Tailscale network / public address) and age. Let it
-  in as **My own device** or as a member (**New member**, or **Device of member X** when that name is a member
-  already: it adds a device to X, so check that it is really theirs), or Reject; nothing is picked for you. A request
+- **Waiting for you**: each request's device, way in (your Tailscale network / public address) and age. Let it
+  in as **My own device** or as a **New member**, or Reject; nothing is picked for you. A request
   from the public address cannot be your own device. While any wait, the ⚙ button has a red dot and its tooltip says
   how many; a new one also shows a toast. One nobody answers is gone after 3 days. Approved ones that have not
   collected their token yet are listed under them, with Take back (the token is made when they collect it,
   `POST /api/join/claim`, once).
-- **You** and **Members**: the devices by person, yours first (this computer on top; it cannot be revoked). Each shows
-  when it was added, last used (to the hour) and expires, with its own Revoke (after a confirm; it stops working at
-  once). A member also has Revoke all.
+- **Your devices** and **Members**: one line per device (R17998). A member is a device: the board does not know which
+  ones belong to the same person, so each has its own cards, read marks and switches: on someone's phone, Mine
+  leaves out what their laptop posted (All shows the whole board), and their laptop's runner does not work the phone's cards. Each line shows when it was added, last used (to the hour) and expires, with its own
+  Revoke (after a confirm; it stops working at once). Yours come first, this computer on top (it cannot be revoked),
+  those registered on another board of this computer included; they have full access to every board here.
+- Names: a member is called what its device is called, with anything but letters, digits, `.` `_` `-` turned into `-`
+  (the name as typed is shown beside it when it differs). A name another member has, or had before it was revoked,
+  gets a number (`phone-2`), so nobody lands in another device's cards. A device that expired or was revoked and asks
+  again is a new member too.
 - **Tailscale Funnel**: on / off / unknown, read from `tailscale funnel status`. The daemons turn it on while any
   family on this machine is shared. When it is not on, the section shows the command to type on this machine, e.g.
   `tailscale funnel --bg 8765`.
@@ -428,7 +433,7 @@ has three states, and the daemons keep it at the one the switches ask for (at th
 - Revoking your last device does not turn it off; only you do.
 
 Registering a device from its browser (R16742): open the console's address on it. When the console does not know that
-browser, the page asks for your name and the device's name, sends the request and waits; once approved it keeps the
+browser, the page asks for the device's name, sends the request and waits; once approved it keeps the
 token in that browser and opens the board (`?family=<name>` picks the family, none = the console's own). Over your
 Tailscale network no code is needed and sharing may be off (My devices is then what keeps the address open): approving
 on the computer is the check, with at most 10 such requests waiting, 3 from one device. From the public address the
@@ -444,7 +449,7 @@ one would wrap this same page.
    from the home screen and register in it: iOS keeps the app's data apart from Safari's, so a registration made in Safari
    does not count in the app. Android (Chrome): the page's Add to home screen button or the ⋮ menu, before or after
    registering.
-3. Fill in your name and the phone's name; on the computer approve it with **My own device** (⚙ → Cooperate).
+3. Fill in the phone's name; on the computer approve it with **My own device** (⚙ → Cooperate).
 
 The app opens full screen on the family looked at last and stays registered (a device not used for 90 days must ask
 again). Back closes an open drawer. With the computer out of reach it says so and tries again. `static/shell.js` holds all of
@@ -503,16 +508,16 @@ their own Claude login and quota; nothing on the owner's machine runs it, and th
 your own card instead). While their runner is not running the card simply waits, shown as "waiting for
 <member>'s runner". When that member's executor has not reached the board for 3 minutes (or never has), the badge
 turns red ("<member>'s executor offline" / "never ran") and the queue line says since when; ⚙ Cooperate shows the
-same per member next to Revoke. Only the executor's calls count, not their console being open. The runner pushes only the card's branch `ab/<id>`, to the host's git service (it lands in that member's own space
+same in the member's line. Only the executor's calls count, not their console being open. The runner pushes only the card's branch `ab/<id>`, to the host's git service (it lands in that member's own space
 of the host repository; GitHub is only the public mirror); at hand-in the host's merge queue takes that branch from
 there, checks it is the handed-in commit, rebases (never squashes: the member stays the author), tests and merges
 it like any other card, and the host deletes the branch; the push thread mirrors master to GitHub as before.
 Refused, conflicting or failing tests: the card goes back to the same member with the reason. "Members never push
 master" is enforced by the host's git service (it accepts only `ab/<id>` of a card that very runner holds).
 
-Two switches per member (⚙ Cooperate, under the member's name; on this computer only, or
+Two switches per member (⚙ Cooperate, under the member's line; on this computer only, or
 `python -m brickyard.members --family-dir <dir> set <name> host_runs|can_code on|off`). Both are off for a new
-member and for one who comes back after a Revoke, belong to the person (not the device), and are independent.
+member, belong to that device, and are independent.
 - **Run by this computer** (`host_runs`): cards the member posts from then on (New task, Quote, one you assign to
   them) are worked by your daemon, on your account and quota, shown as "run by the host". Cards already waiting for
   their executor stay there. Turned off or the member revoked: a card already started is finished, one not started
@@ -529,7 +534,7 @@ member and for one who comes back after a Revoke, belong to the person (not the 
 
 Setting up a member's machine (the member does this):
 1. Get the join code from the owner, click the join icon next to the family buttons in your own console, apply with
-   the code and a name, and wait for the owner to approve (your console process keeps a call open on the host
+   the code and this computer's name, and wait for the owner to approve (your console process keeps a call open on the host
    and hears the decision when it is made, page open or not; the page shows it on its next refresh). After
    approval the family list (top left) has one more item, **&lt;host family&gt; · shared**: pick it to work on the
    shared board in your own console (the token stays in your console's process, never in a link). To leave, click
@@ -564,8 +569,9 @@ Setting up a member's machine (the member does this):
    At its first start the runner gets a machine token of its own with your token and writes it into this file as
    `token` (R16747; a file from before gets it the same way). From then on it works with that one only: it takes and
    hands in your cards and cannot open the console, post a task of yours or answer. Your device's token stays with
-   your console and no longer does a runner's work. The owner sees the runner under your name in ⚙ Cooperate and can
-   revoke it alone; it then stops with a message, and gets no new token unless you delete the `token` line.
+   your console and no longer does a runner's work. The owner sees the runner's state in your device's line in ⚙
+   Cooperate (with several runners, each on a line under it with its own Revoke; one alone: `members revoke --id`).
+   A revoked one stops with a message, and gets no new token unless you delete the `token` line.
    Without a joined family folder, give `url`, `family` and `token` instead. Other keys (`base`, `home`,
    `poll_s`, `agent`, ...) have defaults; an unknown key is refused with the list of known ones.
    Coming from the old setup (R12045): a config still naming `repo` or `knowledge_repo` (GitHub clone URLs) is
@@ -594,7 +600,7 @@ python -m brickyard.runner machine <name of the other machine> --family-dir <the
 It prints a `runner.json` (the token is shown only now). Save it as `~/.brickyard/runner.json` on the other machine,
 do steps 2 (the clone and install), 3 and 5 there, and leave the first one running or stop it, as you like. Without a
 joined family folder the owner makes the token on the host:
-`python -m brickyard.members --family-dir <family> add <you> --role executor --device <machine>`.
+`python -m brickyard.members --family-dir <family> add <your member name> --role executor --device <machine>`.
 With several runners a card goes to whichever takes it first. A card one of them worked on goes on there while that
 runner is online, because commits not handed in are only on that machine; once it has been silent for 3 minutes
 another may take it. Revoking a runner gives what it held to your others at their next look (within a minute), or,
@@ -620,13 +626,14 @@ console's own families, so you can switch back. There is no
 There is no address box and no "add member by hand" button: the command line keeps those.
 
 ```
-python -m brickyard.members --family-dir <family> add alice        # prints alice's token once
-python -m brickyard.members --family-dir <family> add alice --device phone   # a second device of alice's
-python -m brickyard.members --family-dir <family> list | revoke alice | revoke --id <id from list>
+python -m brickyard.members --family-dir <family> add laptop-a     # a member: one device; prints its token once
+python -m brickyard.members --family-dir <family> list | revoke laptop-a | revoke --id <id from list>
 ```
 
-Each token belongs to one device of one person (R16738): `revoke --id` ends that device only, `revoke alice` every
-one of alice's, her runners included (so does the end of her last device). A device unused for 90 days stops working and has to be added again; every use moves that date on.
+Each token belongs to one device or one runner (R16738): `revoke laptop-a` ends that device and its runners,
+`revoke --id` one token (a member device's takes its runners along). A device unused for 90 days stops working and
+has to ask again; every use moves that date on. Devices that shared one name before R17998 go on sharing their cards
+and switches, each on its own line with its own Revoke; nothing is split.
 Tokens handed out before this keep working and have no such date.
 
 Someone given a token this way (not through the join flow, so with no console of their own) can open the host's page
