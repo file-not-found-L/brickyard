@@ -425,6 +425,7 @@ class Supervisor:
                                                      'num_turns', 'cost_usd')}
             self.bg_last.update(ok=tele.get('ok', True) is not False, n=self.bg_turns, ended_t=self.bg_t)
             self.log('unsolicited_turn', cost_usd=tele.get('cost_usd'), ok=tele.get('ok'))
+            write_turn_poke(self.spec.get('turn_poke'))   # R17952: it may be due for rotation now (own_jobs_running)
 
     @staticmethod
     def empty_result(ev, tele):

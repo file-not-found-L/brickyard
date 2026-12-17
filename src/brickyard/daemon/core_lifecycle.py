@@ -122,6 +122,20 @@ class LifecycleSteps:
             return
         rec['bg'] = {'t': t, 'turns': int(h.get('unsolicited_turns') or 0), 'busy': busy}
 
+    def own_jobs_running(self, rec):
+        """R17952: -> True while a background job of the agent's own, or the turn it woke the agent for, is in flight
+        (rec['bg'] busy): it is not idle, so rotations() leaves it alone (a worker whose `ab done` was queued in the
+        background was told to hand off, and its successor queued the same command again). The runtime is asked now:
+        the tick that records a turn's end has not asked its health yet. Only `busy` counts, not the 30 minutes
+        instance_status still shows 'background' after its last output: by then nothing runs any more."""
+        try:
+            h = getattr(self.rt, 'health', lambda _h: None)(rec['handle'])
+        except Exception:       # no answer: what the last health check said; check_resident judges a dead one
+            h = None
+        if h and h.get('ok'):
+            self.note_background(rec, h)
+        return bool((rec.get('bg') or {}).get('busy'))
+
     def note_background_turn(self, rec, h):
         """R9960: a turn the agent ran by itself (woken by its own background job) is judged like one of ours for
         the plan limit. Before, only our turns were: one refused there left the instance holding its claim, not

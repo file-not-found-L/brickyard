@@ -253,6 +253,18 @@ class SupervisorTests(ResidentBase):
         t = self.settle(h)
         self.assertEqual((t['cost_usd'], t['unsolicited_usd']), (0.75, 0.5))   # the background turn is billed
 
+    def test_the_end_of_a_turn_of_its_own_rings_the_daemon(self):
+        """R17952: rotation waits for the agent's background command; the turn it runs when that ends is sent by
+        nobody, so its end advances the turn token like one of ours (else the daemon looks an hour later)."""
+        rt_dir = os.path.join(self.tmp.name, 'rt')
+        os.makedirs(rt_dir)
+        h = self.rt.start('inst-1', 'wl', 'BG work', self.wd, {'AB_INSTANCE': 'inst-1', 'AB_RUNTIME_DIR': rt_dir})
+        self.handles.append(h)
+        wait_until(lambda: self.rt.health(h)['unsolicited_turns'] == 1)
+        own_end = self.rt.health(h)['unsolicited_last']['ended_t']
+        poke = resident.read_turn_poke(os.path.join(rt_dir, resident.TURN_POKE_FILE))
+        self.assertGreaterEqual(int(poke) / 1e9, own_end)
+
     def test_empty_results_are_not_background_turns(self):
         """R12552: claude's per-failed-agent notification (success, num_turns 0, no cost) is no turn of its own:
         it neither counts in unsolicited_turns nor replaces unsolicited_last; a real one after it still does."""
@@ -681,6 +693,7 @@ class ClaudeResidentTests(ResidentBase):
         self.assertEqual(p.background_jobs({'type': 'system', 'subtype': 'background_tasks_changed',
                                             'tasks': []}), 0)
         self.assertIsNone(p.background_jobs({'type': 'system', 'subtype': 'task_started'}))
+        self.assertEqual(p.parse('{"type":"keep_alive"}'), [])   # R17952: no work; idle, it read as a turn in flight
 
     def test_daemon_dry_run_with_the_default_runtime(self):
         import runtime_claude as rc

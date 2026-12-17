@@ -183,6 +183,32 @@ class BackgroundTests(OperatorBase):
         self.tick()     # the next one asks its health between turns
         self.assertEqual(self.state(a), 'background')
 
+    def test_no_rotation_while_its_own_background_command_runs(self):   # R17952 (as R17525)
+        """Its work done, the turn ends past rotate_at_tokens with `ab done` still queued in the background: no
+        rotation, in the tick that records the turn's end nor later. Refused, it ends a turn of its own: rotated."""
+        a = self.started()
+        self.rt.health_of[a] = {'ok': True, 'process': True, 'unsolicited_t': self.now, 'unsolicited_turns': 0,
+                                'unsolicited_busy': True, 'background_jobs': 1}
+        self.rt.finish(a, context_tokens=160000)
+        self.assertNotIn('rotate', self.kinds(self.tick()))
+        self.assertEqual(self.state(a), 'background')
+        self.assertNotIn('rotate', self.kinds(self.tick(advance=3600)))
+        self.assertEqual((self.rt.sent(a), self.rec(a)['state']), ([], 'active'))
+        self.rt.health_of[a].update(unsolicited_t=self.now, unsolicited_turns=1, unsolicited_busy=False,
+                                    background_jobs=0)
+        self.assertIn('rotate', self.kinds(self.tick()))     # its own output a moment ago does not hold it back
+        self.assertIn('160k tokens', self.rt.sent(a)[-1]['text'])
+
+    def test_background_command_that_hands_the_card_in_ends_the_instance(self):   # R17952
+        a = self.started()
+        self.rt.health_of[a] = {'ok': True, 'process': True, 'unsolicited_t': self.now, 'unsolicited_turns': 0,
+                                'unsolicited_busy': True, 'background_jobs': 1}
+        self.rt.finish(a, context_tokens=160000)
+        self.tick()
+        self.board.done(self.held, a, 'handed in')
+        self.assertNotIn('rotate', self.kinds(self.tick()))
+        self.assertEqual((self.rt.sent(a), self.rec(a)['state']), ([], 'stopped'))
+
     def test_output_before_our_turn_ended_does_not_count(self):
         a = self.started_idle(keep_claim=True)
         ended = self.rec(a)['turn']['ended_t']

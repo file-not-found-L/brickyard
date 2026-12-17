@@ -8,7 +8,8 @@ only when one of its triggers fired since the last tick of this process:
   board    the board changed (its last seq moved): answers, cancels, grants, posts, done/wait cards, notes.
            R14987: the run loop learns it from the board service (boardwatch.py: a held /api/member/watch), not
            from a file under _board
-  turn     a resident turn ended or an instance stopped (the supervisors' turn_poke; an instance process or a
+  turn     a resident turn ended (R17952: one the agent ran by itself too) or an instance stopped (the
+           supervisors' turn_poke; an instance process or a
            kept process (`ab proc add --keep`, a proc: wait) that exits writes it too, procwatch.py)
   control  a file the console or the operator writes for the daemon changed (decisions, the policy file, the
            instance registry, rewinds, the Cooperate switch, the plan file)
@@ -26,7 +27,8 @@ only when one of its triggers fired since the last tick of this process:
   startup  the first tick of this daemon process: every step runs (restart waits are met after a restart)
 
 Per step, its inputs and the events that change them (R14491; keep this table and STEPS in step):
-  rotations           an idle instance's context / plan limit (set at turn end)         turn, control
+  rotations           an idle instance's context / plan limit (set at turn end), no    turn, control
+                      background job of its own in flight (R17952)
   cancelled_claims    a cancelled card still held                                       board, control
   cancelled_branches  a cancelled card's branch                                         board, control
   stopping            instances asked to stop (pause, policy) and their turns           board, turn, control

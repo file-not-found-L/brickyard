@@ -91,7 +91,7 @@ class HandoverSteps:
                 if ho:
                     rec['state'] = 'rotating'
                     self.log('rotate', workload=wl, instance=rec['id'], reason=f'it posted hand-off {ho["id"]}')
-                elif self.over_threshold(rec):
+                elif self.over_threshold(rec) and not self.own_jobs_running(rec):
                     why = self.over_threshold(rec)
                     if self.slots() <= 0:
                         continue

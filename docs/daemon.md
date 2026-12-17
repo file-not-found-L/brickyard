@@ -217,7 +217,10 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
 ### Rotation (rolling replace, §6)
 - Trigger: the instance's last turn ended with at least `rotate_at_tokens` context tokens (default 150000,
   whatever the model's window; the runtime reports them as `context_tokens`), **or** the instance posted a
-  hand-off on its own (e.g. a hook told it to). R4530 removed the old % of the window threshold
+  hand-off on its own (e.g. a hook told it to). Not while a background job of its own (or the turn that job woke
+  it for) is in flight (`Tick.own_jobs_running`, R17952): an `ab done` queued in the background is waited for.
+  Handed in, the instance ends; refused, it is rotated once its own turn ends. R4530 removed the old % of the window
+  threshold
   (`rotate_at_pct`): on a 1M window 85% is 850k and never came first; an old policy file naming it still loads.
 - No cold wake (R13880, was R241): a wake (reply, note, or the resume after a plan-limit window)
   for an idle instance that still holds its card goes to the same conversation however long it sat idle; only

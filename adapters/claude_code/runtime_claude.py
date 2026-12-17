@@ -1193,7 +1193,9 @@ class ClaudeProtocol:
             o = json.loads(line)
         except ValueError:
             return []
-        return [o] if isinstance(o, dict) else []
+        if not isinstance(o, dict) or o.get('type') == 'keep_alive':   # R17952: no work of the agent
+            return []
+        return [o]
 
     def turn_ended(self, event):
         return event.get('type') == 'result'
