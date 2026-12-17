@@ -20,32 +20,47 @@ A worker that needs sub-tasks posts child cards and waits on them; a follow-up f
 card that quotes the old one; a worker whose context reaches a set size (150k tokens by default) writes a
 hand-off and a fresh instance continues the same card. Each worker gets only its card's context: the
 card, the thread it builds on, and the knowledge entries on the files it touches. All memory lives
-outside sessions (board, plan files, knowledge entries anchored to code, git). A deterministic daemon,
-not an LLM, starts and stops workers.
+outside sessions (board, plan files, knowledge entries anchored to code, git). Two deterministic programs,
+neither an LLM, run the workers: the **daemon** decides which workers should start or stop and runs the merge
+queue; the **executor** does the work on its machine: it starts, wakes, hands over and stops them.
 
 It is Kubernetes' design applied to LLM workers (Fig. 2) [10]: workers as stateless Pods, the board as
-etcd, the daemon as the reconcile loop, merge-queue tests as admission control. The daemon is still one
-centre on one machine (it starts workers and runs the merge queue); it is plain code, not a model. Where
-the analogy breaks we add patches; those are not the contribution.
+etcd, the daemon as the reconcile loop, the executor as the kubelet, merge-queue tests as admission control.
+The daemon is still one centre on one machine (it decides what runs and lands the code); it is plain code,
+not a model. Where the analogy breaks we add patches; those are not the contribution.
 
 ![Fig. 2](docs/figures/fig2-arch-k8s.svg)
 
 *Fig. 2. Our components and their Kubernetes counterparts.*
 
-### What this design buys (mechanisms; PRELIMINARY, no comparative measurement yet)
+### What this design buys (PRELIMINARY)
+*Numbers: snapshot of 2026-12-17, covering 2026-11-21 to 2026-12-17, from our own run logs on one machine.
+They describe our use; no controlled comparison with another setup has been run.*
+
 - **Effectively unbounded context.** No single context has to hold the project. Long work is split into
   cards, each starting fresh with only what it needs; a card that outgrows its window is handed to a fresh
   instance. What one card learns reaches later ones through its result and through knowledge entries
   anchored to code, which expire when that code changes. The limit is what earlier cards wrote down: this
   is external memory, not a solved long-term memory.
+  *Measured:* over 3,011 workers on this project, the peak context of a worker has a median of 53k tokens, and
+  90% stay within 132k; the 6 longest interactive sessions on the same machine peaked at 851k to 967k (Fig. 4).
+  Weak spot: of the 1,782 workers that were listed knowledge entries at the start, about 30% opened one of them.
 - **Every task of a project in one framework.** Code changes, questions to the user, reviews, audits and
   follow-up checks are all cards on the project's one board, run by one daemon under one policy (daily
   budget, parallel caps, which actions must be asked first). Workers run in parallel; the merge queue
   serialises their code through the tests; the user answers everything in one console.
-- **Lower spend (expected, not measured).** Each model call carries one card's context instead of a
+  *Measured:* at most 10 workers ran at once in one project and 21 across all projects on the machine. While
+  anything ran, about 2.1 ran at once on average, and 6 or more only 6% of that time (this is overlap, not a
+  speed-up). On this project the merge queue landed 823 commits and sent work back 166 times (105 conflicts,
+  53 failed tests, 8 other).
+- **Lower spend (simulated, not a real comparison).** Each model call carries one card's context instead of a
   whole long session (Fig. 4 shows the per-call gap); scheduling is plain code and costs no tokens; a
-  worker with no card is stopped; a daily budget caps the total. No same-task comparison against a
-  long-session setup has been run, so no saving is claimed as a number.
+  worker with no card is stopped; an optional daily budget limits the total.
+  *Simulated:* replaying our logged model calls at list prices, the cards cost about 69% of the same work
+  placed in one long session (95% interval 65% to 73%; 347 task threads with no parallel work, all projects).
+  No same-task comparison against a real long-session setup has been run. Cost per turn was higher when more
+  ran at once: a median of $0.43 with 1 to 2 turns running, $0.71 with 6 or more (task difficulty not
+  controlled).
 
 ## 3. Why feasible
 Anthropic's C-compiler run [7] (~16 parallel containers, ~2 weeks, ~2,000 cold-start sessions) already
@@ -60,8 +75,8 @@ own card; the merge queue serialises the code.*
 
 ![Fig. 4](docs/figures/fig4-context-growth.svg)
 
-*Fig. 4. Context per model call: 1,006 one-round workers vs. the 6 longest interactive Claude Code
-sessions on the same machine.*
+*Fig. 4. Context per model call: 3,011 one-round workers (2026-11-21 to 2026-12-17) vs. the 6 longest
+interactive Claude Code sessions on the same machine.*
 
 ## References
 1. Cursor, blog post on scaling long-running agents (planner/worker). https://cursor.com/blog/scaling-agents
@@ -185,9 +200,10 @@ Apache License 2.0, see `LICENSE`.
 ## 试用：接上 Claude Code 的完整步骤（中文）
 
 **它怎么干活**：会话之间不互发消息，请求和结果都发到共享看板、按 workload 名字寄送。一轮 = 一张卡：
-守护进程（daemon）为一张卡起一个实例，实例手里没有卡了就被停掉（一卡一实例，没有一直开着的 worker）；
+一张卡起一个实例，实例手里没有卡了就被停掉（一卡一实例，没有一直开着的 worker）；
 某个 workload 积压独立的卡时并行多开实例；请求方标了 `--wait`，做事方完成后会叫醒它。
-默认全自动：起实例、上下文到 15 万 token（rotate_at_tokens）时交接给新实例接着做同一张卡、扩缩、暂停/恢复都由守护进程按你设的策略执行，只有超出策略的动作才问你。
+分工：守护进程（daemon）决定该起谁、停谁，并管合并队列；执行进程（executor）在本机真正启动、叫醒、交接和停止实例。两者都是普通程序，不是模型。
+默认全自动：起实例、上下文到 15 万 token（rotate_at_tokens）时交接给新实例接着做同一张卡、扩缩、暂停/恢复都按你设的策略执行，只有超出策略的动作才问你。
 
 ### 1. 安装
 ```
@@ -212,7 +228,7 @@ python -m brickyard --board <project>/.planning/<family>/_board init      # 建�
 ```
 
 ### 3. 不用给自己的会话装任何东西
-守护进程启动的实例自带规则（启动 brief + 当下给出的 action rule）和 hook（只加在那个进程上，不动
+executor 启动的实例自带规则（启动 brief + 当下给出的 action rule）和 hook（只加在那个进程上，不动
 `~/.claude` 和项目的 settings）。你自己开的交互会话不接看板 hook、也没有单独的规则文件：要交给看板的事用
 `python "<REPO>/adapters/claude_code/abx.py" ab post …` 发出去，headless 实例做不了的步骤用 `/unblock` 一次做完。
 
@@ -222,15 +238,17 @@ python -m brickyard.daemon --family-dir <project>/.planning/<family> init-policy
 python -m brickyard.daemon --family-dir <project>/.planning/<family> tick --dry-run   # 只打印它会做什么
 python -m brickyard.daemon --family-dir <project>/.planning/<family> run             # 一直运行；Ctrl-C 停
 ```
+`run` 会自己把 executor 带起来，不用另外启动（策略 `owner_executor` 默认开；关掉或它没在跑时，由守护进程自己做这部分）。
+
 `init-policy` 写进去的默认运行时是 **resident**：每个实例是一个 `claude -p --input-format stream-json`
 进程，从起实例开着，到它手里的卡结束、实例被停为止（中间等子卡或等你回答时进程留着，回来接着同一个会话），由一个小 supervisor 托管，监听自己的 `127.0.0.1` 端口
-（默认 47200–47299，像每个实例一个 uvicorn worker）。守护进程只往端口发回合、读 `/health`；
-守护进程或控制台重启不影响它们，重启后按 `_runtime/instances.json` 里记的端口和 pid 重新接上，不会重复启动；
+（默认 47200–47299，像每个实例一个 uvicorn worker）。executor 只往端口发回合、读 `/health`；
+守护进程、executor 或控制台重启不影响它们，重启后按 `_runtime/instances.json` 里记的端口和 pid 重新接上，不会重复启动；
 supervisor 或 claude 进程死了，实例记为 failed，再按原规则补一个新实例。
 权限默认 `acceptEdits` + 需要询问的一律拒绝，只放行看板命令（`abx.py` shim）；skill 和斜杠命令关掉。
 - 资源：每个开着的实例约 200–400 MB 内存（claude 进程，外加你设置里的 MCP 服务器）+ 约 30 MB（supervisor），
   空闲时不调用模型、几乎不占 CPU；6 个实例约 1.5–4.5 GB。
-- 花费上限：守护进程照旧在当天预算用完后不再发回合；但 resident 模式的进程没法按回合设 `--max-budget-usd`
+- 花费上限：当天预算用完后照旧不再发回合；但 resident 模式的进程没法按回合设 `--max-budget-usd`
   （那是整个进程寿命的上限），需要的话设 `runtime.options.max_process_usd`。
 - 想回到“每回合一个 `claude -p --resume` 进程”：`policy.json` 里 `runtime.options.mode` 改成 `per_turn`。
 - 在终端里接着某个实例聊：先停掉它的进程（spec 里 Desired 改成 `paused` 等下一次 tick，或
@@ -255,7 +273,7 @@ python -m brickyard.daemon --family-dir <project>/.planning/<family> status     
 `dashboard.md` 顶部"Waiting on you"就是要你批的；批：`python -m brickyard.daemon ... approve <id>`。
 
 ### 7. 卸载 / 回滚
-1. 停守护进程（Ctrl-C）。各实例的 claude 进程不随它退出：先把 spec 里各 workload 的 Desired 改成 `paused`
+1. 停守护进程（Ctrl-C），executor 约 10 分钟后自己退出。各实例的 claude 进程不随它们退出：先把 spec 里各 workload 的 Desired 改成 `paused`
    再跑一次 `tick`（会先交接再停），或逐个 `python -m brickyard.resident stop --port <端口>`（端口见 `status`）。
 2. 不用删 hook 或规则文件：实例的 hook 只加在它自己的进程上，`~/.claude` 和项目的 settings、`CLAUDE.md` 都没被改过。
 3. 把 `<family>/_board` 改名（hook 立刻全部静默）；`_runtime/`、`decisions.jsonl` 留作记录。
