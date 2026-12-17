@@ -304,9 +304,11 @@ class GitTrackTests(unittest.TestCase):
     def test_a_folder_outside_any_repo_is_quietly_not_tracked(self):
         outside = tempfile.mkdtemp()
         try:
-            if gittrack.toplevel(outside) is not None:
-                self.skipTest('the temp folder sits inside a git repo here')
-            self.assertEqual(gittrack.at_claim({'AB_REPOS': outside}), {})
+            # the temp folder may sit inside a git repo, even another user's (git refuses it: dubious ownership)
+            with mock.patch.dict(os.environ, {'GIT_CEILING_DIRECTORIES': os.path.dirname(os.path.realpath(outside))}):
+                if gittrack.toplevel(outside) is not None:
+                    self.skipTest('the temp folder sits inside a git repo here')
+                self.assertEqual(gittrack.at_claim({'AB_REPOS': outside}), {})
         finally:
             os.rmdir(outside)
 

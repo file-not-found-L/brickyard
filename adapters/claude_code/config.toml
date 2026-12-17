@@ -2,5 +2,8 @@
 # Commands run through the OS shell (cmd.exe on Windows), so use %USERPROFILE%, not ~.
 # Instance = the OLDEST id of this conversation's session chain: hooks keep the original id while
 # tool subprocesses get a new one after a resume, so both sides must map to the same stable id.
+# The two commands belong to the planning-with-files setup. Without it they print nothing: abx.py then sets
+# AB_PLAN_DIR / AB_INSTANCE itself (session_resolve.py), and instance_env is the last fallback.
 instance_cmd = 'python "%USERPROFILE%\.claude\scripts\pln_session_chain.py"'
 plan_cmd = 'python "%USERPROFILE%\.claude\scripts\pln_resolve.py"'
+instance_env = "CLAUDE_CODE_SESSION_ID"

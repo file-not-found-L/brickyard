@@ -61,7 +61,7 @@ class DiscoveryTests(NoKeys):
                           base_dir=REPO)
         self.assertEqual(rt.name, 'deepseek')
         self.assertTrue(rt.setup_steps('w', self.root, self.root))
-        self.assertIn('brickyard', rt.tool_cmds()['ab'])
+        self.assertIn(REPO.replace(os.sep, '/'), rt.tool_cmds()['ab'])
         self.assertFalse({'gemini', 'vertex'} & set(found))      # R12838: replaced by the acp adapter
         self.assertFalse(os.path.exists(os.path.join(REPO, 'adapters', 'deepseek', 'tool_loop.py')))   # R12789
 

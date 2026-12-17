@@ -210,7 +210,8 @@ def _read_who(path):
 
 
 def _waited_line(waited):
-    return TEXT('queue.waited', s=f'{waited:.0f}') if waited else ''
+    # The holder may release within the same clock tick, especially on Windows.
+    return TEXT('queue.waited', s=f'{waited:.0f}') if waited is not None else ''
 
 
 def run_tests(cmd, cwd, timeout=TEST_TIMEOUT, env=None, limit=TEST_LIMIT):

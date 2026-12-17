@@ -77,8 +77,8 @@ from brickyard.runtime import Runtime, RuntimeError_, editor_env  # noqa: E402
 TEXT = texts(__file__)
 ABX = os.path.join(HERE, 'abx.py')
 CONFIG = os.path.join(HERE, 'config.toml')
-# R111 / R1305: there is no rules file. The start brief (briefs.py) is complete for headless instances, and
-# rules_interactive.md (for interactive sessions) was deleted: nothing delivered it to a session.
+# R111 / R1305: no rules file for headless instances: the start brief (briefs.py) is complete. Upstream deleted
+# rules_interactive.md; this fork keeps it for interactive sessions (ab_inbox.py, rotation_hook.py --hook).
 # R1853: instances run with auto memory off, so the user's standing preferences that memory used to carry are put
 # in every brief. R2006: their values come from the [user] section of ~/.config/brickyard/config.toml
 # (brickyard.userprefs), one file for every family.
@@ -301,12 +301,22 @@ def find_exe():
     import shutil
     w = shutil.which('claude')
     if w:
-        return w
+        return npm_native_exe(w) or w
     base = os.environ.get('LOCALAPPDATA') or os.path.join(os.path.expanduser('~'), 'AppData', 'Local')
     hits = glob.glob(os.path.join(base, 'Claude-Data', 'claude_*', 'claude-code', '*', '*', 'claude.exe'))
     if hits:
         return max(hits, key=lambda p: _version_key(os.path.basename(os.path.dirname(os.path.dirname(p))), p))
     return vscode_extension_exe()
+
+
+def npm_native_exe(shim):
+    """Windows, `npm install -g @anthropic-ai/claude-code`: `claude` on PATH is npm's claude.cmd, which cmd.exe runs, and
+    cmd.exe takes the `|` in the hook matchers of --settings for a pipe, so no instance starts. -> the claude.exe of
+    the package beside the shim, or None."""
+    if not shim.lower().endswith(('.cmd', '.bat')):
+        return None
+    exe = os.path.join(os.path.dirname(shim), 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+    return exe if os.path.isfile(exe) else None
 
 
 def extension_binary(ext_dir, plat=None, arch=None, musl=None):

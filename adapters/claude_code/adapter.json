@@ -3,13 +3,13 @@
   "name": "claude_code",
   "runtime": "runtime_claude.py:ClaudeCode",
   "options": {"mode": "resident", "ports": "47200-47299"},
-  "credentials": "A logged-in `claude` CLI on PATH (Anthropic account). More accounts (R478): run `claude setup-token` while signed in to the other account and add the token it prints under Account in the console settings.",
+  "credentials": "A logged-in `claude` CLI (Anthropic account): $AB_CLAUDE_EXE, `claude` on PATH, else the CLI bundled with the Claude desktop app or with the Claude Code extension for VS Code. More accounts (R478): run `claude setup-token` while signed in to the other account and add the token it prints under Account in the console settings.",
   "accounts": true,
   "models": ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-4-6", "claude-fable-5-2"],
   "efforts": ["low", "medium", "high", "xhigh", "max"],
   "default_effort": "medium",
   "model_efforts": {},
   "account_help": "In a terminal run `claude setup-token`, sign in with the other account in the browser, and paste the token it prints (valid about a year).",
-  "install": "Nothing to install: the daemon starts instances with their brief and hooks, and commands run through adapters/claude_code/abx.py; keep config.toml next to the adapter.",
+  "install": "Terminal / desktop app: docs/setup-claude-code.md. VS Code: docs/vscode.md on the vscode branch (the Brickyard extension writes the hooks).",
   "description": "Headless Claude Code CLI as a full agent Runtime (resident: one long-lived process per instance; per_turn: one process per turn)."
 }

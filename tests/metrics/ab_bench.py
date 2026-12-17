@@ -1,7 +1,7 @@
 """R14770: how long the owner's everyday `ab` commands take, cold process start included (each `ab` a worker runs
 is a new process). The before/after yardstick of R14508 (step 2: the owner's `ab` goes through the board service).
 
-    python tools/ab_bench.py [--source <family>/_board] [--reps 15] [--via local|service] [--json out.json]
+    python tests/metrics/ab_bench.py [--source <family>/_board] [--reps 15] [--via local|service] [--json out.json]
 
 It copies the source board's top-level files (board.jsonl, snapshot.json, decisions.jsonl, ...; it never writes
 there) into a temp family folder, then per round runs, each as a fresh `python adapters/claude_code/abx.py ab
@@ -54,7 +54,7 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(HERE))   # this fork: tests/metrics/ (upstream: tools/)
 ABX = os.path.join(REPO, 'adapters', 'claude_code', 'abx.py')
 DEFAULT_SOURCE = os.path.join(os.path.expanduser('~'), 'brickyard-plans', 'brickyard', '_board')
 COMMANDS = ('show', 'post', 'claim', 'wait', 'done', 'list')

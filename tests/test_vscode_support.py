@@ -1,12 +1,16 @@
-"""VS Code support (R1540, ported from PR #1): editor variables kept away from headless agents and from what
-detach.spawn starts, the CLI bundled with the Claude Code extension for VS Code, `python -m brickyard.ui --detach`,
-and the console page inside a VS Code webview."""
+"""VS Code support (R1540, ported from PR #1): the Claude Code adapter without the planning-with-files scripts, the
+hand-off text for the VS Code host, editor variables kept away from headless agents and from what detach.spawn
+starts, the CLI bundled with the Claude Code extension for VS Code, `python -m brickyard.ui --detach`, and the console
+page inside a VS Code webview."""
 import io
+import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -16,11 +20,282 @@ ADAPTER = os.path.join(REPO, 'adapters', 'claude_code')
 sys.path.insert(0, os.path.join(REPO, 'src'))
 sys.path.insert(0, ADAPTER)
 
+import abx  # noqa: E402
+import rotation_hook  # noqa: E402
 import runtime_claude as rc  # noqa: E402
+import session_resolve as sr  # noqa: E402
 from brickyard import detach  # noqa: E402
+from brickyard.board import Board  # noqa: E402
 from brickyard.runtime import editor_env  # noqa: E402
 
 HELPER = r'C:\Program Files\Microsoft VS Code\resources\app\extensions\git\dist'
+NOWHERE = os.path.join(tempfile.gettempdir(), 'ab-no-such-dir', 'x.py')
+
+
+def _family(root, name):
+    fdir = os.path.join(root, '.planning', name)
+    Board(os.path.join(fdir, '_board')).ensure()
+    with open(os.path.join(fdir, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+        fh.write('# plan\n')
+    return fdir
+
+
+def _plan(root, name):
+    d = os.path.join(root, '.planning', name)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+        fh.write('# plan\n')
+    return d
+
+
+def _register(fdir, iid, workload, archived=False):
+    """An instance record as the daemon's registry keeps it (instances.json, or the archive once it ended)."""
+    rt = os.path.join(fdir, '_runtime')
+    os.makedirs(rt, exist_ok=True)
+    rec = {'id': iid, 'workload': workload, 'kind': 'long', 'name': f'fam/{workload}#1', 'state': 'stopped'}
+    if archived:
+        with open(os.path.join(rt, 'instances_history.jsonl'), 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps({'id': 'other', 'workload': 'x', 'predecessor': iid}) + '\n')
+            fh.write(json.dumps(rec) + '\n')
+    else:
+        with open(os.path.join(rt, 'instances.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'version': 1, 'instances': {iid: rec}}, fh)
+
+
+def _transcript(path, used):
+    """A transcript whose last assistant message used `used` tokens of a 200k window."""
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(json.dumps({'type': 'assistant', 'isSidechain': False, 'message': {
+            'model': 'claude-opus-4-1', 'usage': {'input_tokens': used, 'cache_read_input_tokens': 0,
+                                                  'cache_creation_input_tokens': 0, 'output_tokens': 1}}}) + '\n')
+    return path
+
+
+def _hook_env(home, **extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('AB_', 'CLAUDE_CODE', 'CLAUDECODE'))}
+    env.update(USERPROFILE=home, HOME=home, PYTHONIOENCODING='utf-8', **extra)
+    return env
+
+
+def _run_hook(script, args, data, env, cwd):
+    out = subprocess.run([sys.executable, os.path.join(ADAPTER, script)] + args, input=json.dumps(data).encode('utf-8'),
+                         capture_output=True, env=env, cwd=cwd, timeout=60)
+    return out.returncode, out.stdout.decode('utf-8').strip()
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self.tmp.name)
+        # the machine running the tests may have the planning setup installed: never use it here
+        for p in (mock.patch.object(sr, 'CHAIN', NOWHERE), mock.patch.object(sr, 'PLN_RESOLVE', NOWHERE)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+
+class SessionResolveTests(Tmp):
+    def test_one_family_above_the_cwd(self):
+        fdir = _family(self.root, 'fam')
+        os.makedirs(os.path.join(self.root, '.planning', 'fam--scripts'))   # a workload plan, not a family
+        os.makedirs(os.path.join(self.root, '.planning', '_trash', 'old', '_board'))
+        sub = os.path.join(self.root, 'src', 'pkg')
+        os.makedirs(sub)
+        self.assertEqual(sr.find_family(sub), fdir)
+        self.assertEqual(sr.resolve_plan([], sub, env={}), fdir)
+
+    def test_two_families_need_the_default(self):
+        _family(self.root, 'a')
+        b = _family(self.root, 'b')
+        self.assertIsNone(sr.find_family(self.root))
+        self.assertIsNone(sr.resolve_plan([], self.root, env={}))
+        self.assertEqual(sr.resolve_plan([], self.root, env={'AB_DEFAULT_PLAN_DIR': b}), os.path.abspath(b))
+
+    def test_plan_dir_env_wins(self):
+        _family(self.root, 'fam')
+        env = {'AB_PLAN_DIR': 'X:/daemon/plan', 'AB_DEFAULT_PLAN_DIR': 'Y:/other'}
+        self.assertEqual(sr.resolve_plan([], self.root, env=env), 'X:/daemon/plan')
+
+    def test_no_planning_folder(self):
+        self.assertIsNone(sr.resolve_plan([], self.root, env={}))
+
+    def test_instance_is_the_session_id_without_the_chain_script(self):
+        self.assertEqual(sr.canonical_instance(['', 'sess-9'], env={}), 'sess-9')
+        self.assertEqual(sr.canonical_instance([], env={'CLAUDE_CODE_SESSION_ID': 'sess-env'}), 'sess-env')
+        self.assertIsNone(sr.canonical_instance([], env={}))
+
+    def test_abx_presets_only_what_is_unset(self):
+        fdir = _family(self.root, 'fam')
+        env = {'CLAUDE_CODE_SESSION_ID': 'sess-1'}
+        abx.preset_identity(env, cwd=self.root)
+        self.assertEqual(env['AB_PLAN_DIR'], fdir)
+        self.assertEqual(env['AB_INSTANCE'], 'sess-1')
+        env = {'CLAUDE_CODE_SESSION_ID': 'sess-1', 'AB_INSTANCE': 'daemon-inst', 'AB_BOARD': 'B'}
+        abx.preset_identity(env, cwd=self.root)
+        self.assertEqual(env['AB_INSTANCE'], 'daemon-inst')
+        self.assertNotIn('AB_PLAN_DIR', env)
+
+    def _installed_resolver(self, resolve):
+        """The planning setup's resolver installed, answering with `resolve(ids, cwd)`."""
+        stub = os.path.join(self.root, 'scripts', 'pln_resolve.py')
+        os.makedirs(os.path.dirname(stub))
+        open(stub, 'w').close()
+        for p in (mock.patch.object(sr, 'PLN_RESOLVE', stub), mock.patch.object(sr, 'SCRIPTS', os.path.dirname(stub)),
+                  mock.patch.dict(sys.modules, {'pln_resolve': types.SimpleNamespace(resolve=resolve)})):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_installed_resolver_answer_is_final(self):
+        fdir = _family(self.root, 'fam')
+        sub = os.path.join(self.root, 'src')
+        os.makedirs(sub)
+        env = {'AB_DEFAULT_PLAN_DIR': fdir}
+        answers = {'armed': 'P:/armed/plan'}
+
+        def resolve(ids, cwd):
+            if 'boom' in ids:
+                raise RuntimeError('resolver failed')
+            return answers.get(ids[0])
+        self._installed_resolver(resolve)
+        self.assertEqual(sr.resolve_plan(['armed'], sub, env=env), 'P:/armed/plan')
+        # not armed, or the resolver failed: no plan, although a default and a board family above the cwd exist
+        self.assertIsNone(sr.resolve_plan(['not-armed'], sub, env=env))
+        self.assertIsNone(sr.resolve_plan(['not-armed'], sub, env={}))
+        self.assertIsNone(sr.resolve_plan(['boom'], sub, env=env))
+        self.assertEqual(sr.resolve_plan(['x'], sub, env={'AB_PLAN_DIR': 'X:/daemon'}), 'X:/daemon')
+        # abx leaves the plan to config.toml's plan_cmd (the same resolver), so it agrees with the hooks
+        env = {'CLAUDE_CODE_SESSION_ID': 'not-armed', 'AB_DEFAULT_PLAN_DIR': fdir}
+        abx.preset_identity(env, cwd=sub)
+        self.assertNotIn('AB_PLAN_DIR', env)
+
+    def test_registered_instance_gets_its_own_workload_plan(self):
+        fdir = _family(self.root, 'fam')
+        scripts = _plan(self.root, 'fam--scripts')
+        _register(fdir, 'inst-1', 'scripts')
+        self.assertEqual(sr.resolve_plan(['inst-1'], self.root, env={'AB_DEFAULT_PLAN_DIR': fdir}), scripts)
+        self.assertEqual(sr.resolve_plan(['', 'inst-1'], self.root, env={}), scripts)   # found from the cwd
+        self.assertEqual(sr.resolve_plan(['ad-hoc'], self.root, env={'AB_DEFAULT_PLAN_DIR': fdir}), fdir)
+        env = {'CLAUDE_CODE_SESSION_ID': 'inst-1'}
+        abx.preset_identity(env, cwd=self.root)
+        self.assertEqual(env['AB_PLAN_DIR'], scripts)
+        self.assertEqual(env['AB_INSTANCE'], 'inst-1')
+
+    def test_registered_instance_archived_top_or_without_plan(self):
+        fdir = _family(self.root, 'fam')
+        scripts = _plan(self.root, 'fam--scripts')
+        _register(fdir, 'old-1', 'scripts', archived=True)
+        self.assertEqual(sr.resolve_plan(['old-1'], self.root, env={'AB_DEFAULT_PLAN_DIR': fdir}), scripts)
+        _register(fdir, 'top-1', 'fam')
+        self.assertEqual(sr.resolve_plan(['top-1'], self.root, env={'AB_DEFAULT_PLAN_DIR': scripts}), fdir)
+        _register(fdir, 'gone-1', 'docs')   # no fam--docs folder: no plan, not the top workload's inbox
+        self.assertIsNone(sr.resolve_plan(['gone-1'], self.root, env={'AB_DEFAULT_PLAN_DIR': fdir}))
+
+    def test_session_resolve_has_no_command_line(self):
+        self.assertFalse(hasattr(sr, 'main'))
+
+
+class InboxHookProcessTests(unittest.TestCase):
+    """The real hook process in a project with no planning setup: the user profile is an empty folder."""
+    def test_prompt_hook_finds_the_family_from_the_cwd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.realpath(tmp)
+            fdir = _family(root, 'fam')
+            rid = Board(os.path.join(fdir, '_board')).post('request', 'fam', 'user', 'tidy the docs')['id']
+            home = os.path.join(root, 'home')
+            os.makedirs(home)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('AB_', 'CLAUDE_CODE'))}
+            env.update(USERPROFILE=home, HOME=home, PYTHONIOENCODING='utf-8')
+            data = json.dumps({'session_id': 'sess-vs', 'cwd': root, 'transcript_path': ''})
+            out = subprocess.run([sys.executable, os.path.join(ADAPTER, 'ab_inbox.py'), '--hook', 'prompt'],
+                                 input=data.encode('utf-8'), capture_output=True, env=env, cwd=root, timeout=60)
+            text = out.stdout.decode('utf-8')
+            self.assertEqual(out.returncode, 0)
+            self.assertIn(rid, text)
+            self.assertIn('rules:', text)
+
+    def test_unarmed_session_with_the_planning_setup_stays_silent(self):
+        """With planning-with-files installed, a session it finds no plan for gets nothing from either hook and
+        leaves no trace on the board, even with a workspace default and a board family above the cwd."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.realpath(tmp)
+            fdir = _family(root, 'fam')
+            Board(os.path.join(fdir, '_board')).post('request', 'fam', 'user', 'tidy the docs')
+            home = os.path.join(root, 'home')
+            os.makedirs(os.path.join(home, '.claude', 'scripts'))
+            with open(os.path.join(home, '.claude', 'scripts', 'pln_resolve.py'), 'w', encoding='utf-8') as fh:
+                fh.write('def resolve(ids, cwd):\n    return None\n')
+            env = _hook_env(home, AB_DEFAULT_PLAN_DIR=fdir, AB_HANDOFF_STATE_DIR=os.path.join(root, 'state'))
+            sub = os.path.join(root, 'src')
+            os.makedirs(sub)
+            tp = _transcript(os.path.join(root, 'sess-u.jsonl'), 180_000)   # 90%
+            data = {'session_id': 'sess-u', 'cwd': sub, 'transcript_path': tp, 'hook_event_name': 'UserPromptSubmit'}
+            self.assertEqual(_run_hook('ab_inbox.py', ['--hook', 'prompt'], data, env, sub), (0, ''))
+            self.assertEqual(_run_hook('rotation_hook.py', ['--hook'], data, env, sub), (0, ''))
+            for d in ('alive', 'cursors'):
+                self.assertEqual(os.listdir(os.path.join(fdir, '_board', d)), [], d)
+
+    def test_resumed_daemon_instance_sees_its_own_workload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.realpath(tmp)
+            fdir = _family(root, 'fam')
+            _plan(root, 'fam--scripts')
+            b = Board(os.path.join(fdir, '_board'))
+            b.post('request', 'fam', 'user', 'item for the top workload')
+            b.post('request', 'scripts', 'user', 'item for scripts')
+            _register(fdir, 'inst-9', 'scripts')
+            home = os.path.join(root, 'home')
+            os.makedirs(home)
+            env = _hook_env(home, CLAUDE_CODE_SESSION_ID='inst-9', AB_DEFAULT_PLAN_DIR=fdir, AB_HANDOFF_HOST='vscode')
+            rc, text = _run_hook('ab_inbox.py', ['--hook', 'prompt'], {'session_id': 'inst-9', 'cwd': root}, env, root)
+            self.assertEqual(rc, 0)
+            self.assertIn('item for scripts', text)
+            self.assertNotIn('item for the top workload', text)
+
+
+class HandoffHostTests(Tmp):
+    def setUp(self):
+        super().setUp()
+        self.fdir = _family(self.root, 'fam')
+        self._env = os.environ.pop('AB_HANDOFF_HOST', None)
+
+    def tearDown(self):
+        os.environ.pop('AB_HANDOFF_HOST', None)
+        if self._env is not None:
+            os.environ['AB_HANDOFF_HOST'] = self._env
+        super().tearDown()
+
+    def test_default_host_keeps_the_session_tools(self):
+        text = '\n'.join(rotation_hook.rotation_lines(self.fdir, 86.0, 860_000, 1_000_000))
+        self.assertIn('start_session', text)
+        self.assertIn('Brief:', text)
+
+    def test_vscode_host_asks_the_user_to_start_the_successor(self):
+        os.environ['AB_HANDOFF_HOST'] = 'vscode'
+        lines = rotation_hook.rotation_lines(self.fdir, 86.0, 860_000, 1_000_000)
+        text = '\n'.join(lines)
+        self.assertNotIn('start_session with', text)
+        self.assertNotIn('Brief:', text)
+        self.assertIn('Brickyard: Start Successor Session', text)
+        self.assertIn('handoff --board', text)   # the hand-off record is still written first
+        self.assertTrue(lines[-1].startswith('4. Retire'), lines[-1])
+        self.assertNotIn('pln_', text)
+
+    def test_vscode_host_is_silent_for_a_plan_without_a_board(self):
+        plan = _plan(self.root, 'solo')   # a workspace default whose board was never made or was renamed away
+        tp = _transcript(os.path.join(self.root, 't.jsonl'), 180_000)
+        state = os.path.join(self.root, 'state')
+        os.environ['AB_HANDOFF_HOST'] = 'vscode'
+        self.assertEqual(rotation_hook.rotation_lines(plan, 90.0, 180_000, 200_000), [])
+        self.assertEqual(rotation_hook.render(tp, plan, ['s1'], state_dir=state), [])
+        os.environ.pop('AB_HANDOFF_HOST')   # elsewhere the planning-with-files text stays, as before
+        self.assertIn('Skill(planning-with-files)', '\n'.join(rotation_hook.render(tp, plan, ['s1'], state_dir=state)))
+
+    def test_successor_prompt(self):
+        text = rotation_hook.successor_prompt(self.fdir)
+        self.assertTrue(text.startswith('Background: long-lived workstream `fam`'), text[:80])
+        self.assertIn('handoff', text)
 
 
 class EditorEnvTests(unittest.TestCase):
@@ -99,6 +374,19 @@ class FindExeTests(unittest.TestCase):
                     mock.patch('shutil.which', return_value=None):
                 os.environ.pop('AB_CLAUDE_EXE', None)
                 self.assertEqual(rc.find_exe(), rc.vscode_extension_exe(home))
+
+    def test_npm_shim_gives_the_native_cli(self):   # cmd.exe would read the `|` in --settings as a pipe
+        with tempfile.TemporaryDirectory() as tmp:
+            d = os.path.realpath(tmp)
+            shim = os.path.join(d, 'claude.CMD')
+            exe = os.path.join(d, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')
+            with mock.patch('shutil.which', return_value=shim), mock.patch.dict(os.environ):
+                os.environ.pop('AB_CLAUDE_EXE', None)
+                self.assertEqual(rc.find_exe(), shim)          # no native binary in the package: as before
+                os.makedirs(os.path.dirname(exe))
+                open(exe, 'w').close()
+                self.assertEqual(rc.find_exe(), exe)
+            self.assertIsNone(rc.npm_native_exe(os.path.join(d, 'claude')))   # not a shim
 
     def test_lookup_order_inside_one_extension(self):
         with tempfile.TemporaryDirectory() as tmp:

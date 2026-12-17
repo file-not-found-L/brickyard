@@ -1,4 +1,5 @@
-"""P3: hand-off records, the daemon's token guard (Claude adapter). Zero tokens, temp dirs only."""
+"""P3: hand-off records, the daemon's token guard, the fork's interactive rotation (Claude adapter).
+Zero tokens, temp dirs only."""
 import json
 import os
 import subprocess
@@ -14,6 +15,7 @@ sys.path.insert(0, SRC)
 sys.path.insert(0, ADAPTER)
 
 import handoff_hook  # noqa: E402
+import rotation_hook  # noqa: E402
 from brickyard import handoff  # noqa: E402
 from brickyard.board import Board, Conflict  # noqa: E402
 
@@ -242,7 +244,8 @@ class HookTests(Tmp):
             fh.write('# plan\n')
         self.tp = os.path.join(self.root, 'sess-1.jsonl')
         self.state = os.path.join(self.root, 'state')
-        self._env = {k: os.environ.pop(k, None) for k in ('AB_HANDOFF_WINDOW', 'CONTEXT_GUARD_WINDOW')}
+        self._env = {k: os.environ.pop(k, None) for k in ('AB_HANDOFF_PCT', 'AB_HANDOFF_WINDOW',
+                                                          'CONTEXT_GUARD_WINDOW', 'AB_HANDOFF_AUTOSTART')}
 
     def tearDown(self):
         for k, v in self._env.items():
@@ -250,17 +253,21 @@ class HookTests(Tmp):
                 os.environ[k] = v
         super().tearDown()
 
-    def test_usage_and_window_same_method_as_guard(self):
-        transcript(self.tp, 500_000, garbage=True)   # sidechain and a torn last line do not count
-        used, model = handoff_hook.last_usage(self.tp)
-        self.assertEqual((used, handoff_hook.window_for(model)), (500_000, 1_000_000))
-        self.assertEqual(handoff_hook.window_for('claude-sonnet-4-5'), 200_000)
+    def render(self, levels=None):
+        return rotation_hook.render(self.tp, self.plan, ['sess-1'], levels, self.state)
 
-    def test_interactive_rotation_is_gone(self):   # R1305: only the daemon's token guard is left
+    def test_context_pct_same_method_as_guard(self):
+        transcript(self.tp, 500_000)
+        self.assertEqual(rotation_hook.context_pct(self.tp), (50.0, 500_000, 1_000_000))
+        transcript(self.tp, 100_000, model='claude-sonnet-4-5')
+        self.assertEqual(rotation_hook.context_pct(self.tp)[0], 50.0)
+
+    def test_interactive_rotation_lives_in_rotation_hook(self):   # R1305 upstream; the fork keeps it apart
         for name in ('render', 'rotation_lines', 'successor_lines', 'RULES'):
-            self.assertFalse(hasattr(handoff_hook, name), name)
-        for fn in ('rules_interactive.md', 'ab_inbox.py'):
-            self.assertFalse(os.path.exists(os.path.join(ADAPTER, fn)), fn)
+            self.assertFalse(hasattr(handoff_hook, name), name)   # handoff_hook.py stays upstream's
+            self.assertTrue(hasattr(rotation_hook, name), name)
+        for fn in ('rules_interactive.md', 'ab_inbox.py', 'rotation_hook.py'):
+            self.assertTrue(os.path.exists(os.path.join(ADAPTER, fn)), fn)
         for flag in ('--checkpoint', '--token-guard'):   # R4615: the old flag is gone; both fail open, silent
             r = subprocess.run([sys.executable, os.path.join(ADAPTER, 'handoff_hook.py'), flag],
                                input='not json', capture_output=True, text=True)
@@ -303,6 +310,90 @@ class HookTests(Tmp):
         out = json.loads(r.stdout)['hookSpecificOutput']
         self.assertEqual(out['hookEventName'], 'PostToolUse')
         self.assertIn('160k tokens', out['additionalContext'])
+
+    def test_fires_once_per_crossing_and_rearms(self):
+        transcript(self.tp, 800_000)
+        self.assertEqual(self.render(), [])
+        transcript(self.tp, 860_000)
+        first = self.render()
+        self.assertTrue(first and first[0].startswith('[handoff] Context is at 86%'), first)
+        text = '\n'.join(first)
+        for want in ('handoff --board', 'write --plan-dir', 'start_session', 'detach_session',
+                     'show --latest', 'reclaim --latest', 'Brief:', 'own_initiative', 'ab note <id>'):
+            self.assertIn(want, text)
+        # R1505: a board plan follows the daemon rules: no skill load, pointer, Next Step or progress.md writing
+        for unwanted in ('Next Step', 'Skill(planning-with-files)', 'pln_pointer', '/pln-end', '## Session'):
+            self.assertNotIn(unwanted, text)
+        transcript(self.tp, 900_000)
+        self.assertEqual(self.render(), [], 'same crossing: silent')
+        transcript(self.tp, 200_000)
+        self.assertEqual(self.render(), [])
+        transcript(self.tp, 870_000)
+        self.assertTrue(self.render(), 'fell below and crossed again: fires again')
+
+    def test_second_level_and_env_config(self):
+        os.environ['AB_HANDOFF_PCT'] = '70,95'
+        transcript(self.tp, 750_000)
+        self.assertTrue(self.render())
+        transcript(self.tp, 900_000)
+        self.assertEqual(self.render(), [])
+        transcript(self.tp, 960_000)
+        self.assertTrue(self.render())
+        self.assertEqual(self.render(), [])
+
+    def test_autostart_switches_initiation(self):
+        os.environ['AB_HANDOFF_AUTOSTART'] = '1'
+        transcript(self.tp, 900_000)
+        text = '\n'.join(self.render())
+        self.assertIn('initiation "user_asked"', text)
+
+    def test_no_board_skips_writer_step(self):
+        import shutil
+        shutil.rmtree(self.board.root)
+        transcript(self.tp, 900_000)
+        text = '\n'.join(self.render())
+        self.assertIn('start_session', text)
+        self.assertNotIn('handoff --board', text)
+        for want in ('pln_pointer_arm.sh "fam--scripts"', 'pln_pointer_clear.sh', 'Skill(planning-with-files)',
+                     '## Next Step'):   # a plain (non-board) plan keeps the planning-skill wording
+            self.assertIn(want, text)
+
+    def test_fail_open(self):
+        self.assertEqual(rotation_hook.render(os.path.join(self.root, 'missing.jsonl'), self.plan, ['s'], None, self.state), [])
+        with open(self.tp, 'w', encoding='utf-8') as fh:
+            fh.write('not json\n{"usage": \n\x00\x01')
+        self.assertEqual(self.render(), [])
+        transcript(self.tp, 900_000, garbage=True)
+        self.assertTrue(self.render(), 'a torn last line does not hide the real usage')
+        self.assertEqual(rotation_hook.render(self.tp, os.path.join(self.root, 'no-plan'), ['s2'], None, self.state), [])
+        self.assertEqual(rotation_hook.render(None, self.plan), [])
+        # unwritable state dir: still never raises (the reminder may repeat)
+        blocker = os.path.join(self.root, 'blocker')
+        open(blocker, 'w').close()
+        transcript(self.tp, 900_000)
+        self.assertTrue(rotation_hook.render(self.tp, self.plan, ['s3'], None, os.path.join(blocker, 'sub')))
+
+    def test_hook_script_exits_zero_on_garbage_stdin(self):
+        r = subprocess.run([sys.executable, os.path.join(ADAPTER, 'rotation_hook.py'), '--hook'],
+                           input='not json', capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ''))
+
+    def test_successor_line_until_read(self):
+        self.assertEqual(rotation_hook.successor_lines(self.plan, ['new']), [])
+        r1 = self.board.post('request', 'scripts', 'female', 'mirror retry')['id']
+        self.board.claim(r1, 'scripts', 'old')
+        rec = handoff.write_handoff(self.board, 'scripts', 'old', 'd', 'run the test')
+        self.assertEqual(rotation_hook.successor_lines(self.plan, ['old']), [], 'not shown to its writer')
+        lines = rotation_hook.successor_lines(self.plan, ['new'])
+        self.assertTrue(lines and rec['id'] in lines[0] and r1 in lines[0] and 'run the test' in lines[0], lines)
+        handoff.ack(self.board, handoff.latest_handoff(self.board, 'scripts'), 'scripts', 'new')
+        self.assertEqual(rotation_hook.successor_lines(self.plan, ['new']), [])
+
+    def test_usage_and_window_same_method_as_guard(self):
+        transcript(self.tp, 500_000, garbage=True)   # sidechain and a torn last line do not count
+        used, model = handoff_hook.last_usage(self.tp)
+        self.assertEqual((used, handoff_hook.window_for(model)), (500_000, 1_000_000))
+        self.assertEqual(handoff_hook.window_for('claude-sonnet-4-5'), 200_000)
 
     def test_token_guard_fails_open(self):   # torn transcript, missing file, unwritable state dir: never raises
         guard = lambda tp, sd: handoff_hook.checkpoint_text(tp, ['s'], 150_000, {}, sd)

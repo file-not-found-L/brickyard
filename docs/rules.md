@@ -126,7 +126,10 @@ per rule; the reasons and history live here (R3180).
   (board rules, ingress, Jobs, 85% rotation for interactive sessions) is gone too, with the two hooks meant to
   deliver it (`ab_inbox.py`, the `--hook` half of `handoff_hook.py`): they were never installed, so a session
   only got the file by reading it unprompted, and the daemon does the fan-out and the rotation. An interactive
-  session is for talking with the user and the `/unblock` sweep; there is no rules file of any kind now.
+  session is for talking with the user and the `/unblock` sweep. This fork keeps `ab_inbox.py` and
+  `rules_interactive.md` and moved the `--hook` half to `rotation_hook.py` (`handoff_hook.py` stays
+  upstream's): the Brickyard extension on its vscode branch installs the two hooks for interactive
+  sessions; headless instances still get no rules file.
 - Parallel tool calls (R1422): one item measured 238 s for 63 tool calls, each in its own message; most of the
   time was model time between calls. R6228 dropped the brief line: Claude Code's and Codex's own system prompts
   say it, and the vertex tool loop cannot run calls in parallel. That was measured wrong: opus instances fell

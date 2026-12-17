@@ -911,7 +911,7 @@ class ConsoleRestartLiveTest(unittest.TestCase):
             try:
                 self.tmp.cleanup()
                 return
-            except PermissionError:
+            except (PermissionError, NotADirectoryError):   # 3.11 reports a locked file this way
                 time.sleep(0.2)
 
     def wait_record(self, not_pid=None):

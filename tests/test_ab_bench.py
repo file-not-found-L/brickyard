@@ -1,5 +1,5 @@
-"""tools/ab_bench.py (R14770): one round runs on a small board copy and times every command; the source board is
-not written. No time is asserted (knowledge timing-tests-under-full-suite)."""
+"""tests/metrics/ab_bench.py (R14770; upstream keeps it in tools/): one round runs on a small board copy and times
+every command; the source board is not written. No time is asserted (knowledge timing-tests-under-full-suite)."""
 import hashlib
 import importlib.util
 import os
@@ -8,7 +8,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-_spec = importlib.util.spec_from_file_location('ab_bench', os.path.join(REPO, 'tools', 'ab_bench.py'))
+_spec = importlib.util.spec_from_file_location('ab_bench', os.path.join(REPO, 'tests', 'metrics', 'ab_bench.py'))
 ab_bench = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ab_bench)
 

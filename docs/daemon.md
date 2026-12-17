@@ -948,8 +948,8 @@ commands the briefs use (the brickyard shim).
   overshoot the daily budget by up to `max_concurrent_turns` turns (bounded per turn by `--max-budget-usd`).
 - **Plan usage** relies on `rate_limit_event` carrying `utilization`; if the product stops sending it,
   the header just stops showing it (the value ages out).
-- **Hooks in headless instances.** User-level hooks still run in `claude -p`. (The interactive rotation hook
-  that told the model to `start_session` itself was removed in R1305; rotation is the daemon's alone.)
+- **Hooks in headless instances.** User-level hooks still run in `claude -p`. (Upstream removed the interactive
+  rotation hook in R1305; this fork keeps it for interactive sessions only, and headless instances never run it.)
 - **Allow-rule matching** (`Bash(python <path> *)`) depends on the CLI's prefix matcher; if a rule doesn't
   match, the agent's board commands are denied and it can't claim/finish work. Check the first live
   turn's output for `permission_denials`.

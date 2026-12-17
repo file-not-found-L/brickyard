@@ -65,6 +65,14 @@ class NoTriageTests(unittest.TestCase):
         r = route('@scripts 这个为什么？那个为什么？')
         self.assertEqual((r['workload'], r['how'], r['type']), ('scripts', 'prefix', None))
 
+    def test_rules_file_has_the_split_rule(self):   # fork: the interactive rules file; triage is gone upstream
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, 'adapters', 'claude_code', 'rules_interactive.md'), encoding='utf-8') as f:
+            text = f.read()
+        self.assertNotIn('type: triage', text)
+        self.assertIn('--parent <id>', text)
+        self.assertIn('wait <id> --on children', text)
+
 
 if __name__ == '__main__':
     unittest.main()

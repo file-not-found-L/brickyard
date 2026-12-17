@@ -237,7 +237,6 @@
  "src/brickyard/userprefs.py#OLD_STYLE_DEFAULTS": "the old default, compared with the user's setting",
  "src/brickyard/userprefs.py#save_text": "the user reads it (console, notice or a command they run)",
  "src/brickyard/userprefs.py#save_values": "the user reads it (console, notice or a command they run)",
- "tools/ab_bench.py": "a benchmark a person runs",
  "tools/mcp-gateway/backends.example.json": "an example config for whoever sets the gateway up",
  "tools/mcp-gateway/mcp_gateway.py#Gateway.serve": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
  "tools/mcp-gateway/mcp_gateway.py#harvest": "a log line, a commit subject or an error inside the program; nobody is told to act on it",

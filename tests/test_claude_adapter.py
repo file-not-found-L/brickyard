@@ -1,12 +1,49 @@
-"""Claude Code adapter: brief, child environment and command wiring (no Claude needed)."""
+"""Claude Code adapter: hook-side inbox rendering (no Claude needed)."""
 import os
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, 'src'))
 sys.path.insert(0, os.path.join(REPO, 'adapters', 'claude_code'))
+
+import ab_inbox  # noqa: E402
+from brickyard.board import Board  # noqa: E402
+
+
+class AdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.plan = os.path.join(self.tmp.name, '.planning', 'fam--scripts')
+        os.makedirs(self.plan)
+        self.board = Board(os.path.join(self.tmp.name, '.planning', 'fam', '_board'))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_silent_without_board(self):
+        self.assertEqual(ab_inbox.render(self.plan, ['sess-1']), [])
+        self.assertEqual(ab_inbox.render(self.plan, ['sess-1'], 'posttool'), [])
+
+    def test_prompt_shows_new_work_once_and_rules_pointer_first_time(self):
+        rid = self.board.post('request', 'scripts', 'female', 'mirror retry')['id']
+        first = ab_inbox.render(self.plan, ['sess-1'])
+        self.assertTrue(any(rid in ln and 'new request' in ln for ln in first), first)
+        self.assertTrue(any('rules:' in ln for ln in first))
+        second = ab_inbox.render(self.plan, ['sess-1'])
+        self.assertFalse(any('new request' in ln for ln in second))
+        self.assertFalse(any('rules:' in ln for ln in second))
+        self.assertTrue(any(f'1 open for scripts: {rid}' in ln for ln in second))
+
+    def test_posttool_only_when_something_new(self):
+        self.board.post('notice', 'x', 'y', 'init')
+        ab_inbox.render(self.plan, ['sess-2'])
+        self.assertEqual(ab_inbox.render(self.plan, ['sess-2'], 'posttool'), [])
+        self.board.post('request', 'scripts', 'male', 'new thing')
+        out = ab_inbox.render(self.plan, ['sess-2'], 'posttool')
+        self.assertTrue(0 < len(out) <= 4 and any('new thing' in ln for ln in out), out)
 
 
 class R423BriefTests(unittest.TestCase):
@@ -49,10 +86,18 @@ class R3181RulesPointerTests(unittest.TestCase):
         text = '\n'.join(briefs.headless_rules({'require_approval': []}, cmds, '/b', 'w', '/p'))
         self.assertNotIn('rules_', text)
         self.assertNotIn('Coordination rules', text)
-        # R1305: no rules file at all (rules_interactive.md went the way of rules_claude.md), and nothing names one
-        self.assertEqual([fn for fn in os.listdir(rc.HERE) if fn.startswith('rules') and fn.endswith('.md')], [])
+        self.assertFalse(os.path.exists(os.path.join(rc.HERE, 'rules_claude.md')))
+        # R1305: no rules file and no $AB_RULES for headless instances; rules_interactive.md is for the
+        # interactive sessions the vscode branch's hooks serve
         self.assertIsNone(cmds['rules'])
         self.assertNotIn('AB_RULES', rc.ClaudeRuntime(dry_run=True, git_bash=False).child_env({}))
+
+    def test_interactive_hooks_point_at_rules_interactive(self):
+        import ab_inbox
+        import rotation_hook
+        for rules in (ab_inbox.RULES, rotation_hook.RULES):
+            self.assertTrue(rules.endswith('rules_interactive.md'), rules)
+            self.assertTrue(os.path.isfile(rules), rules)
 
 
 class R727ArchiveCmdTests(unittest.TestCase):

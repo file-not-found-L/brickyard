@@ -1,280 +1,122 @@
-# brickyard
+# Brickyard · 独立版
 
-**Long-running coding agents without a long-running agent.**
+这是 [ftttank/brickyard](https://github.com/ftttank/brickyard) 的公开分支。Brickyard 让多个编码会话通过共享看板协作。守护进程调度任务，执行器在独立的工作树中运行实例。Claude Code、Codex、DeepSeek 和 Gemini CLI 等后端的接入方式见下文。
 
-## 1. State of the art
-Agent coding jobs now run for days, far beyond one context window. Two common approaches (Fig. 1):
-a **long-context planner**, one long session that dispatches workers and compacts itself when full
-[1, 2]; and a **planner-free loop**, fresh sessions rerunning one prompt over a growing progress file
-[6, 8]. Roughly the centralised / decentralised split in multi-agent surveys [9]. Open-source control
-planes [3, 4, 5] schedule well but still keep one long session per large task.
+| 分支 | 用途 |
+|---|---|
+| [`main`](https://github.com/file-not-found-L/brickyard/tree/main) | 同步上游 `main`（`66922a1`），保留原始代码 |
+| [`standalone`](https://github.com/file-not-found-L/brickyard/tree/standalone) | 保留本项目的交互会话 hook 和本机适配，附上游的英文扩展 |
+| [`vscode`](https://github.com/file-not-found-L/brickyard/tree/vscode) | 在独立版基础上提供中文扩展、控制台翻译和交互会话交接 |
 
-![Fig. 1](docs/figures/fig1-three-paths.svg)
+需要中文 VS Code 扩展时，请切换到 [`vscode` 分支](https://github.com/file-not-found-L/brickyard/tree/vscode)，按其中的安装说明操作。
 
-*Fig. 1. Three paths: where memory lives, who plans.*
+## 组成
 
-## 2. Our idea
-**One round = one card.** Every request, question and follow-up is a card on a shared board. A worker
-instance is started for one card and stopped once it holds no card: no LLM session outlives its card.
-A worker that needs sub-tasks posts child cards and waits on them; a follow-up from the user is a new
-card that quotes the old one; a worker whose context reaches a set size (150k tokens by default) writes a
-hand-off and a fresh instance continues the same card. Each worker gets only its card's context: the
-card, the thread it builds on, and the knowledge entries on the files it touches. All memory lives
-outside sessions (board, plan files, knowledge entries anchored to code, git). Two deterministic programs,
-neither an LLM, run the workers: the **daemon** decides which workers should start or stop and runs the merge
-queue; the **executor** does the work on its machine: it starts, wakes, hands over and stops them.
+- 共享看板。请求、结果、提问和决定都是只追加文件 `board.jsonl` 里的事件。任务寄给工作线（workload，例如 `scripts`、`docs`），不寄给某个会话。实例之间地位相同：读收件箱，用带租约的 CAS 认领任务，做完把结果写回看板。
+- 守护进程决定任务顺序，管理预算和合并队列。默认由本机执行器启动实例，每个实例使用独立的 Git 工作树。计划中的子任务先合入 `plan/<计划卡>` 分支，整项计划完成后再合入基线。详见 [docs/daemon.md](docs/daemon.md)。
+- 网页控制台在本机运行，无需构建。可以发任务、回答提问、查看实例，并通过“我的设备”授权自己的其他设备经 Tailscale 私网访问。
 
-It is Kubernetes' design applied to LLM workers (Fig. 2) [10]: workers as stateless Pods, the board as
-etcd, the daemon as the reconcile loop, the executor as the kubelet, merge-queue tests as admission control.
-The daemon is still one centre on one machine (it decides what runs and lands the code); it is plain code,
-not a model. Where the analogy breaks we add patches; those are not the contribution.
+## 这个 fork 的改动
 
-![Fig. 2](docs/figures/fig2-arch-k8s.svg)
+- 没有 planning-with-files 时，hook 和 `abx.py` 也能找到计划和实例 id（`adapters/claude_code/session_resolve.py`）；装了 planning-with-files 时，两者只用它的脚本，和上游相同。
+- `python -m brickyard.ui --detach` 在调用者的进程树之外启动控制台。控制台的 `/api/start` 接受 `{"resume": false}`：启动守护进程，但不恢复已暂停的工作线（VS Code 扩展用）。控制台在 VS Code 标签页中用页面内对话框，不用浏览器的 `confirm()`、`prompt()`、`alert()`。这几项和下面的 `api_key`、`login` 已由上游合入（R14205），现与上游相同。
+- 保留交互模式：`ab_inbox.py`、`rotation_hook.py --hook` 和 `rules_interactive.md`。上游在 R1305 删除了交互模式，本 fork 的 VS Code 扩展会为交互会话安装这两个 hook。`handoff_hook.py` 与上游相同（守护进程的 `--checkpoint`），交互会话的轮换在 `rotation_hook.py` 里。`rules_interactive.md` 按上游现在的命令写（`done --fields-file`、`--kind changed`、`ab rules <topic>`）；上游删除了 Jobs（R2108），交互会话的独立任务改为发到看板，由守护进程开实例。
+- 适配器的 `adapter.json` 保留 `api_key` 和 `login` 字段，VS Code 扩展用它们询问 key 和登录 Codex。
+- 测试和调试用的内容都在 `tests/` 下，测量脚本在 `tests/metrics/`（上游放在 `metrics/`，`ab_bench.py` 上游放在 `tools/`）。
+- 上游在 R11254 把知识库移出了代码仓库，现在放在 `<计划文件夹>/.brickyard`，是单独的 git 仓库。本 fork 的分支里也没有它。
 
-*Fig. 2. Our components and their Kubernetes counterparts.*
+每个版本的改动见 [CHANGELOG.md](CHANGELOG.md)。
 
-### What this design buys (PRELIMINARY)
-*Numbers: snapshot of 2026-12-17, covering 2026-11-21 to 2026-12-17, from our own run logs on one machine.
-They describe our use; no controlled comparison with another setup has been run.*
+## 接入的 agent
 
-- **Effectively unbounded context.** No single context has to hold the project. Long work is split into
-  cards, each starting fresh with only what it needs; a card that outgrows its window is handed to a fresh
-  instance. What one card learns reaches later ones through its result and through knowledge entries
-  anchored to code, which expire when that code changes. The limit is what earlier cards wrote down: this
-  is external memory, not a solved long-term memory.
-  *Measured:* over 3,011 workers on this project, the peak context of a worker has a median of 53k tokens, and
-  90% stay within 132k; the 6 longest interactive sessions on the same machine peaked at 851k to 967k (Fig. 4).
-  Weak spot: of the 1,782 workers that were listed knowledge entries at the start, about 30% opened one of them.
-- **Every task of a project in one framework.** Code changes, questions to the user, reviews, audits and
-  follow-up checks are all cards on the project's one board, run by one daemon under one policy (daily
-  budget, parallel caps, which actions must be asked first). Workers run in parallel; the merge queue
-  serialises their code through the tests; the user answers everything in one console.
-  *Measured:* at most 10 workers ran at once in one project and 21 across all projects on the machine. While
-  anything ran, about 2.1 ran at once on average, and 6 or more only 6% of that time (this is overlap, not a
-  speed-up). On this project the merge queue landed 823 commits and sent work back 166 times (105 conflicts,
-  53 failed tests, 8 other).
-- **Lower spend (simulated, not a real comparison).** Each model call carries one card's context instead of a
-  whole long session (Fig. 4 shows the per-call gap); scheduling is plain code and costs no tokens; a
-  worker with no card is stopped; an optional daily budget limits the total.
-  *Simulated:* replaying our logged model calls at list prices, the cards cost about 69% of the same work
-  placed in one long session (95% interval 65% to 73%; 347 task threads with no parallel work, all projects).
-  No same-task comparison against a real long-session setup has been run. Cost per turn was higher when more
-  ran at once: a median of $0.43 with 1 to 2 turns running, $0.71 with 6 or more (task difficulty not
-  controlled).
+执行器通过 `adapters/` 下的适配器启动和驱动实例。一个家族用哪个后端写在全局的 `~/.config/brickyard/policy.json` 里（`families.<计划文件夹名>.runtime`，没写时用顶层的 `runtime`；上游在 R4805 去掉了每个家族自己的 `policy.json`）。切换后端可以用 `ab --board <project>/.planning/<family>/_board adapter use <名称>` 或控制台的设置，守护进程重启后生效。
 
-## 3. Why feasible
-Anthropic's C-compiler run [7] (~16 parallel containers, ~2 weeks, ~2,000 cold-start sessions) already
-shows stateless sessions plus external memory can carry a real project, with no planning, one goal and
-no human. We keep that and add structure.
+| 后端 | 适配器 | 需要什么 | 运行方式 |
+|---|---|---|---|
+| Claude Code | `claude_code`（默认） | 已登录的 `claude` CLI | 每个实例一个常驻的 `claude -p` 进程 |
+| Codex | `codex` | `codex` CLI（在 PATH 上，或使用 VS Code 中 Codex 扩展自带的 CLI），已执行 `codex login` 或设置了 `CODEX_API_KEY` | 每回合一个 `codex exec --json` 进程，之后的回合用 `codex exec resume` 接着同一个会话 |
+| DeepSeek | `deepseek` | 已安装的 `claude` CLI（不需要登录 Claude），以及 `DEEPSEEK_API_KEY` 或 key 文件 `~/.config/brickyard/deepseek_api_key` | Claude Code 连接 DeepSeek 的 Anthropic 兼容接口，hook、权限和常驻进程与 Claude 实例相同；模型 `deepseek-flash` 或 `deepseek-v4-pro` |
+| Gemini CLI 等 | `acp` | 支持 Agent Client Protocol 的 agent CLI，默认 `gemini --acp`（`npm i -g @google/gemini-cli`）；登录用 CLI 自己的登录、`GEMINI_API_KEY`，或 Vertex 服务账号文件 `AB_GEMINI_SA_FILE` | 每回合一个工作进程，启动 CLI、载入会话并发送一条消息 |
 
-## 4. Prototype (PRELIMINARY)
-![Fig. 3](docs/figures/fig3-card-tree.svg)
+上游在 R12838 删除了 `gemini` 和 `vertex` 两个适配器，由 `acp` 取代；`policy.json` 里仍选用它们的家族请改选 `acp`。key 文件 `~/.config/brickyard/gemini_api_key` 和变量 `AB_GEMINI_SECRETS` 不再使用。
 
-*Fig. 3. One real hour of the prototype developing itself (board log + git). Each session sees only its
-own card; the merge queue serialises the code.*
+DeepSeek 不再使用自带的工具循环，旧选项（如 `max_usd`、`max_steps`）会被忽略，因此不再有按后端累计的花费上限。控制台显示的 DeepSeek 花费是 Claude Code 的估算，不是 DeepSeek 的账单，`usd_per_day` 也按这个估算计。Claude 的登录和 token 不会发给 DeepSeek；没有 DeepSeek key 时实例拒绝启动。
 
-![Fig. 4](docs/figures/fig4-context-growth.svg)
+Codex 默认使用你自己的 Codex 目录（`$CODEX_HOME`，否则 `~/.codex`），因此你的登录、`AGENTS.md`、skills、hook 和 MCP 服务器对实例同样有效，Codex 的 memories 保持关闭；选项 `codex_home` 设为 `private` 时改用 `~/.config/brickyard/codex-home`，需要单独登录。传给 Codex 的环境变量限于一份允许名单，其他后端的 API key 不在其中，选项 `env_allow` 可以添加变量名。Codex 的 `sandbox` 默认为 `workspace-write`，如果 Windows 上 Codex 的沙箱不可用，可以把它设为 `danger-full-access`，并让实例在独立的 worktree 里运行。Codex 自己会压缩上下文，所以守护进程不会因为上下文占用去轮换 Codex 实例。Codex 的回合仅在设置了 `runtime.options.prices`（每百万 token 的美元价格：`input`、`cached_input`、`output`）时记录花费；用 `CODEX_API_KEY` 时请设置它，否则 `usd_per_day` 限制不了 Codex。
 
-*Fig. 4. Context per model call: 3,011 one-round workers (2026-11-21 to 2026-12-17) vs. the 6 longest
-interactive Claude Code sessions on the same machine.*
+`acp` 在上游标为实验性：agent 请求的权限一律同意，没有人逐条批准。换用其他支持 ACP 的 CLI 时设置选项 `command`。
 
-## References
-1. Cursor, blog post on scaling long-running agents (planner/worker). https://cursor.com/blog/scaling-agents
-2. Gas Town, the "Mayor" orchestrator. https://github.com/gastownhall/gastown
-3. OpenAI Symphony. https://github.com/openai/symphony
-4. Kelos. https://github.com/kelos-dev/kelos
-5. LoopX. https://github.com/loopx-project/loopx
-6. G. Huntley, the Ralph loop. https://ghuntley.com/ralph/
-7. Anthropic, building a C compiler with parallel Claude sessions. https://www.anthropic.com/engineering/building-c-compiler
-8. Anthropic, "Effective harnesses for long-running agents". https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents
-9. Tran et al., "Multi-Agent Collaboration Mechanisms: A Survey of LLMs", arXiv:2501.06322. https://arxiv.org/abs/2501.06322
-10. Kubernetes controllers and the reconcile loop. https://kubernetes.io/docs/concepts/architecture/controller/
+## 快速试用
 
-## Quick start (no account, no agent)
-Needs Python 3.11+ and git. The core uses the standard library only.
+**从 0.8.6 或更早版本升级**　新版控制台要求本机令牌。使用 VS Code 时，请按 [安装说明](docs/vscode.md) 重新构建并安装扩展，再重新加载窗口。旧扩展的侧边栏无法读取新版控制台。令牌保存在本机的 `<家族目录>/_runtime/owner.token`，无需复制到设置或仓库。
+
+不需要账号，也不调用模型。需要 Python 3.11 或更高和 git，核心只用标准库。
+
 ```
-git clone <this repo> brickyard
+git clone -b standalone https://github.com/file-not-found-L/brickyard.git brickyard
 cd brickyard
 pip install -e .[test]
-
-python -m brickyard.ui.demo <empty-dir>                      # builds a demo family with fake agents
-python -m brickyard.ui --family-dir <empty-dir>/.planning/demo   # console on http://127.0.0.1:8765
+python -m brickyard.ui.demo <空文件夹>
+python -m brickyard.ui --family-dir <空文件夹>/.planning/demo
 ```
-The demo uses an echo runtime: no model is called and no process is started. The board alone:
+
+`brickyard.ui.demo` 用回显运行时建一个演示家族，不调用模型，也不启动进程；控制台在 http://127.0.0.1:8765。只用看板时：
+
 ```
 ab --board <dir>/_board init
 ab --board <dir>/_board --as docs post --to scripts --title "fix the sync script"
 ab --board <dir>/_board --as scripts inbox
 ```
-Running real agents (Claude Code) takes the steps in the Chinese section "试用" below.
 
-## Current limits
-- **Windows only in practice.** Developed and run on Windows 11. The core has POSIX branches (file locks,
-  process flags), but the daemon, watchdog and resident supervisor have never been run on Linux or macOS.
-- **One owner host.** The board, the daemon and the merge queue stay on one machine; the board is a local
-  file and the console binds to `127.0.0.1`. Others can join as members (`src/brickyard/members.py`): the
-  owner turns on Cooperate, which publishes the console through Tailscale Funnel; each member uses a
-  per-person token and gets code from the host's git service (`gitserve.py`). This puts the console on
-  the public internet while Cooperate is on. The member side is unfinished (no hooks or policy for a
-  member's agent, no `ab wait` over the API); answers and quota are still the owner's alone.
-- **Claude Code is the only agent backend in daily use.** `adapters/claude_code` is the one that is
-  exercised; `adapters/codex` (Codex CLI) and `adapters/acp` (any agent CLI that speaks the Agent Client
-  Protocol, Gemini CLI by default) drive other vendors' own CLIs; `adapters/deepseek` runs Claude Code itself
-  on DeepSeek's Anthropic-compatible endpoint (not yet run with a real DeepSeek key). The
-  core contains no vendor names (a test enforces it), and
-  `docs/adapters.md` describes how to add a backend.
-- **The full agent loop has not been tried on a clean machine.** Nothing is installed into `~/.claude` or
-  a project's settings: each Claude Code instance gets its hooks on its own process (`--settings`, from
-  `adapters/claude_code/hook_entry.py`) and skills are off. What it needs is a plan folder with a board and
-  the policy file (steps in "试用" below); only the maintainer's machine has run it.
-- **Not on PyPI.** `adapters/` and `docs/rules.md` are outside the Python package, so use a git clone
-  (`pip install -e .`), not a built wheel.
-- Docs under `docs/` are written for the agents and the maintainer. Ids like `R123` in comments and commit
-  subjects are items on the maintainer's own board.
+`ab` 和 `brickyard` 是同一个命令，全部子命令见 `ab --help`。退出码：0 成功，2 用法或身份错误，3 冲突（CAS 认领失败），4 不存在或不允许。看板文件 `<project>/.planning/<family>/_board/board.jsonl` 每行一个事件，状态每次都从日志重新计算，`board.md` 是生成的视图。上游在 R11347 去掉了旧名兼容：不再读取 `~/.config/agentboard`、环境变量 `AGENTBOARD_REPO` 和 `import agentboard`。
 
-## Layout
-| Path | What |
+接上真正的 Claude Code（终端或 Claude 桌面版）的步骤见 [docs/setup-claude-code.md](docs/setup-claude-code.md)，内容与上游 README 的“试用”一节相同，另加交互会话的 hook：建看板、在 `task_plan.md` 里写工作线表、（可选）在项目的 `.claude/settings.json` 里加三条 hook 并在 `CLAUDE.md` 里指向规则，然后用 `python -m brickyard.daemon --family-dir <project>/.planning/<family> init-policy`、`tick --dry-run`、`run` 启动守护进程。`docs/` 中其余的英文文档来自上游：协作规则 `rules.md`，守护进程 `daemon.md`，控制面 `control.md`，计划格式 `plan.md`，交接 `handoff.md`，控制台 `ui.md`，接入新后端 `adapters.md`，上游的 VS Code 扩展 `vscode.md`，以及 `ingress.md`。
+
+## 目录
+
+| 路径 | 内容 |
 |---|---|
-| `src/brickyard/` | **core** — board (event log, CAS claims, leases), inbox, identity, CLI, daemon, console, resident supervisor (`resident.py`). No vendor names (enforced by a test). |
-| `docs/rules.md` | neutral coordination rules loaded by every adapter |
-| `adapters/<vendor>/` | runtime/injection/telemetry glue for one vendor |
-| `tests/` | zero-token tests: real CLI in subprocesses + scripted fake agents |
-| `metrics/` | measurement scripts (cross-session traffic per session-day) |
-| `tools/mcp-gateway/` | optional: one MCP server that fronts many, to keep tool lists short |
+| `src/brickyard/` | 核心：看板（事件日志、CAS 认领、租约）、收件箱、身份、命令行、守护进程、控制台、常驻 supervisor。代码里不出现厂商名，有测试检查 |
+| `adapters/claude_code/` | Claude Code 适配器：守护进程用的运行时和 hook、交互会话的 hook、免安装命令入口 `abx.py` |
+| `adapters/codex/` | Codex CLI 适配器 |
+| `adapters/deepseek/` | DeepSeek 适配器：用 `claude_code` 的运行时连接 DeepSeek |
+| `adapters/acp/` | ACP 适配器：驱动 Gemini CLI 等支持 Agent Client Protocol 的 CLI |
+| `desktop/` | 上游的桌面程序（Electron）：在单独的窗口里打开控制台，见 [docs/ui.md](docs/ui.md) |
+| `vscode/` | 上游的 VS Code 扩展（英文），见 [docs/vscode.md](docs/vscode.md)；本 fork 的版本在 `vscode` 分支 |
+| `docs/` | 文档 |
+| `tests/` | 测试和调试用的全部内容：pytest 测试（不花 token），测量脚本 `metrics/`，VS Code 扩展的测试 `vscode/` |
+| `tools/` | `mcp-gateway/`（可选组件：用一个 MCP 服务器代理多个，让会话的工具列表保持简短） |
 
-## CLI
-```
-python -m brickyard [--board DIR] [--as WORKLOAD] [--instance ID] <cmd>
-  init | whoami | post --to W [--kind request|decision|change|report|notice|incident] --title T [--body B] [--after R1,R2]
-  list [--mine] [--state live|open|claimed|done|cancelled|all] | show ID
-  claim ID [--lease 4h] | renew ID | release ID | done ID --fields-file F (the result as JSON, src/brickyard/result_schema.json) | cancel ID [--reason] | read ID
-  inbox [--peek] [--all]
-```
-Exit codes: 0 ok, 2 usage/identity, 3 conflict (lost CAS), 4 not found/not allowed.
-The installed commands `ab` (short name) and `brickyard` are the same CLI.
+## 限制
 
-## Developing brickyard while it runs your boards
-The maintainer works in a development repo and publishes this repo from it by hand (`ab publish`, family names
-and the license replaced on the way). The machine does not run the development checkout: it runs a separate
-*run copy*, a local clone of the development repo with its own venv (`pip install -e`), named in
-`~/.config/brickyard/config.toml`:
-```
-[release]
-path = "<dir>/brickyard-stable"
-python = "<dir>/brickyard-stable/.venv/Scripts/python.exe"
-```
-The run copy's checked-out branch tracks the development repo's `master` through a remote whose url is that
-repo's local path (`git clone <dev checkout> brickyard-stable`). With that section, every process brickyard
-starts itself (daemon restart, watchdog, console) uses the run copy, and a daemon started from another checkout
-hands over to it after its first tick. Each time the merge queue lands branches on the development `master`, the
-daemon fast-forwards the run copy to it in the same train (no network: it fetches from the local path) and
-reinstalls only when `pyproject.toml` changed; the daemon and console notice their loaded files changed and
-restart themselves. **Merged is live.** A run copy with local changes or commits of its own is not moved: the
-daemon posts a notice instead. If the run copy cannot start, the running daemon stays up and says so; without
-`[release]` everything runs from the checkout that started it.
+- 实际只在 Windows 11 上使用过。核心有 POSIX 分支，但守护进程、看门狗和常驻 supervisor 没有在 Linux 或 macOS 上运行过。
+- 看板、守护进程和合并队列在主机上。主人可在 Tailscale 私网内授权自己的设备，也可通过 Tailscale Funnel 公开协作入口供成员申请加入。成员可在自己的机器上运行执行器（`python -m brickyard.daemon executor --member`）。在主机上运行成员的任务和允许成员提交代码需要分别授权，两项默认关闭。设备与执行器各用自己的令牌，详见 [docs/ui.md](docs/ui.md)。
+- 上游作者日常使用的后端只有 Claude Code。Codex、DeepSeek 和 ACP 三个适配器主要用假 CLI 和本地假接口测试；DeepSeek 还没有用真实的 key 运行过，ACP 还没有在已登录的 Gemini CLI 上跑过完整回合。接入其他后端的方法见 [docs/adapters.md](docs/adapters.md)。
+- 没有发布到 PyPI。`adapters/` 和 `docs/rules.md` 在 Python 包之外，请用 git clone 加 `pip install -e .`。
+- `docs/` 中的英文文档来自上游，主要写给 agent 和维护者；`R123` 一类编号是上游作者看板上的条目。
 
-## Board format
-`<project>/.planning/<family>/_board/board.jsonl`, append-only, one event per line:
-```
-{"seq":12,"t":1763400131.2,"ts":"2026-11-17T11:22:11-06:00","op":"post","id":"R12","kind":"request","to":"scripts","from":"docs","title":"…","body":"…","after":[],"refs":[]}
-{"seq":13,…,"op":"claim","id":"R12","by":"scripts","instance":"3cb73573","lease_s":14400}
-{"seq":14,…,"op":"done","id":"R12","instance":"3cb73573","fields":{"conclusion":"scripts/sync.py fixed; restart the service","explain":"…","basis":[…]}}
-```
-A `done` event carries the result as `fields` (the JSON handed in with `--fields-file`); older events may
-carry a `result` string instead.
-`board.md` is a regenerated view. State is always recomputed from the log.
+## 测试
 
-## Tests
+先按“快速试用”执行 `pip install -e .[test]`。以下命令都在仓库根目录运行，PowerShell、cmd 和 bash 中写法相同。
+
+pytest 测试使用本机临时目录和模拟后端，无需调用模型。`--dist loadgroup` 让启动真实进程或占用端口的测试在同一个进程里依次运行；没有 pytest-xdist 时去掉 `-n auto --dist loadgroup`：
+
 ```
-python -m pytest tests -n auto        # the whole suite, no model calls; drop `-n auto` without pytest-xdist
-python -m pytest tests/test_board.py  # one file
+python -m pytest tests -n auto --dist loadgroup
 ```
 
-## Changelog
-See [`CHANGELOG.md`](CHANGELOG.md): one section per `ab publish` upload, or, while Cooperate pushes every merge,
-one section a day (the day's first merge train writes what landed since the last section); newest first.
+VS Code 扩展的测试需要 Node.js 22 或更高：
 
-## License
-Apache License 2.0, see `LICENSE`.
-
-## 试用：接上 Claude Code 的完整步骤（中文）
-
-**它怎么干活**：会话之间不互发消息，请求和结果都发到共享看板、按 workload 名字寄送。一轮 = 一张卡：
-一张卡起一个实例，实例手里没有卡了就被停掉（一卡一实例，没有一直开着的 worker）；
-某个 workload 积压独立的卡时并行多开实例；请求方标了 `--wait`，做事方完成后会叫醒它。
-分工：守护进程（daemon）决定该起谁、停谁，并管合并队列；执行进程（executor）在本机真正启动、叫醒、交接和停止实例。两者都是普通程序，不是模型。
-默认全自动：起实例、上下文到 15 万 token（rotate_at_tokens）时交接给新实例接着做同一张卡、扩缩、暂停/恢复都按你设的策略执行，只有超出策略的动作才问你。
-
-### 1. 安装
 ```
-git clone <this repo> brickyard            # 下文 <REPO> = 它的绝对路径
-pip install -e <REPO>[test]                 # Python ≥ 3.11，核心只用标准库
-```
-用 Gemini 时走 ACP 适配器（`adapters/acp`）：装好 Gemini CLI（`npm i -g @google/gemini-cli`）并用它自己登录一次；
-brickyard 不存凭据。已设 `AB_GEMINI_SA_FILE`（Vertex 服务账号）的，Gemini CLI 照样用它走 Vertex。
-
-### 2. 选一个项目和计划
-项目用 planning-with-files 的布局：家族顶层计划 `<project>/.planning/<family>/`，各工作线 `<project>/.planning/<family>--<workload>/`。
-```
-python -m brickyard --board <project>/.planning/<family>/_board init      # 建看板（只新建这个目录）
-```
-在 `<family>/task_plan.md` 里加一张规格表（reconcile 和守护进程都读它）：
-```
-## Workloads
-| Workload | Kind | Executor | Desired | Max | Owns | Notes |
-|---|---|---|---|---|---|---|
-| scripts | long | ai | running | 2 | scripts/ | 共享脚本 |
-| docs    | long | ai | running | 1 |  |  |
+cd vscode
+npm install
+npm test
 ```
 
-### 3. 不用给自己的会话装任何东西
-executor 启动的实例自带规则（启动 brief + 当下给出的 action rule）和 hook（只加在那个进程上，不动
-`~/.claude` 和项目的 settings）。你自己开的交互会话不接看板 hook、也没有单独的规则文件：要交给看板的事用
-`python "<REPO>/adapters/claude_code/abx.py" ab post …` 发出去，headless 实例做不了的步骤用 `/unblock` 一次做完。
+上游的 `tests/test_briefs.py::HeadlessMustTests::test_brief_stays_short` 会把临时目录的路径写进简报。临时目录（TEMP）的路径超过约 45 个字符时，简报超出长度上限，这个测试不通过，上游也一样；路径短时可以通过。
 
-### 4. 启动守护进程
-```
-python -m brickyard.daemon --family-dir <project>/.planning/<family> init-policy     # 写 ~/.config/brickyard/policy.json 模板（已有则不动），然后改
-python -m brickyard.daemon --family-dir <project>/.planning/<family> tick --dry-run   # 只打印它会做什么
-python -m brickyard.daemon --family-dir <project>/.planning/<family> run             # 一直运行；Ctrl-C 停
-```
-`run` 会自己把 executor 带起来，不用另外启动（策略 `owner_executor` 默认开；关掉或它没在跑时，由守护进程自己做这部分）。
+在 Python 3.11.3 上，`tests/test_console_ux.py::ConsoleRestartLiveTest::test_restart_a_real_console` 常在清理临时目录时报 `NotADirectoryError`，单独运行时更明显：控制台刚退出时 `console.log` 还会被占用一小会儿，3.11.3 的 `tempfile` 把这种情况报成这个错误，而测试只在 `PermissionError` 时重试。上游也一样；让重试也接住这个错误，测试就能通过。
 
-`init-policy` 写进去的默认运行时是 **resident**：每个实例是一个 `claude -p --input-format stream-json`
-进程，从起实例开着，到它手里的卡结束、实例被停为止（中间等子卡或等你回答时进程留着，回来接着同一个会话），由一个小 supervisor 托管，监听自己的 `127.0.0.1` 端口
-（默认 47200–47299，像每个实例一个 uvicorn worker）。executor 只往端口发回合、读 `/health`；
-守护进程、executor 或控制台重启不影响它们，重启后按 `_runtime/instances.json` 里记的端口和 pid 重新接上，不会重复启动；
-supervisor 或 claude 进程死了，实例记为 failed，再按原规则补一个新实例。
-权限默认 `acceptEdits` + 需要询问的一律拒绝，只放行看板命令（`abx.py` shim）；skill 和斜杠命令关掉。
-- 资源：每个开着的实例约 200–400 MB 内存（claude 进程，外加你设置里的 MCP 服务器）+ 约 30 MB（supervisor），
-  空闲时不调用模型、几乎不占 CPU；6 个实例约 1.5–4.5 GB。
-- 花费上限：当天预算用完后照旧不再发回合；但 resident 模式的进程没法按回合设 `--max-budget-usd`
-  （那是整个进程寿命的上限），需要的话设 `runtime.options.max_process_usd`。
-- 想回到“每回合一个 `claude -p --resume` 进程”：`policy.json` 里 `runtime.options.mode` 改成 `per_turn`。
-- 在终端里接着某个实例聊：先停掉它的进程（spec 里 Desired 改成 `paused` 等下一次 tick，或
-  `python -m brickyard.resident stop --port <端口>`），再 `cd <workdir> && claude --resume <实例 id>`。
-  同一个会话不要让两个进程同时开着。
+## 许可证
 
-### 5. 默认策略（`~/.config/brickyard/policy.json`，你设一次）
-所有计划共用这一个文件：顶层对所有计划生效，`families.<计划文件夹名>` 里写只给某个计划的设置。计划文件夹里不再有自己的 policy.json（R4805），有也不读。
-| 键 | `init-policy` 模板 | 7 个 workload 的建议值 | 含义 |
-|---|---|---|---|
-| `max_total` | 2 | 6 | 整个家族同时存在的实例 |
-| `max_concurrent_turns` | 2 | 3 | 同时在跑的回合（花额度的是回合） |
-| `usd_per_day` | 10 | 30 | 失控刹车；订阅下这个数是估算 |
-| `require_approval` | spend_over_budget, over_cap, irreversible, direction, install | 同左 | 这些动作永远先问你 |
-| `rotate_at_tokens` / `autostart_handoff` | 150000 / true | 150000 / true | 上下文到 15 万 token 提醒交接，交接后自动起新实例（不看模型窗口多大） |
-
-### 6. 看状态
-```
-python -m brickyard.control reconcile --family-dir <project>/.planning/<family>   # 生成 <family>/dashboard.md
-python -m brickyard.daemon --family-dir <project>/.planning/<family> status       # 实例（含 resident 端口）、花费、等你处理的、最近动作
-```
-`dashboard.md` 顶部"Waiting on you"就是要你批的；批：`python -m brickyard.daemon ... approve <id>`。
-
-### 7. 卸载 / 回滚
-1. 停守护进程（Ctrl-C），executor 约 10 分钟后自己退出。各实例的 claude 进程不随它们退出：先把 spec 里各 workload 的 Desired 改成 `paused`
-   再跑一次 `tick`（会先交接再停），或逐个 `python -m brickyard.resident stop --port <端口>`（端口见 `status`）。
-2. 不用删 hook 或规则文件：实例的 hook 只加在它自己的进程上，`~/.claude` 和项目的 settings、`CLAUDE.md` 都没被改过。
-3. 把 `<family>/_board` 改名（hook 立刻全部静默）；`_runtime/`、`decisions.jsonl` 留作记录。
-项目文件和计划文件本身不会被这些步骤改动。
+Apache License 2.0，见 `LICENSE`（上游在 R11347 由 MIT 改为 Apache-2.0）。

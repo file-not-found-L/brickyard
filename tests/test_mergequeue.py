@@ -1417,6 +1417,10 @@ class TestQueueTest(unittest.TestCase):
         # 'pytest' in the command makes it a test run; it prints whether its children see the turn as held
         self.cmd = [sys.executable, '-c', 'import os; print("held", os.environ.get("BRICKYARD_TEST_LOCK"))  # pytest']
 
+    def test_queue_wait_within_one_clock_tick(self):
+        self.assertIn('[test queue] waited 0', mergequeue._waited_line(0.0))
+        self.assertEqual(mergequeue._waited_line(None), '')
+
     def test_a_run_waits_for_the_one_holding_the_turn(self):
         import io
         import threading
