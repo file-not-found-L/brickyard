@@ -178,13 +178,13 @@ watch: [#Board.wait]
 
 @@ wait.count-deadline
 class: interface
-watch: [#Board.wait, #Board.resolve_expired_waits]
+watch: [#Board.wait, #plan_rechecks]
 
 --on count:… needs --deadline <dur> (e.g. 3d): if the data never adds up, a new card for a fresh instance concludes from what was counted
 
 @@ wait.merges-deadline
 class: interface
-watch: [#Board.wait, #Board.resolve_expired_waits]
+watch: [#Board.wait, #plan_rechecks]
 
 --on merges:<n> needs --deadline <dur> (e.g. 3d): merges can be rare, so without one the recheck can wait for weeks; at the deadline a new card concludes from what was counted (R2353)
 
