@@ -1953,54 +1953,54 @@ sha256:8b4d1f4b1ca041b9440ce650f2572f80fcd55b3621247f551aef0c75ca1275dc
 ========== flush plan=noplan cmds=long
 Flush: record your progress on the board (`ab note <id> --text "…"` on the items you hold).
 ========== rotate plan=noplan cmds=long why
-sha256:4338f244c7d6987350b921077c8d86934802ca237ce911b375c7aa62a671dd9b
+sha256:d51ae710a9824f406e32c56cbfe6b08b48350625393c822cf719c76406c8920d
 ========== rotate plan=noplan cmds=long braces
-sha256:a7a8cab840a81e5dd2b81ce2f1b3b72feecae9ef76b72328cc5bfd5a50e4b7aa
+sha256:f33cf1b497690f416f54751705433e67381d3e3114fb7216530792499fcb0155
 ========== flush plan=noplan cmds=bare
 sha256:089751e74d28b78f6d8ca50ebf17cc6732226726e19ee879608a70a565350ef4
 ========== rotate plan=noplan cmds=bare why
-sha256:2082599b60e8c731f6f5e7b658e26244512580ea23c478c7c1145523f8229e75
+sha256:e4e0cd760814903ca8492fc39afc923bfa6946eb0597a2e98b1b590fc3f6c1bc
 ========== rotate plan=noplan cmds=bare braces
-sha256:f17b81b045c796cdb96da670d582ce82df54db390d728e0340b86ac43c1b4865
+sha256:c6243b6c29896f97088b30ffe1622331e0bdd1844223b89b888a748ffc235e70
 ========== flush plan=know cmds=long
 Flush: new knowledge: record only what a later worker will need that the code and docs do not already say (`none` is a normal answer); for that, `python /code/abx.py ab plan knowledge near "<TMP>/know" <id> --text "<what you learned>"` lists the closest entries under `<TMP>/know/knowledge/`: merge into the one on the same point, else add one, and commit it; how to write one is shown when you first edit a file there (`python /code/abx.py ab plan knowledge rules "<TMP>/know"` prints it too): follow it; record your progress on the board (`ab note <id> --text "…"` on the items you hold).
 ========== rotate plan=know cmds=long why
-sha256:74cc3c9dfcaf5ac0e96af2533113c5705330f83c711e1157da178d8be4dffe06
+sha256:f5c7f70b0e7d998b34003f82582d95a2b6d69e0ba7759d559d7c01b1154ecc35
 ========== rotate plan=know cmds=long braces
-sha256:6eaa239bfa796b7028fd3171019c07cd4dfab4b2c575a816d5ceadf90b22238e
+sha256:f77a539588cf79e38418a133dad809519a3d8201860a7b2f580905af279fe306
 ========== flush plan=know cmds=bare
 Flush: new knowledge: record only what a later worker will need that the code and docs do not already say (`none` is a normal answer); for that, `ab plan knowledge near "<TMP>/know" <id> --text "<what you learned>"` lists the closest entries under `<TMP>/know/knowledge/`: merge into the one on the same point, else add one, and commit it; how to write one is shown when you first edit a file there (`ab plan knowledge rules "<TMP>/know"` prints it too): follow it; record your progress on the board (`ab note <id> --text "…"` on the items you hold).
 ========== rotate plan=know cmds=bare why
-sha256:a80e21250b28d6ce10ece26e31ddfb8a15ccf63a400f56bb755ad9493eb1a75c
+sha256:aac1c43ab969d61b13c9598bd3ad39bff47fdf232cc625cd0e6c52ac30802b97
 ========== rotate plan=know cmds=bare braces
-sha256:5537fa106f0f2675703e9b723033b567a48d7e928f93b02280095a4f6249ca58
+sha256:b6e4508c1da7b21e847ba260908c5d72d01b0711681ddb68903f393233c73a67
 ========== flush plan=flat cmds=long
 Flush: put new findings in findings.md (update the existing entry on the same point) and record your progress on the board (`ab note <id> --text "…"` on the items you hold).
 ========== rotate plan=flat cmds=long why
-sha256:4ec0a489210bb61a5cffe400c5a8d835c26b7515959669302dd98aad6d77d936
+sha256:622d39eb736b6d7812485e679dc59132b80814d07dc8d6d4b1bc49f5195cd8b3
 ========== rotate plan=flat cmds=long braces
-sha256:bbf01f1163083b7ce25e0fed00658481415367eeb8e6e972fa809fc1a2d3684b
+sha256:ea19e7d64defab65c4e7d264be0209f354ccbf28cb890934f625e187939f97ca
 ========== flush plan=flat cmds=bare
 sha256:19006501f637d0d065d9fc0f081ec58b8683659a21fdd76465fd9f944d111542
 ========== rotate plan=flat cmds=bare why
 [<NAME> daemon] Your context is due for rotation (item R7 is done). Rotate now (rolling replace): finish the atomic step you are on and start nothing new.
 1. Flush: put new findings in findings.md (update the existing entry on the same point) and record your progress on the board (`ab note <id> --text "…"` on the items you hold).
-2. Write the hand-off; it releases your claims for the successor: `hb --board "/b" --as wl write --plan-dir "<TMP>/flat" --doing "<what you were in the middle of>" --next "<the single next step>" --thread "<open thread>"` (one --thread per open thread). Your successor reads only the hand-off and the cards' one-line conclusions, not progress.md: put in a --thread whatever it must know that no card says (e.g. "the user has not confirmed the fix of R12; do not treat it as fixed").
+2. Write the hand-off; it releases your claims for the successor: `hb --board "/b" --as wl write --plan-dir "<TMP>/flat" --doing "<what you were in the middle of>" --next "<the single next step>" --thread "<open thread>"` (one --thread per open thread). Your successor reads only the hand-off and the cards you held (their fields and "Thread so far"), not progress.md: put in a --thread whatever it must know that no card says (e.g. "the user has not confirmed the fix of R12; do not treat it as fixed").
 3. End your turn. The daemon starts your successor once the hand-off exists. Do not start any session yourself.
 ========== rotate plan=flat cmds=bare braces
-sha256:81b1e4f19b89d23f28ca06286140a86f35a6452e31f01df2255821b62a39bf61
+sha256:e1437a7ab11e9afff3ceef74f53bd6a6253b805192bb6da542931a44bf7a58fc
 ========== flush plan=princ cmds=long
 sha256:88e9a81774c1edd834312cc2e5292b97b7a021ec1ebb0460fa0711a4db78e83a
 ========== rotate plan=princ cmds=long why
-sha256:1eedc92b2ded4526818c09283b834acee143f7759ba8ff129d0b58f0068c9087
+sha256:cee482822bb11c036e2eaaf83cf932c85bdc9eb80aceddcfc37d8900372a85b5
 ========== rotate plan=princ cmds=long braces
-sha256:eb48708678e87f007a8bc218198f9cb0dba3823151ce47bc4474bcf92d325169
+sha256:72d80fdbdcd21037ed98aef8397418e18589b4621e88ef73682cd2a9f4def3d4
 ========== flush plan=princ cmds=bare
 sha256:c5ea383e14ffcd66e38bc8946c51c37778699c3f90eda1a902a46ce53b03e249
 ========== rotate plan=princ cmds=bare why
-sha256:081331b593eea2e62ecffb09da646c777d649aed22b97ce28d5d30f17dff1310
+sha256:918531f71f133a319031627acb247857c77ced684ad801fe6724608d9a4527ad
 ========== rotate plan=princ cmds=bare braces
-sha256:f160a1e6041d4397db708dc51b78a2ecd02c35350a4b51b68074aec28e61e895
+sha256:c53dc09cf012571eaf08e8313fc1bd91985d747f277723501b54169d44c1b3f1
 ========== token plan=know board=yes workload='wl'
 [<NAME>] Checkpoint (R4440), said once: your context is at 155k tokens, past the 150k limit for one task (R299: a fresh instance is cheaper than carrying a large context). Look at what is left, then go on:
 1. Parts another worker could start now (another question, another code area)? Post each with `ab post --parent <your item> …` and keep only your part.

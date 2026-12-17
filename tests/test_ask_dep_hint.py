@@ -37,9 +37,11 @@ def test_unauthorized_asker_is_told_to_propose_a_change_as_a_checklist():   # R1
                      R202={'to': 'user', 'from': 'cse', 'state': 'open', 'kind': 'request', 'poster': 'c1',
                            'needs_changes': marked or None})
         return ask_dep_hint(items, 'R202', 'user', 'cse', 'which?', '', [])
-    assert "result's `checklist`" in hint(False)
-    assert 'checklist' not in hint(False, marked=True)   # already marked
-    assert 'checklist' not in hint(True)                 # the asker may change code already
+    assert 'proposed in the result' in hint(False)
+    assert 'proposed in the result' not in hint(False, marked=True)   # already marked
+    assert 'proposed in the result' not in hint(True)                 # the asker may change code already
+    for modify in (False, True):    # R18102: an answer without the tick: the change goes in the checklist, not in a new question
+        assert 'in your result\'s `checklist`, not in another question' in hint(modify)
 
 
 def test_task_naming_open_question_without_after_is_flagged():
