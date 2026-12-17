@@ -3,7 +3,7 @@
 A knowledge entry (`<family>/knowledge/<slug>.md`, R1351) names the object it is about in `anchor:` and, optionally,
 more paths in `watch:`, an `expires:` date and an `until: R<id>`. Where it was last checked (`ab plan knowledge
 stamp`, R2154; `as_of` below) and which cards changed it are read from git, not from the file (knowlog, R17953). At most every plan_knowledge_every seconds, and only when a repo HEAD, a
-knowledge/ file, the day or the review gate moved since the last pass (R10660, gate_key), reconcile checks each entry:
+knowledge/ file, the day, the review gate or this check's own code moved since the last pass (R10660, gate_key), reconcile checks each entry:
 
 stale when
     - the anchor's repo has commits on the anchor or watch paths since as_of (`git log <as_of>..HEAD -- <paths>`;
@@ -102,6 +102,22 @@ GIT_TIMEOUT = 20
 REASON_MAX = 160
 RULE_VERSION = 2        # part of the cache key: a cached reason from an older rule is recomputed (R1488)
 _SHA_RE = re.compile(r'^[0-9a-f]{7,40}$')
+
+
+def _code_sig():
+    """-> a hash of the check's own source, taken at import: which code this process runs (gate_key). The engine's
+    HEAD does not say it: a daemon still on the old code checks once more after the new code is checked out."""
+    h = hashlib.sha1()
+    for p in (__file__, knowlog.__file__, kn.__file__):
+        try:
+            with open(p, 'rb') as fh:
+                h.update(fh.read())
+        except OSError:
+            pass
+    return h.hexdigest()[:12]
+
+
+CODE = _code_sig()
 _RID_RE = re.compile(r'\bR\d+\b')
 _CODE_MARK_RE = re.compile(r'^\d+ commit\(s\) on ')     # a stale: written by code_reason (not expires/until)
 
@@ -819,13 +835,13 @@ def _look_models(family, repo_map, view, now, st):
 def gate_key(kd, kh, repo_map, today, gate, heads=None, mem=''):
     """R10660: what a staleness pass depends on, as one string; equal to the last pass's -> nothing to look at.
     heads: {repo key: HEAD} already read (None: read them here). mem (R13573): memreview.fingerprint (task_plan.md,
-    the configs, config.toml move no HEAD)."""
+    the configs, config.toml move no HEAD). CODE (R17953): new check code makes its first pass."""
     def head(root):
         rc, out = _git(['rev-parse', 'HEAD'], root) if root else (1, '')
         return out.strip() if rc == 0 else ''
     if heads is None:
         heads = {k: head(r) for k, r in repo_map.items()}
-    return '|'.join([today, str(gate or ''), entries_fingerprint(kd), head(kh), head(engine_root()), mem or '']
+    return '|'.join([today, str(gate or ''), entries_fingerprint(kd), head(kh), head(engine_root()), mem or '', CODE]
                     + [f'{k}={heads.get(k, "")}' for k in sorted(repo_map)])
 
 

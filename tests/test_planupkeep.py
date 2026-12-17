@@ -1296,6 +1296,19 @@ class KnowledgeStaleTests(Base):
         self.assertNotEqual(self.run_(T0 + self.DAY, **every), 'same')   # a new day (expires:, delete age)
         self.assertNotEqual(self.run_(T0 + self.DAY + 1, **{'plan_knowledge_every': 0}), 'same')   # 0: every time
 
+    def test_new_check_code_runs_after_an_old_process_passed_on_its_commit(self):
+        """R17953: the daemon still on the old code passes once more after the new code is checked out, so the engine
+        HEAD it stores is the new one; the restarted daemon (other check code) must still make its first pass."""
+        from unittest import mock
+        from brickyard.control import knowstale
+        every = {'plan_knowledge_every': 300}
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)
+        with mock.patch.object(knowstale, 'CODE', 'old', create=True):
+            self.assertEqual(self.run_(T0, **every), 'ok')
+            self.assertEqual(self.run_(T0 + 400, **every), 'same')
+        self.assertNotEqual(self.run_(T0 + 800, **every), 'same')
+        self.assertEqual(self.run_(T0 + 1200, **every), 'same')
+
     def test_user_entry_cross_checked_against_same_topic_code_entry(self):
         """R1491: a user:/env:/tool: entry never goes stale by a commit; a new code entry on its topic is put next
         to it in a review (even with nothing stale), once per pairing; a rewrite makes the pairing new again."""
