@@ -16,11 +16,17 @@ waited for the train (or was cancelled), so knowledge described code master did 
 - the main checkout has one writer, the daemon (this, reconcile, the push thread's merge with the cloud), so no
   new lock: `land` takes the repository's own base lock (knowledge.commit_lock) the push thread takes too. A merge
   that conflicts is undone and goes to the family as ONE knowledge-only card (no code permission) per card.
+- R17953: a branch begun before the header lost `evidence:` / `as_of:` brings those lines back, or conflicts with
+  their removal. land moves them into git first (_move_headers), and a conflict that is gone once the common
+  ancestor is read without them too is none (_merge_without_headers).
 """
 import os
+import shutil
+import tempfile
 
 from .. import knowcheck
 from .. import knowledge as kn
+from .. import knowlog
 from .. import plans
 from ..prompttext import texts
 from . import worktrees
@@ -135,6 +141,69 @@ def remove(repo, path, iid, run=worktrees.git):
     return worktrees.discard({'path': path, 'repo': repo, 'branch': kn.CARD_BRANCH + iid}, run)
 
 
+def _move_headers(plan_dir, repo, iid, run):
+    """R17953: the old header lines of the entries card `iid`'s branch changed go out of its files into the message
+    of one more commit on it. A check counts only when this card made it (its as_of is not the ancestor's: else an
+    old one would pass for new). -> (ok, output)."""
+    br = kn.CARD_BRANCH + iid
+    rc, base = run(['-C', repo, 'merge-base', 'HEAD', br])
+    if rc != 0:
+        return True, ''
+    base = base.strip()
+    rc, out = knowlog.git(repo, ['diff', '--name-only', '--no-renames', '--diff-filter=AM', base, br, '--',
+                                 kn.KNOWLEDGE_DIR])
+    rows, files, path = [], [], ''
+    for rel in out.splitlines() if rc == 0 else ():
+        rc, text = knowlog.git(repo, ['show', f'{br}:{rel}'])
+        if rc != 0 or not rel.endswith('.md') or knowlog.strip(text)[0] == text:
+            continue
+        path = path or ensure(plan_dir, iid, run)
+        p = os.path.join(path, *rel.split('/'))
+        with open(p, encoding='utf-8', newline='') as fh:
+            new, as_of, ids = knowlog.strip(fh.read())
+        with open(p, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(new)
+        rc, old = knowlog.git(repo, ['show', f'{base}:{rel}'])
+        rows.append((os.path.basename(rel), as_of if rc != 0 or knowlog.strip(old)[1] != as_of else '', ids))
+        files.append(rel)
+    subject = f'{iid}: old header lines moved into git (R17953)'     # not-prompt: a commit message
+    return knowlog.record(path, subject, rows, files) if rows else (True, '')
+
+
+def _merge_without_headers(repo, files, run):
+    """R17953: in the conflicting merge under way in `repo`, merge each conflicting entry again with the ancestor read
+    without its old header lines (main lost them; next to a changed line git calls that a conflict), with git
+    merge-file; an entry one side deleted and the other changed only by losing those lines is deleted. All clean: the
+    merge is committed -> True; any other conflict -> False, the caller undoes it."""
+    tmp = tempfile.mkdtemp(prefix='knowmerge-')
+    try:
+        for rel in files:
+            base, ours, theirs = (text if rc == 0 else None for rc, text in
+                                  (knowlog.git(repo, ['show', f':{k}:{rel}']) for k in (1, 2, 3)))
+            bare = knowlog.strip(base or '')[0]
+            if bare == (base or ''):
+                return False                # no old header: a conflict of the texts
+            if ours is None or theirs is None:
+                if knowlog.strip(ours or theirs or '')[0] != bare or run(['-C', repo, 'rm', '-q', '-f', '--', rel])[0]:
+                    return False
+                continue
+            paths = [os.path.join(tmp, x) for x in ('ours', 'base', 'theirs')]
+            # main's own old header, not moved into git yet, stays (then this merge conflicts as before)
+            for p, text in zip(paths, (ours, bare, knowlog.strip(theirs)[0])):
+                with open(p, 'w', encoding='utf-8', newline='') as fh:
+                    fh.write(text)
+            rc, text = knowlog.git(repo, ['merge-file', '-p'] + paths)
+            if rc != 0:
+                return False
+            with open(os.path.join(repo, *rel.split('/')), 'w', encoding='utf-8', newline='') as fh:
+                fh.write(text)
+            if run(['-C', repo, 'add', '--', rel])[0] != 0:
+                return False
+        return run(['-C', repo, 'commit', '-q', '--no-edit'])[0] == 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def land(plan_dir, iid, run=worktrees.git):
     """Merge card `iid`'s branch into the knowledge repository's checked-out branch, then remove its worktree and
     branch. -> {'status': 'landed'|'conflict'|'rejected'|'failed', 'files': [...], 'output': str}. R11968-3:
@@ -147,11 +216,17 @@ def land(plan_dir, iid, run=worktrees.git):
         ok, out = commit_left(path, iid, run)
         if not ok:
             return {'status': 'failed', 'files': [], 'output': f'commit in {path}: {out[-300:]}'}
+    ok, out = _move_headers(plan_dir, repo, iid, run)
+    if not ok:
+        return {'status': 'failed', 'files': [], 'output': f'old header lines of {br}: {out[-300:]}'}
     with kn.commit_lock(repo):
         rc, out = run(['-C', repo, 'merge', '--no-ff', '--no-edit', '-m', f'{iid}: knowledge of the card (R11131-1)',
                        br])
         if rc != 0:
             files = _conflicts(repo, run)
+            if files and _merge_without_headers(repo, files, run):
+                rc = 0
+        if rc != 0:
             run(['-C', repo, 'merge', '--abort'])
             refused = [l[len(knowcheck.MARK) + 2:] for l in out.splitlines() if l.startswith(knowcheck.MARK + ': ')]
             if not files and refused:

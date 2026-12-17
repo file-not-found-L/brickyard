@@ -6,7 +6,7 @@ import subprocess
 from brickyard import knowcheck
 from brickyard.daemon import knowtrees
 
-GOOD_ENTRY = '---\ntitle: {t}\nevidence: R1\nanchor: brickyard:src/{t}.py\n---\nbody\n'
+GOOD_ENTRY = '---\ntitle: {t}\nanchor: brickyard:src/{t}.py\n---\nbody\n'
 GOOD_SKILL = '---\nbrief: b\nwhen: w\ntrigger: PreToolUse Bash command git\n---\nbody\n'
 BAD_SKILL = '---\nbrief: b\nwhen: w\ntrigger: PreToolUse Bash command git\nbody without the closing line\n'
 
@@ -58,9 +58,9 @@ def test_main_checkout_refuses_a_skill_without_readable_front_matter(tmp_path):
 def test_card_worktree_refuses_a_bad_entry_and_an_untouched_old_one_blocks_nothing(tmp_path):
     plan, kr = _repo(tmp_path)
     h = knowtrees.ensure(plan, 'R1')
-    p = _commit(h, 'knowledge/new.md', '---\ntitle: New\n---\nno evidence, no anchor\n')
+    p = _commit(h, 'knowledge/new.md', '---\ntitle: New\n---\nno anchor\n')
     assert p.returncode != 0
-    assert 'knowledge/new.md: front matter has no evidence' in p.stderr and 'old.md' not in p.stderr
+    assert 'knowledge/new.md: no anchor' in p.stderr and 'old.md' not in p.stderr
     assert _commit(h, 'knowledge/new.md', GOOD_ENTRY.format(t='new')).returncode == 0
     p = _commit(h, 'knowledge/twin.md', GOOD_ENTRY.format(t='new').replace('title: new', 'title: other'))
     assert p.returncode != 0 and 'same anchor as new.md' in p.stderr

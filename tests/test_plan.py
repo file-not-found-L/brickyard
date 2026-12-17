@@ -19,16 +19,16 @@ def test_lint_flags_header_size_and_budget(tmp_path):
     k = tmp_path / 'knowledge'
     k.mkdir()
     (k / 'nohead.md').write_text('just text\n', encoding='utf-8')
-    (k / 'noev.md').write_text('---\ntitle: "a"\nevidence: ""\n---\nbody\n', encoding='utf-8')
-    (k / 'big.md').write_text('---\ntitle: big\nevidence: R9\n---\n' + 'x' * 7000, encoding='utf-8')
+    (k / 'noev.md').write_text('---\ntitle: ""\n---\nbody\n', encoding='utf-8')
+    (k / 'big.md').write_text('---\ntitle: big\n---\n' + 'x' * 7000, encoding='utf-8')
     (k / '_notes.md').write_text('skipped', encoding='utf-8')
     problems, total, count = pl.knowledge_lint(str(k))
     assert count == 3
     assert any(p.startswith('nohead.md: no front matter') for p in problems)
-    assert 'noev.md: front matter has no evidence' in problems
+    assert 'noev.md: front matter has no title' in problems
     assert not any(p.startswith('big.md: ') and 'B >' in p for p in problems)     # R13568: no size cap
     for i in range(11):     # R2137: no whole-dir cap: ~43KB of valid entries is not a problem
-        (k / f'f{i}.md').write_text(f'---\ntitle: "t{i}"\nevidence: "R{i}"\nanchor: tool:t{i}\nexpires: never\n---\n' + 'y' * 3900, encoding='utf-8')
+        (k / f'f{i}.md').write_text(f'---\ntitle: "t{i}"\nanchor: tool:t{i}\nexpires: never\n---\n' + 'y' * 3900, encoding='utf-8')
     problems, total, _ = pl.knowledge_lint(str(k))
     assert total > 40 * 1024
     assert not any(p.startswith('knowledge/') or p.startswith('f') for p in problems)
@@ -41,8 +41,8 @@ def test_lint_flags_header_size_and_budget(tmp_path):
 def test_lint_duplicate_title_and_quoted_values(tmp_path):
     k = tmp_path / 'knowledge'
     k.mkdir()
-    (k / 'a.md').write_text('---\ntitle: "x: \\"q\\""\nevidence: R1\nanchor: tool:a\nexpires: never\n---\n', encoding='utf-8')
-    (k / 'b.md').write_text("---\ntitle: 'x: \"q\"'\nevidence: R2\nanchor: tool:b\nexpires: never\n---\n", encoding='utf-8')
+    (k / 'a.md').write_text('---\ntitle: "x: \\"q\\""\nanchor: tool:a\nexpires: never\n---\n', encoding='utf-8')
+    (k / 'b.md').write_text("---\ntitle: 'x: \"q\"'\nanchor: tool:b\nexpires: never\n---\n", encoding='utf-8')
     assert pl.front_matter((k / 'a.md').read_text(encoding='utf-8'))['title'] == 'x: "q"'
     assert pl.knowledge_lint(str(k))[0] == ['b.md: same title as a.md']
 
@@ -50,7 +50,7 @@ def test_lint_duplicate_title_and_quoted_values(tmp_path):
 def test_lint_knowledge_cli_exit_codes(tmp_path, capsys):
     k = tmp_path / 'knowledge'
     k.mkdir()
-    (k / 'ok.md').write_text('---\ntitle: "ok: colon"\nevidence: "R1"\nanchor: tool:git\nexpires: never\n---\nbody\n',
+    (k / 'ok.md').write_text('---\ntitle: "ok: colon"\nanchor: tool:git\nexpires: never\n---\nbody\n',
                              encoding='utf-8')
     assert cli.main(['plan', 'lint', '--knowledge', str(k)]) == 0
     (k / 'bad.md').write_text('no header', encoding='utf-8')
@@ -65,7 +65,7 @@ def _knowledge_plan(tmp_path, daemon=False, bad=True):
     (tmp_path / 'findings.md').write_text('# Findings\n### Old entry\n- Evidence: R1\n', encoding='utf-8')
     k = tmp_path / 'knowledge'
     k.mkdir()
-    (k / 'good.md').write_text('---\ntitle: good\nevidence: R1\nanchor: tool:git\nexpires: never\n---\n', encoding='utf-8')
+    (k / 'good.md').write_text('---\ntitle: good\nanchor: tool:git\nexpires: never\n---\n', encoding='utf-8')
     if bad:
         (k / 'bad.md').write_text('no header', encoding='utf-8')
     return str(tmp_path)
@@ -192,7 +192,7 @@ def _family(tmp_path, name='fam'):
         f'| user | long | human | running |\n| {name} | long | ai | running |\n## Phases\n', encoding='utf-8')
     k = d / 'knowledge'
     k.mkdir()
-    (k / 'one.md').write_text('---\ntitle: one\nevidence: R1\n---\nbody\n', encoding='utf-8')
+    (k / 'one.md').write_text('---\ntitle: one\n---\nbody\n', encoding='utf-8')
     (d / '_board').mkdir()
     return d
 
@@ -240,7 +240,7 @@ def test_reflect_is_on_without_policy(tmp_path, capsys):
     assert '{' not in it['body'].replace('{plan}', '')
 
 
-# ---------------------------------------------------------------- R2154: anchor / watch / expires / as_of
+# ---------------------------------------------------------------- R2154: anchor / watch / expires
 
 
 def _entry(k, name, **fm):
@@ -251,9 +251,9 @@ def _entry(k, name, **fm):
 def test_lint_anchor_unique_watch_may_overlap(tmp_path):
     k = tmp_path / 'knowledge'
     k.mkdir()
-    _entry(k, 'a.md', title='a', evidence='R1', anchor='brickyard:src/brickyard/ui/', watch='[brickyard:src/x.py]')
-    _entry(k, 'b.md', title='b', evidence='R2', anchor=r'Brickyard:src\brickyard\ui',watch='brickyard:src/x.py')
-    _entry(k, 'c.md', title='c', evidence='R3', anchor='brickyard:src/brickyard/plan.py',
+    _entry(k, 'a.md', title='a', anchor='brickyard:src/brickyard/ui/', watch='[brickyard:src/x.py]')
+    _entry(k, 'b.md', title='b', anchor=r'Brickyard:src\brickyard\ui',watch='brickyard:src/x.py')
+    _entry(k, 'c.md', title='c', anchor='brickyard:src/brickyard/plan.py',
            watch='\n  - brickyard:src/x.py\n  - brickyard:src/brickyard/ui/')
     problems = pl.knowledge_lint(str(k))[0]
     assert len(problems) == 1 and problems[0].startswith('b.md: same anchor as a.md')
@@ -264,12 +264,12 @@ def test_lint_anchor_unique_watch_may_overlap(tmp_path):
 def test_lint_non_code_anchor_needs_expires_and_missing_anchor_is_a_problem(tmp_path, capsys):
     k = tmp_path / 'knowledge'
     k.mkdir()
-    _entry(k, 'u.md', title='u', evidence='R1', anchor='user:habits')
-    _entry(k, 'e.md', title='e', evidence='R1', anchor='env:windows', expires='never', as_of='2026-11-19')
-    _entry(k, 'd.md', title='d', evidence='R1', anchor='env:python', expires='soon')
-    _entry(k, 'old.md', title='old', evidence='R1', anchor='env:shell', expires='2000-01-01', as_of='x')
-    _entry(k, 'bad.md', title='bad', evidence='R1', anchor='nocolon')
-    _entry(k, 'none.md', title='no anchor here', evidence='R1')
+    _entry(k, 'u.md', title='u', anchor='user:habits')
+    _entry(k, 'e.md', title='e', anchor='env:windows', expires='never')
+    _entry(k, 'd.md', title='d', anchor='env:python', expires='soon')
+    _entry(k, 'old.md', title='old', anchor='env:shell', expires='2000-01-01')
+    _entry(k, 'bad.md', title='bad', anchor='nocolon')
+    _entry(k, 'none.md', title='no anchor here')
     problems = pl.knowledge_lint(str(k))[0]
     assert any(p.startswith('u.md: user: anchor needs expires') for p in problems)
     assert any(p.startswith('d.md: expires "soon"') for p in problems)
@@ -278,9 +278,9 @@ def test_lint_non_code_anchor_needs_expires_and_missing_anchor_is_a_problem(tmp_
     assert not any(p.startswith(('e.md', 'old.md')) for p in problems)
     w = pl.knowledge_warnings(str(k))
     assert not any(x.startswith('none.md') for x in w)                  # reported once, as a problem
-    assert any(x.startswith('u.md: no as_of') for x in w)
+    assert any(x.startswith('u.md: never checked') for x in w)
     assert any(x.startswith('old.md: expired 2000-01-01') for x in w)
-    assert not any(x.startswith('e.md') for x in w)
+    assert [x for x in w if x.startswith('e.md')] == [x for x in w if x.startswith('e.md: never checked')]
     assert cli.main(['plan', 'lint', '--knowledge', str(k)]) == 1
     assert 'none.md: no anchor' in capsys.readouterr().out
 
@@ -289,12 +289,12 @@ def test_lint_tool_anchor_needs_watch_or_expires_and_watch_needs_repo(tmp_path):
     """R6640: a tool: entry with neither, or a watch without `<repo>:`, is never marked stale."""
     k = tmp_path / 'knowledge'
     k.mkdir()
-    _entry(k, 't.md', title='t', evidence='R1', anchor='tool:ab')
-    _entry(k, 'tw.md', title='tw', evidence='R1', anchor='tool:git', watch='[brickyard:src/x.py]')
-    _entry(k, 'te.md', title='te', evidence='R1', anchor='tool:npm', expires='never')
-    _entry(k, 'np.md', title='np', evidence='R1', anchor='brickyard:src/y.py', watch='[src/z.py, brickyard:a.py]')
-    _entry(k, 'op.md', title='op', evidence='R1', anchor='脚本:kill.py', watch='[combat.py]')
-    _entry(k, 'tp.md', title='tp', evidence='R1', anchor='tool:radar', watch='[radar/a.md]')
+    _entry(k, 't.md', title='t', anchor='tool:ab')
+    _entry(k, 'tw.md', title='tw', anchor='tool:git', watch='[brickyard:src/x.py]')
+    _entry(k, 'te.md', title='te', anchor='tool:npm', expires='never')
+    _entry(k, 'np.md', title='np', anchor='brickyard:src/y.py', watch='[src/z.py, brickyard:a.py]')
+    _entry(k, 'op.md', title='op', anchor='脚本:kill.py', watch='[combat.py]')
+    _entry(k, 'tp.md', title='tp', anchor='tool:radar', watch='[radar/a.md]')
     problems = pl.knowledge_lint(str(k))[0]
     assert [p for p in problems if p.startswith(('op.md', 'tp.md'))] == [     # R7144: hint uses the entry's own repo
         'op.md: watch "combat.py" has no <repo>: prefix (e.g. 脚本:combat.py): without it the staleness check ignores it',
@@ -314,13 +314,18 @@ def _anchored_plan(tmp_path):
     plan = tmp_path / 'plan'
     k = plan / 'knowledge'
     k.mkdir(parents=True)
+    git = lambda *x: subprocess.run(['git', '-C', str(plan), *x], check=True)      # noqa: E731
+    git('init', '-q')
+    git('config', 'user.email', 't@t')
+    git('config', 'user.name', 't')
+    git('commit', '-q', '--allow-empty', '-m', 'init')
     from polfile import write_policy
     write_policy(str(plan), {'worktrees': {'w': {'repo': repo.as_posix()}},
                              'code_repos': {'other': (tmp_path / 'o').as_posix()}})
-    _entry(k, 'ui.md', title='ui notes', evidence='R1', anchor='brickyard:src/brickyard/ui/')
-    _entry(k, 'plan.md', title='plan notes', evidence='R1', anchor='brickyard:src/brickyard/plan.py',
+    _entry(k, 'ui.md', title='ui notes', anchor='brickyard:src/brickyard/ui/')
+    _entry(k, 'plan.md', title='plan notes', anchor='brickyard:src/brickyard/plan.py',
            watch='[brickyard:src/brickyard/knowledge.py]')
-    _entry(k, 'cc.md', title='cc', evidence='R1', anchor='tool:claude-code', expires='never')
+    _entry(k, 'cc.md', title='cc', anchor='tool:claude-code', expires='never')
     return repo, plan
 
 
@@ -333,9 +338,9 @@ def test_lint_warns_on_anchor_repo_names_nothing_maps(tmp_path):
     # R14004: a card's knowledge worktree lies outside the plan dir: the mapping comes from plan_dir, not kdir/..
     kwt = tmp_path / 'elsewhere' / 'kwt' / 'R1' / 'knowledge'
     kwt.mkdir(parents=True)
-    _entry(kwt, 'ui.md', title='ui notes', evidence='R1', anchor='brickyard:src/brickyard/ui/')
+    _entry(kwt, 'ui.md', title='ui notes', anchor='brickyard:src/brickyard/ui/')
     assert [x for x in pl.knowledge_warnings(str(kwt), str(plan)) if 'which no worktree' in x] == []
-    _entry(k, 'typo.md', title='typo', evidence='R1', anchor='repo:adapters/x.py', watch='[Other:y.py, nope:z.py]')
+    _entry(k, 'typo.md', title='typo', anchor='repo:adapters/x.py', watch='[Other:y.py, nope:z.py]')
     w = unm()
     assert len(w) == 2 and w[0].startswith('anchors name repo "nope"') and w[1].startswith('anchors name repo "repo"')
     assert w[1].endswith('(typo.md)')
@@ -354,7 +359,7 @@ def test_knowledge_find_dir_anchor_covers_files_and_paths_map_to_repos(tmp_path)
     assert hit('tool:claude-code') == ['cc.md']
     assert hit('src/other.py') == []
     # R576: a `watch:` path without its repo is a path in any code repo; it used to cover every kind-less target
-    _entry(plan / 'knowledge', 'bare.md', title='bare watch', evidence='R1', anchor='brickyard:src/brickyard/codemap.py',
+    _entry(plan / 'knowledge', 'bare.md', title='bare watch', anchor='brickyard:src/brickyard/codemap.py',
            watch='[src/brickyard/cli.py]')
     assert hit('src/other.py') == [] and hit('done/wait') == [] and hit('tool:claude-code') == ['cc.md']
     assert hit('src/brickyard/cli.py') == ['bare.md'] and hit('brickyard:src/brickyard/cli.py') == ['bare.md']
@@ -370,8 +375,8 @@ def test_fragment_anchors_are_found_by_file_and_any_number_on_one_file(tmp_path)
     repo, plan = _anchored_plan(tmp_path)
     k = plan / 'knowledge'
     for s in ('Snapshot', 'monitors', 'settings', 'deliver', 'tick'):
-        _entry(k, f'v-{s}.md', title=f'v {s}', evidence='R1', anchor=f'brickyard:src/brickyard/daemon/core.py#{s}')
-    _entry(k, 'v-colon.md', title='v colon', evidence='R1', anchor='brickyard:src/brickyard/daemon/core.py:orphan')
+        _entry(k, f'v-{s}.md', title=f'v {s}', anchor=f'brickyard:src/brickyard/daemon/core.py#{s}')
+    _entry(k, 'v-colon.md', title='v colon', anchor='brickyard:src/brickyard/daemon/core.py:orphan')
     hit = lambda t: sorted(n for n, *_ in pl.find_entries(str(plan), t))
     four = ['v-Snapshot.md', 'v-colon.md', 'v-deliver.md', 'v-monitors.md', 'v-settings.md', 'v-tick.md']
     assert hit('brickyard:src/brickyard/daemon/core.py') == four
@@ -382,7 +387,7 @@ def test_fragment_anchors_are_found_by_file_and_any_number_on_one_file(tmp_path)
     assert hit('brickyard:src/brickyard/plan.py') == ['plan.md']
     assert pl.knowledge_lint(str(k))[0] == []                                 # distinct fragments: no duplicate
     assert not [x for x in pl.knowledge_warnings(str(k)) if 'entries on' in x]     # 6 on one file: no warning
-    _entry(k, 'z-dup.md', title='dup', evidence='R1', anchor='Brickyard:src/brickyard/daemon/core.py#snapshot')
+    _entry(k, 'z-dup.md', title='dup', anchor='Brickyard:src/brickyard/daemon/core.py#snapshot')
     assert pl.knowledge_lint(str(k))[0][0].startswith('z-dup.md: same anchor as v-Snapshot.md')
 
 
@@ -392,17 +397,17 @@ def test_entries_shaped_as_a_history_warn_before_stale_ones_and_size_never_count
     from brickyard import knowledge as kn
     k = tmp_path / 'knowledge'
     k.mkdir()
-    fm = '---\ntitle: %s\nevidence: R1\nanchor: tool:%s\nas_of: 1\nexpires: never\n%s---\n'
+    fm = '---\ntitle: %s\nanchor: tool:%s\nexpires: never\n%s---\n'
     (k / 'a-stale.md').write_text(fm % ('s', 's', '') + 'R1 is cited mid-line only.\n', encoding='utf-8')
     kn.write_marks(str(tmp_path), {'stale': {'a-stale.md': {'why': '1 commit(s)', 'since': '2026-11-21',
-                                                            'as_of': '1'}}, 'stamp': {}})   # R11095-3: runtime
+                                                            'as_of': ''}}, 'stamp': {}})   # R11095-3: runtime
     (k / 'log.md').write_text(fm % ('l', 'l', '') + 'Now it is x.\nR12: was y.\n- R13/R14: then z.\n'
                               '2026-11-21 measured 1.7 s.\nSee R15 for more.\n', encoding='utf-8')
     (k / 'full.md').write_text(fm % ('f', 'f', '') + 'x' * 20000, encoding='utf-8')
     (k / 'ok.md').write_text(fm % ('o', 'o', '') + 'R1: one led line is provenance.\nR2: two are fine.\n',
                              encoding='utf-8')
     assert kn.history_lines((k / 'log.md').read_text(encoding='utf-8')) == 3
-    w = pl.knowledge_warnings(str(k), str(tmp_path))
+    w = [x for x in pl.knowledge_warnings(str(k), str(tmp_path)) if 'never checked' not in x]
     assert w[0].startswith('log.md: 3 lines start with an R id or a date')
     assert w[1].startswith('a-stale.md: stale')                          # shape warnings come first
     assert not any(x.startswith(('ok.md', 'full.md')) for x in w) and len(w) == 2
@@ -416,14 +421,23 @@ def test_knowledge_cli_find_and_stamp(tmp_path, capsys, monkeypatch):
     assert 'knowledge/ui.md' in out and 'ui notes' in out and 'plan.md' not in out
     monkeypatch.setattr(pl, '_stamp_value', lambda anchor, repo_map, run=None: 'abc1234' if anchor.startswith(
         'brickyard') else '1.0 (tool)')
-    assert cli.main(['plan', 'knowledge', 'stamp', str(plan)]) == 0      # all anchored entries without as_of
+    from brickyard import knowledge as kn
+    k = plan / 'knowledge'
+    before = {p.name: p.read_bytes() for p in k.glob('*.md')}
+    assert cli.main(['plan', 'knowledge', 'stamp', str(plan)]) == 0      # all anchored entries never checked
     for n, v in (('ui.md', 'abc1234'), ('plan.md', 'abc1234'), ('cc.md', '1.0 (tool)')):
-        assert pl.front_matter((plan / 'knowledge' / n).read_text(encoding='utf-8'))['as_of'] == v
-    assert not any('no as_of' in w for w in pl.knowledge_warnings(str(plan / 'knowledge')))
+        assert kn.checks(str(k))[n]['as_of'] == v
+    assert not any('never checked' in w for w in pl.knowledge_warnings(str(plan / 'knowledge')))
     monkeypatch.setattr(pl, '_stamp_value', lambda anchor, repo_map, run=None: 'def5678')
     assert cli.main(['plan', 'knowledge', 'stamp', str(plan), 'knowledge/ui.md']) == 0   # explicit: restamped
-    txt = (plan / 'knowledge' / 'ui.md').read_text(encoding='utf-8')
-    assert txt.count('as_of') == 1 and 'as_of: def5678' in txt
+    assert kn.checks(str(k))['ui.md']['as_of'] == 'def5678' and kn.checks(str(k))['plan.md']['as_of'] == 'abc1234'
+    assert {p.name: p.read_bytes() for p in k.glob('*.md')} == before    # R17953: a check changes no file
+    _entry(k, 'old.md', title='old', evidence='R5', anchor='tool:x', expires='never', as_of='1')
+    assert any(w == 'old.md: evidence: / as_of: in the header: delete the line, git has it (who changed the entry: its '
+               'commits; the last check: `ab plan knowledge stamp`)' for w in pl.knowledge_warnings(str(k)))
+    assert cli.main(['plan', 'knowledge', 'stamp', str(plan), 'old']) == 0
+    assert not {'evidence', 'as_of'} & set(pl.front_matter((k / 'old.md').read_text(encoding='utf-8')))
+    assert kn.checks(str(k))['old.md']['ids'] == ['R5']
 
 
 def test_no_archive_layer(tmp_path, capsys):
@@ -433,7 +447,7 @@ def test_no_archive_layer(tmp_path, capsys):
     _repo, plan = _anchored_plan(tmp_path)
     ad = plan / 'knowledge' / 'archive'
     ad.mkdir()
-    _entry(ad, 'gone.md', title='job path removed', evidence='R1', anchor='brickyard:src/brickyard/ui/app.js')
+    _entry(ad, 'gone.md', title='job path removed', anchor='brickyard:src/brickyard/ui/app.js')
     assert {n for n, *_ in pl.find_entries(str(plan), 'brickyard:src/brickyard/ui/app.js')} == {'ui.md'}
     assert 'gone.md' not in {e['name'] for e in knowhints.load(str(plan))}
     assert not {'gone', 'job path removed'} & kn.names(str(plan))
@@ -485,7 +499,7 @@ def test_write_rules_and_pointer(tmp_path, capsys, monkeypatch):
     assert f'`ab plan knowledge near "{d}" <id> --text' in p and f'`ab plan knowledge rules "{d}"`' in p
     assert '`none` is a normal answer' in p     # R6636: none is normal, merge before adding
     r = kn.write_rules(d, 'ab plan lint')
-    for s in ('Updating = rewriting', 'only adds lines', 'inside a sentence', '`evidence:`', 'expires',
+    for s in ('Updating = rewriting', 'only adds lines', 'inside a sentence', 'No `evidence:` and no `as_of:` line', 'expires',
               f'ab plan knowledge stamp "{d}" knowledge/<file>', f'`ab plan lint "{d}"` until clean',
               f'ab plan knowledge commit "{d}" -m "R<id>: <what>" knowledge/<file>', 'No length or count limit', 'its own `repo:path#symbol` entry',
               'code_repos', 'auto-commits', 'never checked', '`file:<path>`'):   # R1218: anchor/staleness rules

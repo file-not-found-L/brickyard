@@ -1,13 +1,15 @@
 """Where a plan family keeps its knowledge (R1027 / R1351).
 
 A plan dir with a `knowledge/` subdirectory keeps one file per entry: `knowledge/<slug>.md` with a front-matter
-header (`title:`, `evidence:`, ...), committed to the plan's git repo after the plan lint passes. A plan dir
+header (`title:`, `anchor:`, ...), committed to the plan's git repo after the plan lint passes. A plan dir
 without it keeps the older single `findings.md` with `###` entries. Only plans that already have `knowledge/`
 use the new rules (R1125 Q3=A); everything else behaves as before.
 """
 import json
 import os
 import re
+
+from . import knowlog
 
 KNOWLEDGE_DIR = 'knowledge'
 FINDINGS = 'findings.md'
@@ -152,22 +154,32 @@ def entry_title(path):
     return _unquote(m.group(1)) if m else ''
 
 
-_AS_OF_RE = re.compile(r'^as_of\s*:\s*(.*?)\s*$', re.M)
+def checks(kdir):
+    """R17953 -> who changed each entry of `kdir` and where it was last checked, from git (knowlog.read)."""
+    return knowlog.read(os.path.dirname(os.path.abspath(kdir))) if kdir else {}
 
 
-def entry_as_of(path):
-    """-> the front-matter `as_of:` of a knowledge file, or ''."""
-    m = _AS_OF_RE.search(_header(path))
-    return _unquote(m.group(1)) if m else ''
+def recorded(fm, name, log):
+    """R17953 -> a copy of the entry's front matter with what git knows about it (log: checks()): `as_of` = its last
+    check, `cites` = the R ids that changed it. A header that still has the old lines (reconcile has not moved them
+    yet): its evidence's ids count too, its as_of only without a recorded check."""
+    rec = log.get(name) or {}
+    out = {k: v for k, v in fm.items() if k not in knowlog.OLD_KEYS}
+    s = lambda k: fm[k].strip() if isinstance(fm.get(k), str) else ''    # noqa: E731
+    as_of = rec.get('as_of') or s('as_of')
+    if as_of:
+        out['as_of'] = as_of
+    out['cites'] = ' '.join(dict.fromkeys(list(rec.get('ids') or ()) + re.findall(r'\bR\d+\b', s('evidence'))))
+    return out
 
 
 # R11095-3: what reconcile computes about an entry (stale and why, since when; the as_of it re-stamped to) is
 # runtime state, not knowledge: it lives in <plan>/_runtime/knowledge-marks.json, never in the entry file, so the
 # staleness pass makes no knowledge commit (168 of 285 knowledge-only master commits since 12-06 were such marks).
-#   {"stale": {"<file>.md": {"why", "since": YYYY-MM-DD, "as_of": the file's as_of when marked}},
-#    "stamp": {"<file>.md": {"from": the file's as_of, "to": the as_of reconcile re-stamped it to}}}
-# Both hold only while the file's own as_of is the one they were made against: `ab plan knowledge stamp` writes a
-# new as_of into the file, which ends them without touching this file (no race with the daemon's write).
+#   {"stale": {"<file>.md": {"why", "since": YYYY-MM-DD, "as_of": the recorded check when marked}},
+#    "stamp": {"<file>.md": {"from": the recorded check, "to": the as_of reconcile re-stamped it to}}}
+# Both hold only while the entry's last recorded check (knowlog) is the one they were made against: `ab plan
+# knowledge stamp` records a new one, which ends them without touching this file (no race with the daemon's write).
 MARKS_FILE = 'knowledge-marks.json'
 
 
@@ -196,15 +208,15 @@ def write_marks(plan_dir, marks):
 
 
 def stale_mark(marks, name, file_as_of):
-    """-> the entry's stale mark {'why', 'since', 'as_of'} while it still holds (the file's as_of unchanged), else
-    None."""
+    """-> the entry's stale mark {'why', 'since', 'as_of'} while it still holds (file_as_of, its last recorded check,
+    unchanged), else None."""
     m = (marks.get('stale') or {}).get(name)
     return m if isinstance(m, dict) and m.get('why') and (m.get('as_of') or '') == (file_as_of or '') else None
 
 
 def effective_as_of(marks, name, file_as_of):
-    """-> the as_of the staleness check counts from: reconcile's re-stamp while the file's as_of is the one it
-    re-stamped, else the file's own."""
+    """-> the as_of the staleness check counts from: reconcile's re-stamp while the last recorded check is the
+    one it re-stamped, else that check."""
     s = (marks.get('stamp') or {}).get(name)
     if isinstance(s, dict) and s.get('to') and (s.get('from') or '') == (file_as_of or ''):
         return s['to']
@@ -212,7 +224,7 @@ def effective_as_of(marks, name, file_as_of):
 
 
 def with_marks(fm, name, marks):
-    """-> a copy of the entry's front matter as the staleness rules see it: as_of = effective_as_of, plus `stale` /
+    """-> a copy of the entry's front matter (with what git knows: recorded) as the staleness rules see it: as_of = effective_as_of, plus `stale` /
     `stale_since` from a mark that still holds."""
     raw = fm.get('as_of') if isinstance(fm.get('as_of'), str) else ''
     out = {k: v for k, v in fm.items() if k not in ('stale', 'stale_since')}
@@ -231,8 +243,31 @@ def stale_names(plan_dir):
     marks = read_marks(plan_dir)
     if not kd or not marks['stale']:
         return set()
-    return {n for n in marks['stale'] if os.path.isfile(os.path.join(kd, n))
-            and stale_mark(marks, n, entry_as_of(os.path.join(kd, n)))}
+    return holding(marks, kd, marks['stale'])
+
+
+def holding(marks, kdir, names):
+    """-> the ones of `names` (files in kdir) whose stale mark still holds."""
+    names, log = [n for n in names if n in (marks.get('stale') or {})], None
+    out = set()
+    for n in names:
+        fm = _front(os.path.join(kdir, n))
+        if fm is None:
+            continue
+        log = checks(kdir) if log is None else log
+        if stale_mark(marks, n, recorded(fm, n, log).get('as_of')):
+            out.add(n)
+    return out
+
+
+def _front(path):
+    """-> an entry file's front matter ({} without one), None when it cannot be read."""
+    from .frontmatter import front_matter
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            return front_matter(fh.read()) or {}
+    except OSError:
+        return None
 
 
 def names(plan_dir):
@@ -297,8 +332,8 @@ def size(plan_dir):
 # ---------------------------------------------------------------- anchors (R2132 / R2137 / R2154)
 # Every entry names the one object it is about in `anchor:` (unique across the dir; `<path>#<symbol>` names a part
 # of a file: unique with the fragment, found and aged by the file, R442), optionally more paths it
-# depends on in `watch:` (may overlap), and `as_of:` (the anchor repo's HEAD, a tool version or a date) which
-# `ab plan knowledge stamp` fills in. Code anchors are `<repo>:<path>` (a directory anchor ends in '/' or not, it
+# depends on in `watch:` (may overlap). Its as_of (the anchor repo's HEAD, a tool version or a date) is not in the
+# file: `ab plan knowledge stamp` records it as a commit (knowlog, R17953). Code anchors are `<repo>:<path>` (a directory anchor ends in '/' or not, it
 # covers everything under it); the repo name maps to a checkout via policy.json (`code_repos`, else the basename of
 # each `worktrees.*.repo`). `user:` / `env:` anchors have no code to go stale with, so they need `expires:`
 # (YYYY-MM-DD or `never`).
@@ -333,7 +368,7 @@ def norm_anchor(a):
 
 
 _FRAGMENT_RE = re.compile(r'[#:][^/]*$')
-# R474: an entry says what holds now; what it replaced goes (git log keeps it), the R ids go to `evidence:`.
+# R474: an entry says what holds now; what it replaced goes, the R ids too (git log keeps them).
 HISTORY_LINES_MAX = 2                   # more body lines led by an R id / a date -> lint warning: reads as a log
 _HISTORY_LINE_RE = re.compile(r'^\s*(?:[-*]\s+)?(?:R\d+\b|\d{4}-\d{2}-\d{2}\b)')
 

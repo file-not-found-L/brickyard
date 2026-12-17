@@ -231,7 +231,7 @@ def test_merge_the_repository_check_refuses_is_undone_and_names_the_problem(tmp_
     _write(h, 'bad.md', 'no front matter, left uncommitted\n')     # commit_left skips the check: the merge has it
     res = knowtrees.land(plan, 'R10')
     assert res['status'] == 'rejected', res
-    assert res['files'] == ['knowledge/bad.md: no front matter (--- title/evidence ... ---)']
+    assert res['files'] == ['knowledge/bad.md: no front matter (--- title/anchor ... ---)']
     assert _git('-C', kr, 'status', '--porcelain') == '' and _read(kr, 'bad.md') is None
     assert knowtrees.branches(kr) == ['R10']
     assert 'merge card/R10' in knowtrees.rejected_body(kr, 'R10', res['files'])
@@ -242,3 +242,84 @@ def test_without_knowledge_repository_nothing_is_made(tmp_path):
     os.makedirs(plan)
     assert knowtrees.ensure(plan, 'R1') == '' and knowtrees.plan(plan, {'R1': {'state': 'done'}}) == []
     assert kn.card_home(plan, 'R1') == '' and kn.home(plan, 'R1') == plan
+
+
+OLD = '---\ntitle: A\nevidence: {ev}\nanchor: code:a.py\nkeywords: [{kw}]\nas_of: {as_of}\n---\nfirst {a}\n\n1\n2\n3\n\nlast {b}\n'
+
+
+def _land_two(tmp_path, texts, migrate=False):
+    """Two cards start from the same entry a.md, write texts[1] / texts[2] and land one after the other. migrate:
+    main's entries lose their old header lines after both started (the upgrade of R17953)."""
+    from brickyard.control import knowstale
+    plan, kr = _plan(tmp_path)
+    _write(kr, 'a.md', texts[0])
+    _git('-C', kr, 'commit', '-q', '-am', 'R1: a')
+    for i, t in (('R2', texts[1]), ('R3', texts[2])):
+        h = knowtrees.ensure(plan, i)
+        _write(h, 'a.md', t)
+        _git('-C', h, 'commit', '-q', '-am', f'{i}: a')
+    if migrate:
+        assert knowstale._move_headers(os.path.join(kr, 'knowledge'), kr, {}, {'stale': {}, 'stamp': {}}, '') == 1
+    return plan, kr, [knowtrees.land(plan, i)['status'] for i in ('R2', 'R3')]
+
+
+def test_two_cards_on_one_entry_and_their_checks_do_not_conflict(tmp_path):
+    """R17953 (the conflict of R17255): different paragraphs of one entry, and a check by each card."""
+    from brickyard import knowlog
+    plan, kr = _plan(tmp_path)
+    new = '---\ntitle: A\nanchor: code:a.py\n---\nfirst {}\n\n1\n2\n3\n\nlast {}\n'
+    _write(kr, 'a.md', new.format(0, 0))
+    _git('-C', kr, 'commit', '-q', '-am', 'R1: a')
+    for i, t in (('R2', new.format(2, 0)), ('R3', new.format(0, 3))):
+        h = knowtrees.ensure(plan, i)
+        _write(h, 'a.md', t)
+        _git('-C', h, 'commit', '-q', '-am', f'{i}: a')
+        assert knowlog.record(h, f'{i}: checked', [('a.md', f'sha{i}', [])])[0]
+    h = knowtrees.ensure(plan, 'R4')            # a card that only checked: no file changed
+    assert knowlog.record(h, 'R4: checked', [('a.md', 'shaR4', [])])[0]
+    assert [knowtrees.land(plan, i)['status'] for i in ('R2', 'R3', 'R4')] == ['landed'] * 3
+    assert _read(kr, 'a.md') == new.format(2, 3)
+    got = knowlog.read(kr)['a.md']
+    assert got['ids'] == ['R1', 'R2', 'R3'] and got['as_of'] == 'shaR4'
+
+
+def test_branches_with_old_headers_land_after_main_lost_them(tmp_path):
+    """R17953: both cards changed evidence, keywords (next to as_of) and as_of the old way; the check that counts is
+    the one a card made, and the header does not come back."""
+    from brickyard import knowlog
+    o = dict(ev='[R1]', kw='x', as_of='aaa', a=0, b=0)
+    texts = [OLD.format(**o), OLD.format(**{**o, 'ev': '[R1, R2]', 'kw': 'x, y', 'as_of': 'bbb', 'a': 2}),
+             OLD.format(**{**o, 'ev': '[R1, R3, R30]', 'b': 3})]
+    plan, kr, got = _land_two(tmp_path, texts, migrate=True)
+    assert got == ['landed', 'landed']
+    assert _read(kr, 'a.md') == '---\ntitle: A\nanchor: code:a.py\nkeywords: [x, y]\n---\nfirst 2\n\n1\n2\n3\n\nlast 3\n'
+    r = knowlog.read(kr)['a.md']
+    assert r['as_of'] == 'bbb' and set(r['ids']) == {'R1', 'R2', 'R3', 'R30'}     # R3 did not check: no 'aaa' again
+    assert _git('-C', kr, 'status', '--porcelain') == '' and knowtrees.branches(kr) == []
+
+
+def test_the_same_sentence_changed_by_two_cards_still_conflicts(tmp_path):
+    o = dict(ev='[R1]', kw='x', as_of='aaa', a=0, b=0)
+    texts = [OLD.format(**o), OLD.format(**{**o, 'a': 2}), OLD.format(**{**o, 'a': 3})]
+    plan, kr, got = _land_two(tmp_path, texts, migrate=True)
+    assert got == ['landed', 'conflict']
+    assert 'first 2' in _read(kr, 'a.md') and _git('-C', kr, 'status', '--porcelain') == ''
+    assert knowtrees.branches(kr) == ['R3']
+
+
+def test_an_entry_deleted_by_a_card_goes_though_main_lost_its_old_header(tmp_path):
+    from brickyard.control import knowstale
+    plan, kr = _plan(tmp_path)
+    text = OLD.format(ev='[R1]', kw='x', as_of='aaa', a=0, b=0)
+    _write(kr, 'a.md', text)
+    _git('-C', kr, 'commit', '-q', '-am', 'R1: a')
+    for i in ('R2', 'R3'):
+        h = knowtrees.ensure(plan, i)
+        if i == 'R2':
+            _git('-C', h, 'rm', '-q', 'knowledge/a.md')
+        else:                                                   # this one only checked it, the old way
+            _write(h, 'a.md', text.replace('aaa', 'bbb'))
+        _git('-C', h, 'commit', '-q', '-am', f'{i}: a')
+    assert knowstale._move_headers(os.path.join(kr, 'knowledge'), kr, {}, {'stale': {}, 'stamp': {}}, '') == 1
+    assert [knowtrees.land(plan, i)['status'] for i in ('R2', 'R3')] == ['landed', 'landed']
+    assert _read(kr, 'a.md') is None and _git('-C', kr, 'status', '--porcelain') == ''

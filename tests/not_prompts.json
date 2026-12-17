@@ -52,7 +52,6 @@
  "src/brickyard/control/cli.py#_status": "the user reads it (console, notice or a command they run)",
  "src/brickyard/control/cli.py#main": "the user reads it (console, notice or a command they run)",
  "src/brickyard/control/goalcheck.py#STATE_RE": "a pattern matched against text, shown to nobody",
- "src/brickyard/control/knowstale.py#_check": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
  "src/brickyard/control/planschema.py#replace_goal": "the user reads it (console, notice or a command they run)",
  "src/brickyard/control/planupkeep.py#run_archive": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
  "src/brickyard/control/reconcile.py#decide": "the user reads it (console, notice or a command they run)",

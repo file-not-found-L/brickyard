@@ -246,7 +246,7 @@ FILE_ONLY_DOC = {
     'worktrees': ('`{}`', 'Per workload `{repo, base, dir, name, branch}`: one git worktree per instance (R261, see '
                   '"One git worktree per instance"). Console: settings drawer, "Code (needs Allow changes)".'),
     'code_repos': ('`{}`', '`{name: checkout}`: repos instances only read (no worktree). `ab code map` and '
-                   'knowledge anchors `<name>:<path>` (as_of, staleness) resolve through them, besides each '
+                   'knowledge anchors `<name>:<path>` (checks, staleness) resolve through them, besides each '
                    '`worktrees.*.repo`. Never `AB_REPOS`: `ab done` does not auto-commit here. Console: settings '
                    'drawer, "Reference (read only)" (R1109, R1124, R3676).'),
     'repos': ('`{}`', 'Per workload: git repos (a path or a list) passed as `AB_REPOS`; `ab claim` records their '

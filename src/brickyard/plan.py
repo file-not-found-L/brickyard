@@ -8,7 +8,7 @@
     ab plan run <plan_dir> <topic>          post the card of a manual skill to the family's workload (R4844)
     ab plan reflect <plan_dir>              = ab plan run <plan_dir> reflect
     ab plan knowledge find <plan_dir> <path|anchor>   entries anchored on / watching it (R2154)
-    ab plan knowledge stamp <plan_dir> [<file>...]    fill as_of (anchor repo HEAD / tool version / date)
+    ab plan knowledge stamp <plan_dir> [<file>...]    record a check in git (anchor repo HEAD / tool version / date)
     ab plan knowledge rules <plan_dir>                how to write an entry (R531)
     ab plan knowledge near <plan_dir> [<id>] [--text …]  closest entries: merge / new / none (R6636)
 
@@ -22,7 +22,7 @@ Lint conventions (planning-with-files SKILL.md, "Plan file lifecycle"):
 - No "## Goal Ledger" any more (R445 / R449 = B): a leftover one is not read.
 - Daemon-managed plan = task_plan.md has "## Workloads": no Next Step, a "## Direction" (no line cap, R13568).
 - findings.md live part (all but "## Archived Findings") <= 30KB, unless the plan has knowledge/: then one
-  entry per knowledge/<slug>.md with front matter (title, evidence, anchor required); no size or count cap
+  entry per knowledge/<slug>.md with front matter (title, anchor required); no size or count cap
   (R13568).
 - progress.md live part (all but "## Archived Sessions") <= 30KB; session blocks: see session_blocks().
 Never raises on malformed input.
@@ -48,6 +48,7 @@ import sys
 import time
 
 from . import knowledge as kn
+from . import knowlog
 from .frontmatter import front_matter  # noqa: F401  (lives there so a hook can read it cheaply, R1250)
 from .prompttext import texts
 
@@ -55,10 +56,10 @@ TEXT = texts(__file__)
 NEXT_STEP_MAX = 10
 FINDINGS_BUDGET = 30 * 1024
 PROGRESS_BUDGET = 30 * 1024
-KNOWLEDGE_REQUIRED = ('title', 'evidence')
+KNOWLEDGE_REQUIRED = ('title',)
 BOARD_STATE_START = '<!-- board-state'   # control/planstate.py START / END
 BOARD_STATE_END = '<!-- /board-state -->'
-NO_EVIDENCE = ('', '—', '-', 'none', 'n/a', 'tbd')
+NO_VALUE = ('', '—', '-', 'none', 'n/a', 'tbd')
 
 _FULL_DATE = re.compile(r'(\d{4})-(\d{1,2})-(\d{1,2})')
 _SHORT_DATE = re.compile(r'(?<![\d-])(\d{1,2})-(\d{1,2})(?![\d-])')
@@ -188,7 +189,7 @@ def knowledge_dir(plan_dir):
 
 def knowledge_lint(kdir):
     """-> (problems, total_bytes, file_count). problems: list of 'name: what'. Per file: front matter, non-empty
-    title and evidence, anchor (no size cap, R13568). Dir: no duplicate titles or anchors. Only *.md directly in kdir;
+    title, anchor (no size cap, R13568). Dir: no duplicate titles or anchors. Only *.md directly in kdir;
     names starting with '_' or '.' are skipped."""
     problems, total, titles, count, anchors = [], 0, {}, 0, {}
     try:
@@ -213,7 +214,7 @@ def knowledge_lint(kdir):
             continue
         for k in KNOWLEDGE_REQUIRED:
             v = fm.get(k)
-            if not isinstance(v, str) or v.strip().lower() in NO_EVIDENCE:
+            if not isinstance(v, str) or v.strip().lower() in NO_VALUE:
                 problems.append(TEXT('entry.no-key', n=n, k=k))
         t = fm.get('title')
         if isinstance(t, str) and t.strip():
@@ -259,12 +260,17 @@ def _anchor_problems(n, fm, anchors):
 
 
 def knowledge_warnings(kdir, plan_dir=None):
-    """R2154: non-blocking notes: anchored entries without as_of (run `ab plan knowledge stamp`), expired
-    entries. A missing anchor is a knowledge_lint problem (R2156). plan_dir: where reconcile's runtime marks are
+    """R2154: non-blocking notes: anchored entries never checked (run `ab plan knowledge stamp`), expired
+    entries, header lines git keeps (R17953). A missing anchor is a knowledge_lint problem (R2156). plan_dir: where reconcile's runtime marks are
     (R11095-3); without it no entry is reported stale."""
     out, today = [], datetime.date.today().isoformat()
     marks = kn.read_marks(plan_dir) if plan_dir else {}
+    log = kn.checks(kdir)
     for n, fm in _entries(kdir):
+        old = [f'{k}:' for k in knowlog.OLD_KEYS if k in fm]
+        if old:
+            out.append(TEXT('entry.old-header', n=n, keys=' / '.join(old)))
+        fm = kn.recorded(fm, n, log)
         fm = kn.with_marks(fm, n, marks) if marks else fm
         a = fm.get('anchor')
         if not (isinstance(a, str) and a.strip()):
@@ -881,7 +887,7 @@ def find_entries(plan_dir, target):
 
 
 def _stamp_value(anchor, repo_map, run=None):
-    """as_of for an anchor: the mapped repo's HEAD (short sha), a tool's `--version` first line, else today."""
+    """The as_of a check of an entry records, by its anchor: the mapped repo's HEAD (short sha), a tool's `--version` first line, else today."""
     import shutil
     import subprocess
     from .winproc import quiet_kw
@@ -904,23 +910,6 @@ def _stamp_value(anchor, repo_map, run=None):
     except Exception:
         pass
     return datetime.date.today().isoformat()
-
-
-def set_front_matter(text, key, value):
-    """-> text with `key: value` replaced in (or appended to) its front matter; unchanged without front matter."""
-    lines = text.split('\n')
-    if not lines or lines[0].strip() != '---':
-        return text
-    end = next((i for i in range(1, len(lines)) if lines[i].strip() == '---'), None)
-    if end is None:
-        return text
-    v = json.dumps(value, ensure_ascii=False) if (':' in value or value[:1] in '"\'[') else value
-    for i in range(1, end):
-        if re.match(rf'^{re.escape(key)}\s*:', lines[i], re.I):
-            lines[i] = f'{key}: {v}'
-            return '\n'.join(lines)
-    lines.insert(end, f'{key}: {v}')
-    return '\n'.join(lines)
 
 
 def drop_front_matter(text, *keys):
@@ -965,10 +954,69 @@ def knowledge_commit(plan_dir, files, message, timeout=None):
     return r.returncode
 
 
+def knowledge_stamp(plan_dir, kd, files=()):
+    """`ab plan knowledge stamp`: record that the named entries (none: every anchored entry never checked) hold for
+    the code as it is now: one commit of its own in the knowledge home, no entry file changed (R17953, knowlog).
+    R2155/R11095-3: the new check ends reconcile's runtime mark and re-stamp of the entry. -> exit code."""
+    from .lock import LockTimeout
+    kh, repo_map, log, marks = os.path.dirname(kd), kn.repos(plan_dir), kn.checks(kd), kn.read_marks(plan_dir)
+    if files:
+        names = [os.path.basename(x) if x.endswith('.md') else os.path.basename(x) + '.md' for x in files]
+    else:
+        names = [n for n, fm in _entries(kd) if isinstance(fm.get('anchor'), str) and fm['anchor'].strip()
+                 and not kn.recorded(fm, n, log).get('as_of')]
+    rc, rows, was = 0, [], {}
+    for n in names:
+        p = os.path.join(kd, n)
+        try:
+            with open(p, encoding='utf-8', newline='') as fh:
+                text = fh.read()
+        except OSError as e:
+            print(f'knowledge/{n}: {e}', file=sys.stderr)
+            rc = 1
+            continue
+        fm = front_matter(text) or {}
+        anchor = fm.get('anchor') if isinstance(fm.get('anchor'), str) else ''
+        if not anchor.strip():
+            print(TEXT('stamp.no-anchor', n=n), file=sys.stderr)
+            rc = 1
+            continue
+        new, _old, ids = knowlog.strip(text)     # a header written by the old rules
+        if new != text:
+            with open(p, 'w', encoding='utf-8', newline='') as fh:
+                fh.write(new)
+        was[n] = kn.recorded(fm, n, log).get('as_of') or ''
+        rows.append((n, _stamp_value(anchor, repo_map), ids))
+    if not rows:
+        return rc
+    card = os.path.basename(kh) if os.path.basename(os.path.dirname(kh)) == kn.CARD_DIR[-1] else ''
+    subject = (f'{card}: ' if card else '') + 'knowledge checked: ' + ', '.join(n for n, _, _ in rows[:5]) \
+        + (f' and {len(rows) - 5} more' if len(rows) > 5 else '')
+    try:
+        with kn.commit_lock(kh):
+            ok, out = knowlog.record(kh, subject, rows)
+    except LockTimeout:
+        ok, out = False, TEXT('commit.lock-held', repo=os.path.dirname(kh))
+    if not ok:
+        print(TEXT('stamp.not-recorded', kh=kh, out=out), file=sys.stderr)
+        return 1
+    same = [n for n, v, _ in rows if v == was[n] and (n in marks['stale'] or n in marks['stamp'])]
+    for n, v, _ in rows:
+        print(TEXT('stamp.done', n=n, v=v, was=kn.stale_mark(marks, n, was[n])))
+    if same:        # the same HEAD / day as the last check: the mark would still hold
+        for n in same:
+            marks['stale'].pop(n, None)
+            marks['stamp'].pop(n, None)
+        try:
+            kn.write_marks(plan_dir, marks)
+        except OSError:
+            pass
+    return rc
+
+
 def knowledge_main(argv):
     """`ab plan knowledge find <plan_dir> <path|anchor>`: entries whose anchor/watch covers it (a directory anchor
-    covers its files) or lies under it. `ab plan knowledge stamp <plan_dir> [<file>...]`: write as_of (the
-    anchor repo's HEAD / tool version / today) into the named entries, or into every anchored entry without one.
+    covers its files) or lies under it. `ab plan knowledge stamp <plan_dir> [<file>...]`: knowledge_stamp.
     `ab plan knowledge rules <plan_dir>`: how to write an entry (R531; the action rules topic `knowledge`).
     `ab plan knowledge stale <plan_dir>`: per entry, what reconcile's staleness rule says now (R1488; writes nothing).
     `ab plan knowledge pairs <plan_dir>`: user:/env:/tool: entries with their same-topic code-anchored ones (R1491).
@@ -1023,8 +1071,9 @@ def knowledge_main(argv):
         repo_map = kn.repos(a.plan_dir)
         heads, n_stale, rows = {}, 0, _entries(kd)
         marks = kn.read_marks(a.plan_dir)       # R11095-3: reconcile's re-stamps and marks are runtime state
+        log = kn.checks(kd)
         for n, fm in rows:
-            fm = kn.with_marks(fm, n, marks)
+            fm = kn.with_marks(kn.recorded(fm, n, log), n, marks)
             r = knowstale.entry_reason(fm, repo_map, items, knowstale._day(time.time()), heads, {}, n)
             if r and knowstale._CODE_MARK_RE.match(r):     # R8258: what reconcile would do with this code reason
                 try:
@@ -1185,47 +1234,7 @@ def knowledge_main(argv):
         if not hits:
             print(TEXT('find.none', target=a.target))
         return 0
-    repo_map = kn.repos(a.plan_dir)
-    if a.files:
-        names = [os.path.basename(x) if x.endswith('.md') else os.path.basename(x) + '.md' for x in a.files]
-    else:
-        names = [n for n, fm in _entries(kd) if isinstance(fm.get('anchor'), str) and fm['anchor'].strip()
-                 and not (isinstance(fm.get('as_of'), str) and fm['as_of'].strip())]
-    marks = kn.read_marks(a.plan_dir)
-    rc = 0
-    for n in names:
-        p = os.path.join(kd, n)
-        try:
-            with open(p, encoding='utf-8', newline='') as fh:
-                text = fh.read()
-        except OSError as e:
-            print(f'knowledge/{n}: {e}', file=sys.stderr)
-            rc = 1
-            continue
-        fm = front_matter(text) or {}
-        anchor = fm.get('anchor') if isinstance(fm.get('anchor'), str) else ''
-        if not anchor.strip():
-            print(TEXT('stamp.no-anchor', n=n), file=sys.stderr)
-            rc = 1
-            continue
-        v = _stamp_value(anchor, repo_map)
-        new = set_front_matter(text, 'as_of', v)
-        if new != text:
-            with open(p, 'w', encoding='utf-8', newline='') as fh:
-                fh.write(new)
-        # R2155/R11095-3: re-checked: the new as_of ends reconcile's runtime mark and re-stamp of the entry; a stamp
-        # that leaves as_of as it was (same HEAD / day) drops them here
-        old = fm.get('as_of').strip() if isinstance(fm.get('as_of'), str) else ''
-        was = kn.stale_mark(marks, n, old)
-        if v == old and (n in marks['stale'] or n in marks['stamp']):
-            marks['stale'].pop(n, None)
-            marks['stamp'].pop(n, None)
-            try:
-                kn.write_marks(a.plan_dir, marks)
-            except OSError:
-                pass
-        print(TEXT('stamp.done', n=n, v=v, was=was))
-    return rc
+    return knowledge_stamp(a.plan_dir, kd, a.files)
 
 
 def prompts_main(argv):

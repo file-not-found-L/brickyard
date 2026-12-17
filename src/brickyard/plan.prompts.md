@@ -16,7 +16,7 @@ watch: [#knowledge_lint]
 class: interface
 watch: [#knowledge_lint]
 
-{n}: no front matter (--- title/evidence ... ---)
+{n}: no front matter (--- title/anchor ... ---)
 
 @@ entry.no-key
 class: interface
@@ -78,7 +78,13 @@ watch: [#_anchor_problems]
 class: interface
 watch: [#knowledge_warnings]
 
-{n}: no as_of: run `ab plan knowledge stamp <plan_dir> knowledge/{n}`
+{n}: never checked against what it is about: run `ab plan knowledge stamp <plan_dir> knowledge/{n}`
+
+@@ entry.old-header
+class: interface
+watch: [#knowledge_warnings, brickyard:src/brickyard/knowlog.py#strip]
+
+{n}: {keys} in the header: delete the line, git has it (who changed the entry: its commits; the last check: `ab plan knowledge stamp`)
 
 @@ entry.stale
 class: interface
@@ -102,7 +108,7 @@ anchors name repo "{name}", which no worktree or code_repos row maps (never chec
 class: habit
 watch: [#_shape_warnings]
 
-{n}: {hist} lines start with an R id or a date: it reads as a history; rewrite it to what holds now (drop what was replaced, R ids go to evidence:)
+{n}: {hist} lines start with an R id or a date: it reads as a history; rewrite it to what holds now (drop what was replaced and the R ids: git log has both)
 
 @@ budget.next-step
 class:
@@ -691,7 +697,13 @@ knowledge/{n}: no anchor: add `anchor: <kind>:<object>` first
 class: interface
 watch: [#knowledge_main]
 
-knowledge/{n}: as_of: {v}{if was} (stale mark cleared){end}
+knowledge/{n}: checked at {v}, committed{if was} (stale mark cleared){end}
+
+@@ stamp.not-recorded
+class: interface
+watch: [#knowledge_stamp]
+
+the check was not recorded in {kh}: {out}
 
 @@ prompts.help.text
 class: interface

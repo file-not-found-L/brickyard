@@ -55,7 +55,7 @@ class SettingsTest(ServerBase):
         hd = os.path.join(self.fdir, '.brickyard')
         os.makedirs(os.path.join(hd, 'knowledge'))
         subprocess.run(['git', 'init', '-q', hd], check=True)
-        entry = '---\ntitle: A finding\nanchor: brickyard:src/x.py\nevidence: R1\n---\nWhat holds.\n'
+        entry = '---\ntitle: A finding\nanchor: brickyard:src/x.py\n---\nWhat holds.\n'
         post = lambda **b: self.c.post('/api/memory', b)    # noqa: E731
         # add (no file yet: base ''), then the reader check refuses a bad edit and leaves the file as it was
         code, r, _ = post(op='save', kind='knowledge', name='finding', text=entry, base='')
@@ -68,7 +68,7 @@ class SettingsTest(ServerBase):
         self.assertIn('finding', next(m for m in r['memory'] if m['kind'] == 'knowledge')['entries'])
         got = self.c.get('/api/memory?kind=knowledge&name=finding')[1]
         self.assertEqual((got['text'], got['base']), (entry, r['base']))
-        self.assertEqual(post(op='save', kind='knowledge', name='finding', text=entry.replace('evidence: R1\n', ''),
+        self.assertEqual(post(op='save', kind='knowledge', name='finding', text=entry.replace('anchor: brickyard:src/x.py\n', ''),
                               base=r['base'])[0], 400)
         with open(p, encoding='utf-8') as fh:
             self.assertEqual(fh.read(), entry)

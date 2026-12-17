@@ -413,12 +413,19 @@ class KnowledgeStaleTests(Base):
         p.start()
         self.addCleanup(p.stop)
 
-    def entry(self, name, commit=True, **fm):
-        lines = ['---', f'title: {name} entry', 'evidence: R100'] + [f'{k}: {v}' for k, v in fm.items()] + ['---', 'body', '']
+    def entry(self, name, commit=True, as_of=None, **fm):
+        lines = ['---', f'title: {name} entry'] + [f'{k}: {v}' for k, v in fm.items()] + ['---', 'body', '']
         self.write(os.path.join(self.kd, name + '.md'), '\n'.join(lines))
         if commit:
             _git(self.f.dir, 'add', '--', f'knowledge/{name}.md')
-            _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{name}.md')
+            _git(self.f.dir, 'commit', '-q', '--allow-empty', '-m', 'add', '--', f'knowledge/{name}.md')
+        self.checked(name, as_of)
+
+    def checked(self, name, as_of):
+        """The entry was written by card R100 and last checked at as_of: git knows both (R17953)."""
+        from brickyard import knowlog
+        ok, out = knowlog.record(self.f.dir, 'add', [(name + '.md', as_of, ['R100'])])
+        self.assertTrue(ok, out)
 
     @staticmethod
     def git_at(t):
@@ -443,7 +450,8 @@ class KnowledgeStaleTests(Base):
     def fm(self, name):
         """The entry as the staleness rules see it: its file plus reconcile's runtime mark / re-stamp (R11095-3)."""
         from brickyard import knowledge as kn
-        return kn.with_marks(self.file_fm(name), name + '.md', kn.read_marks(self.f.dir))
+        fm = kn.recorded(self.file_fm(name), name + '.md', kn.checks(self.kd))
+        return kn.with_marks(fm, name + '.md', kn.read_marks(self.f.dir))
 
     def reviews(self):
         return [i for i in self.f.board.fold().values() if i.get('type') == 'knowledge-review']
@@ -502,14 +510,16 @@ class KnowledgeStaleTests(Base):
 
     def test_restamp_when_no_named_name_changed(self):
         """R8258: a code change that touches none of the names an entry mentions re-stamps it (runtime state, the
-        file keeps its as_of, R11095-3; no mark, no review); one touching a name marks it with that name; an entry naming nothing is marked as before."""
+        recorded check stays, R11095-3; no mark, no review); one touching a name marks it with that name; an entry naming nothing is marked as before."""
+        from brickyard import knowledge as kn
         base = self.commit_file('src/a.py', 'def compute_total():\n    return 1\n\n\nother = 1\n', 'R1: defs')
 
         def note(name, body):
             self.write(os.path.join(self.kd, name + '.md'),
-                       f'---\ntitle: {name} entry\nevidence: R100\nanchor: code:src/a.py\nas_of: {base}\n---\n{body}\n')
+                       f'---\ntitle: {name} entry\nanchor: code:src/a.py\n---\n{body}\n')
             _git(self.f.dir, 'add', '--', f'knowledge/{name}.md')
             _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{name}.md')
+            self.checked(name, base)
         note('total', '`compute_total` returns 1.')
         note('unrelated', 'The `render_page` helper lives here.')
         note('plain', 'body')
@@ -521,7 +531,7 @@ class KnowledgeStaleTests(Base):
         for n in ('total', 'unrelated'):
             self.assertNotIn('stale', self.fm(n))
             self.assertTrue(head.startswith(self.fm(n)['as_of']), self.fm(n))
-            self.assertEqual(self.file_fm(n)['as_of'], base)
+            self.assertEqual(kn.checks(self.kd)[n + '.md']['as_of'], base)
         self.assertIn('stale', self.fm('plain'))
         self.assertEqual(_git(self.f.dir, 'status', '--porcelain', '--', 'knowledge'), '')
         self.assertNotIn('re-stamped', _git(self.f.dir, 'log', '--format=%s'))
@@ -545,7 +555,7 @@ class KnowledgeStaleTests(Base):
         imp = 'import sys\nfrom os import (\n    sep, AUTO,\n    path)\n\n\n'      # R10936: AUTO only imported
         base = self.commit_file('src/a.py', imp.replace(' AUTO,', '') + 'def post_it(v):\n    return v\n\n\n'
                                 'k = keep(1)\n', 'R1: defs')
-        fm = {'anchor': 'code:src/a.py', 'watch': ['code:src'], 'evidence': 'R100', 'as_of': base}
+        fm = {'anchor': 'code:src/a.py', 'watch': ['code:src'], 'cites': 'R100', 'as_of': base}
         text = '---\ntitle: t\n---\n`post_it` returns v; `AUTO`, `keep`, `rare_name` and `tested_name`.\n'
         repo_map, heads = {'code': self.code}, {}
 
@@ -574,7 +584,7 @@ class KnowledgeStaleTests(Base):
         _git(self.code, 'checkout', '-q', '--orphan', 'fresh')
         _git(self.code, 'commit', '-q', '-m', 'initial release')
         self.commit_file('src/b.py', 'def foo():\n    return 1\n\n\nz = 2\n', 'R2: unrelated')
-        fm = {'anchor': 'code:src/b.py', 'evidence': 'R100', 'as_of': base}
+        fm = {'anchor': 'code:src/b.py', 'cites': 'R100', 'as_of': base}
         text = '---\ntitle: t\n---\n`foo` returns 1.\n'
         self.assertEqual(ks.name_check(fm, text, {'code': self.code}, {})[1], [])
         self.commit_file('src/b.py', 'def foo(x):\n    return x\n\n\nz = 2\n', 'R3: foo takes x')
@@ -1041,7 +1051,7 @@ class KnowledgeStaleTests(Base):
 
         def git(args, cwd):
             return (128, 'fatal: broken') if args[0] == 'log' else real_git(args, cwd)
-        fm = {'anchor': 'code:src/a.py', 'as_of': self.base, 'title': 't', 'evidence': 'R100'}
+        fm = {'anchor': 'code:src/a.py', 'as_of': self.base, 'title': 't', 'cites': 'R100'}
         heads = {'code': _git(self.code, 'rev-parse', 'HEAD')}
         cache = {}
         with mock.patch.object(knowstale, '_git', git):
@@ -1058,7 +1068,7 @@ class KnowledgeStaleTests(Base):
         self.change('src/a.py', 'R200: a changes')
         heads = {'Code': _git(self.code, 'rev-parse', 'HEAD')}
         for anchor in ('Code:src/a.py', 'code:src/a.py'):
-            fm = {'anchor': anchor, 'as_of': self.base, 'title': 't', 'evidence': 'R100'}
+            fm = {'anchor': anchor, 'as_of': self.base, 'title': 't', 'cites': 'R100'}
             r = knowstale.code_reason(fm, {'Code': self.code}, heads)
             self.assertTrue(r and 'R200' in r, (anchor, r))
             self.assertEqual(knowstale.restamp_value(fm, {'Code': self.code}, heads, '2020-01-01'),
@@ -1075,7 +1085,7 @@ class KnowledgeStaleTests(Base):
                            text=True, stdin=subprocess.DEVNULL,
                            env=dict(os.environ, GIT_AUTHOR_DATE=d, GIT_COMMITTER_DATE=d))
         self.assertEqual(r.returncode, 0, r.stderr)
-        fm = {'anchor': 'code:src/a.py', 'as_of': _day(t), 'title': 't', 'evidence': 'R100'}
+        fm = {'anchor': 'code:src/a.py', 'as_of': _day(t), 'title': 't', 'cites': 'R100'}
         reason = knowstale.code_reason(fm, {'code': self.code}, {'code': _git(self.code, 'rev-parse', 'HEAD')})
         self.assertIn('R200', reason)
 
@@ -1152,7 +1162,7 @@ class KnowledgeStaleTests(Base):
         self.assertIn('stale', self.fm('e'))
         self.assertNotIn('stale', self.file_fm('e'))
         self.assertEqual(_git(self.f.dir, 'status', '--porcelain', '--', 'knowledge'), '')
-        self.assertIn('move stale marks of 2 entries', _git(self.f.dir, 'log', '-1', '--format=%s'))
+        self.assertIn('old header lines moved into git, entries: 2', _git(self.f.dir, 'log', '-1', '--format=%s'))
 
     def test_stale_command_reports_without_writing(self):
         from brickyard import plan as pl
@@ -1188,6 +1198,41 @@ class KnowledgeStaleTests(Base):
         self.assertTrue(self.run_(T0 + 10).startswith('marked 1'))
         self.assertIn(f'until {rid}', self.fm('until')['stale'])
         self.assertNotIn('stale', self.fm('never'))
+
+    def test_old_header_lines_move_into_git_and_call_nothing_up(self):
+        """R17953: evidence / as_of go out of every file in one commit; the mark, the own change and what the review
+        state knows stay as they were; an entry someone is writing waits."""
+        from brickyard import knowledge as kn
+        from brickyard.control import knowstale
+        texts = {
+            'own': f'---\ntitle: own\nevidence: R100 (x)\nanchor: code:src/a.py\nas_of: {self.base}\n---\nbody\n',
+            'other': f'---\ntitle: other\nevidence: [R5]\nanchor: code:src\nas_of: {self.base}\n---\nbody\n',
+            'env': '---\ntitle: env\nevidence: R9, _scratch/r9.json\nanchor: env:x\nexpires: never\nas_of: 2026-01-01\n---\n1.7 s\n',
+            'busy': '---\ntitle: busy\nevidence: R6\nanchor: env:y\nexpires: never\nas_of: 2026-01-01\n---\nbody\n'}
+        for n, t in texts.items():
+            self.write(os.path.join(self.kd, n + '.md'), t)
+        _git(self.f.dir, 'add', '-A', 'knowledge')
+        _git(self.f.dir, 'commit', '-q', '-m', 'R77: entries')
+        self.write(os.path.join(self.kd, 'busy.md'), texts['busy'] + 'half a sen')
+        self.change('src/a.py', 'R100: the change own.md is about')
+        kd, st = self.kd, {'seen': {n + '.md': knowstale._old_sig(t) for n, t in texts.items()}}
+        st['seen']['busy.md'] = knowstale._old_sig(texts['busy'] + 'half a sen')
+        marks = {'stale': {}, 'stamp': {}}
+        self.assertEqual(knowstale._move_headers(kd, self.f.dir, st, marks, '2026-12-16'), 3)
+        for n in ('own', 'other', 'env'):
+            self.assertFalse({'evidence', 'as_of'} & set(self.file_fm(n)), n)
+        self.assertEqual(self.read(os.path.join(kd, 'own.md')), '---\ntitle: own\nanchor: code:src/a.py\n---\nbody\n')
+        self.assertTrue(self.read(os.path.join(kd, 'env.md')).endswith('1.7 s\n\nSources: R9, _scratch/r9.json\n'))
+        self.assertIn('half a sen', self.read(os.path.join(kd, 'busy.md')))
+        self.assertEqual(self.file_fm('busy')['evidence'], 'R6')
+        log = kn.checks(kd)
+        self.assertEqual((log['own.md']['as_of'], log['own.md']['ids']), (self.base, ['R77', 'R100']))
+        self.assertEqual(self.fm('busy')['as_of'], '2026-01-01')
+        self.assertEqual(knowstale.written_entries(st, knowstale.entry_sigs(kd)), [])
+        self.assertEqual(knowstale._move_headers(kd, self.f.dir, st, marks, '2026-12-16'), 0)
+        out = self.run_(T0)
+        self.assertIn('marked 1', out)                  # other.md; own.md's own change (R100) still does not count
+        self.assertNotIn('stale', self.fm('own'))
 
     def test_stamp_clears_the_mark(self):
         from brickyard import plan as pl
@@ -1352,7 +1397,7 @@ class KnowledgeStaleTests(Base):
 
         def put(name, body):
             self.write(os.path.join(self.kd, name + '.md'),
-                       f'---\ntitle: {name}\nanchor: env:setup\nexpires: never\nas_of: 2026-01-01\n---\n{body}\n')
+                       f'---\ntitle: {name}\nanchor: env:setup\nexpires: never\n---\n{body}\n')
             _git(self.f.dir, 'add', '--', f'knowledge/{name}.md')
             _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{name}.md')
         put('old', 'The settings drawer section "Repos to read" lists outside repos.')

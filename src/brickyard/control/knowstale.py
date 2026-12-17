@@ -1,14 +1,15 @@
 """Knowledge staleness by reconcile (R2132-2 / R2155, the user's pick in R2137).
 
 A knowledge entry (`<family>/knowledge/<slug>.md`, R1351) names the object it is about in `anchor:` and, optionally,
-more paths in `watch:`, an `expires:` date and an `until: R<id>`; `as_of:` is where it was last checked
-(`ab plan knowledge stamp`, R2154). At most every plan_knowledge_every seconds, and only when a repo HEAD, a
+more paths in `watch:`, an `expires:` date and an `until: R<id>`. Where it was last checked (`ab plan knowledge
+stamp`, R2154; `as_of` below) and which cards changed it are read from git, not from the file (knowlog, R17953). At most every plan_knowledge_every seconds, and only when a repo HEAD, a
 knowledge/ file, the day or the review gate moved since the last pass (R10660, gate_key), reconcile checks each entry:
 
 stale when
     - the anchor's repo has commits on the anchor or watch paths since as_of (`git log <as_of>..HEAD -- <paths>`;
       for paths in another mapped repo, or a date as_of, `--since` that time). A commit whose subject cites an R id
-      of the entry's own `evidence:`/`title:` does not count: that is the change the entry was written about.
+      of a card that changed the entry (knowlog) or of its `title:` does not count: that is the change the entry
+      was written about.
       R1488, which commits count: the anchor by its file, or for `path#symbol` only when that symbol's text changed
       (codemap.symbol_blocks on both sides of the commit; a symbol found on neither side ages by its file); a watch
       `path#symbol` the same way; a plain watch path only in a commit that also touches the anchor's file (big shared
@@ -16,9 +17,10 @@ stale when
       A code mark that no longer counts under this rule is removed again ('cleared N').
     - `expires:` is a date before today.
     - `until: R<id>` names a board item that is done.
-  R11095-3: the mark (why, since when, the file's as_of it was made against) is runtime state in
+  R11095-3: the mark (why, since when, the check it was made against) is runtime state in
   <plan>/_runtime/knowledge-marks.json (knowledge.read_marks), never written into the entry file or committed; it
-  ends when the file's as_of changes (a stamp). Marks an older reconcile wrote into files move there in one commit.
+  ends with the next recorded check (a stamp). Marks an older reconcile wrote into files move there, and old
+  `evidence:` / `as_of:` header lines into the message of that same commit (_move_headers).
   Git runs have a timeout,
   and the git result is cached per entry until as_of or the paths change. A new HEAD (R3342/R3501): one
   `git log old..new` per repo per check says which files moved; an entry none of whose counting paths moved keeps
@@ -31,7 +33,7 @@ re-stamp (R8258)
     Before a code mark, the names the entry mentions (entry_names: backticked words, snake_case, dotted, camelCase,
     --options) are looked for in the added/removed lines of the commits since as_of on its paths (name_check). None
     of them there -> the check counts from the anchor repo's HEAD from then on (a runtime re-stamp beside the mark,
-    R11095-3; the file keeps its as_of), no mark, no review.
+    R11095-3; the recorded check stays), no mark, no review.
     A name there, no name at all, or git can't tell -> marked as before (the reason lists the changed names).
     R11504: comment / import / blank lines and test files (unless the entry's own paths are tests) are not looked
     at; a name counts on a line defining it, else only when its count differs between the + and - lines and it is
@@ -39,7 +41,7 @@ re-stamp (R8258)
 
 not valid knowledge
     knowledge.names() leaves stale entries out, so a 'knowledge: <x>' line naming one does not count, and the plan
-    lint warns about them. `ab plan knowledge stamp <plan> knowledge/<file>` (new as_of) clears the mark.
+    lint warns about them. `ab plan knowledge stamp <plan> knowledge/<file>` clears the mark.
 
 review (R13311-1: the one keep / rewrite / delete pass of every entry, R13359 / R13368)
     One `type: knowledge-review` request to the family's workload lists every entry called up, with why: stale
@@ -89,6 +91,7 @@ import time
 from datetime import datetime
 
 from .. import knowledge as kn
+from .. import knowlog
 from ..boardclient import open_board
 from ..promptscope import PROMPTS
 from ..prompttext import texts
@@ -282,7 +285,7 @@ def code_reason(fm, repo_map, heads, since_heads=None, commits=None):
     if not paths or not _str(fm, 'as_of'):
         return ''
     akind, sha, since = ('', '', '') if since_heads is not None else _since(fm, repo_map)
-    own = set(_RID_RE.findall(_str(fm, 'evidence') + ' ' + _str(fm, 'title')))
+    own = set(_RID_RE.findall(_str(fm, 'cites') + ' ' + _str(fm, 'title')))
     roles = _roles(fm, repo_map)
     for kind, ps in sorted(paths.items()):
         if since_heads is not None:
@@ -442,7 +445,7 @@ def _changed_lines(fm, repo_map, heads, since_heads=None):
     test path) are left out. since_heads {kind: HEAD} (R16904, as in code_reason): from there, not from as_of."""
     paths = _code_paths(fm, repo_map)
     akind, as_of, since = _since(fm, repo_map) if since_heads is None else ('', '', '')
-    own = set(_RID_RE.findall(_str(fm, 'evidence') + ' ' + _str(fm, 'title')))
+    own = set(_RID_RE.findall(_str(fm, 'cites') + ' ' + _str(fm, 'title')))
     tests_too = any(_is_test(p) for ps in paths.values() for p in ps)
     lines = []
     for kind, ps in sorted(paths.items()):
@@ -537,7 +540,7 @@ def entry_reason(fm, repo_map, items, today, heads, cache, name, touched=None):
     paths = _code_paths(fm, repo_map)
     if not paths:
         return ''
-    key = hashlib.sha1(repr((RULE_VERSION, _str(fm, 'as_of'), _str(fm, 'anchor'), kn.as_list(fm.get('watch')), _str(fm, 'evidence'),
+    key = hashlib.sha1(repr((RULE_VERSION, _str(fm, 'as_of'), _str(fm, 'anchor'), kn.as_list(fm.get('watch')), _str(fm, 'cites'),
                              _str(fm, 'title'), sorted(paths))).encode('utf-8')).hexdigest()[:16]
     now_heads = {k: heads.get(k) or '' for k in paths}
     hit = cache.get(name)
@@ -681,16 +684,73 @@ def _parse_log(out):
     return rows
 
 
-def _commit(kh, rels, msg):
-    """kh: the knowledge home (knowledge.home, R9083-2): the folder `rels` (knowledge/<file>) are relative to.
-    In the knowledge repository's lock (kn.commit_lock: no commit beside the push thread's join / ff)."""
+def _move_headers(kd, kh, st, marks, today):
+    """R17953: take what older versions kept in an entry's header out of the files, in one commit: `evidence:` /
+    `as_of:` go into its message (knowlog.record: the check only where git has none yet), `stale:` / `stale_since:`
+    (R11095-3) into the runtime marks. It runs on every pass, so an entry that comes in later with an old header (a
+    hand-written one, a member's branch) is moved the same way. An entry with uncommitted changes waits for the next
+    pass: someone is writing it. What the review state knows an entry by (its text hash, its pairings) follows it,
+    so nothing is called up for this. -> how many entries were moved."""
+    from .. import knowhints
     from ..lock import LockTimeout
+    from ..plan import drop_front_matter, front_matter
+    st.pop('headers_left', None)
+    todo = []
+    for p in kn.entry_files(kd):
+        try:
+            with open(p, encoding='utf-8', newline='') as fh:
+                text = fh.read()
+        except (OSError, UnicodeDecodeError):
+            continue
+        n, (new, as_of, ids) = os.path.basename(p), knowlog.strip(text)
+        seen = st.get('seen')
+        if new != text and isinstance(seen, dict) and seen.get(n) == _old_sig(text):
+            seen[n] = entry_sig(text)
+        new = drop_front_matter(new, 'stale', 'stale_since')
+        if new != text:
+            todo.append((n, p, text, new, as_of, ids))
+    if not todo:
+        return 0
+    rc, out = knowlog.git(kh, ['status', '--porcelain', '--untracked-files=all', '--', kn.KNOWLEDGE_DIR])
+    if rc != 0:
+        return 0            # no git repository: nowhere to record it
+    dirty = {ln[3:].strip().strip('"').rsplit('/', 1)[-1] for ln in out.splitlines()}
+    todo = [x for x in todo if x[0] not in dirty]
+    if not todo:
+        return 0
+    log, pairs = kn.checks(kd), {}
     try:
         with kn.commit_lock(kh):
-            rc, out = _git(['commit', '-q', '-m', msg, '--'] + list(rels), kh)
-    except LockTimeout:
-        return False
-    return rc == 0 or 'nothing to commit' in out or 'no changes added' in out
+            for n, p, text, new, _, _ in todo:
+                with open(p, 'w', encoding='utf-8', newline='') as fh:
+                    fh.write(new)
+            subject = f'reconcile: old header lines moved into git, entries: {len(todo)} (R17953)'   # not-prompt: a commit message
+            ok, _ = knowlog.record(
+                kh, subject, [(n, '' if (log.get(n) or {}).get('as_of') else as_of, ids) for n, _, _, _, as_of, ids in todo],
+                files=[f'{kn.KNOWLEDGE_DIR}/{x[0]}' for x in todo])
+            if not ok:
+                for _, p, text, *_ in todo:
+                    with open(p, 'w', encoding='utf-8', newline='') as fh:
+                        fh.write(text)
+    except (LockTimeout, OSError):
+        ok = False
+    if not ok:
+        st['headers_left'] = 1      # the next pass tries again even when nothing moved
+        return 0
+    for n, _, text, new, as_of, _ in todo:
+        fm = front_matter(text) or {}
+        if _str(fm, 'stale') and n not in marks['stale']:
+            marks['stale'][n] = {'why': _str(fm, 'stale'), 'since': _str(fm, 'stale_since') or today,
+                                 'as_of': (log.get(n) or {}).get('as_of') or as_of}
+        seen = st.get('seen')
+        if isinstance(seen, dict) and seen.get(n) == entry_sig(text):
+            seen[n] = entry_sig(new)
+        a, b = knowhints.text_sig(text), knowhints.text_sig(new)
+        if a != b:
+            pairs[f'{n}@{a}'] = f'{n}@{b}'
+    if pairs and st.get('pairs_seen'):
+        st['pairs_seen'] = sorted('|'.join(pairs.get(x, x) for x in k.split('|')) for k in st['pairs_seen'])
+    return len(todo)
 
 
 def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=None):
@@ -725,7 +785,7 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     models = _look_models(family, repo_map, view, now, st)      # R17239: a model not seen before is such a move too
     mfp = _mem_fp(family, repo_map) if every else ''
     key = gate_key(kd, kh, repo_map, today, review_gate(view, policy, now), heads, mfp + models) if every else None
-    if key and key == st.get('key') and not st.get('moved'):
+    if key and key == st.get('key') and not st.get('headers_left'):
         st['t'] = now
         lap('heads')
         return 'same'
@@ -770,38 +830,27 @@ def gate_key(kd, kh, repo_map, today, gate, heads=None, mem=''):
 
 
 def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, st, today, repo_map, heads, lap):
-    from ..plan import drop_front_matter, _entries
+    from ..plan import _entries
     cache = st.setdefault('cache', {})
     for k in ('pending', 'unmark', 'restamp'):      # R11095-3: no mark commits left to retry
         st.pop(k, None)
     touched = touched_files(repo_map)
     marks = kn.read_marks(family)                   # R11095-3: marks and re-stamps are runtime state
     before = repr(marks)
-    marked, stale, cleared, restamped, moved = [], [], [], [], []
+    marked, stale, cleared, restamped = [], [], [], []
+    headers = _move_headers(kd, kh, st, marks, today)
+    log = kn.checks(kd)                             # R17953: who changed each entry and its last check, from git
     live, fms = set(), {}
     rename_rows = renames(engine_root(), now)     # R4115
     renames_seen = set(st.get('renames_seen') or ())
     for n, raw in _entries(kd):
+        raw = kn.recorded(raw, n, log)
         live.add(n)
         fms[n] = raw
-        rel = f'{kn.KNOWLEDGE_DIR}/{n}'
         p = os.path.join(kd, n)
         file_as_of = _str(raw, 'as_of')
-        if 'stale' in raw or 'stale_since' in raw:
-            # R11095-3: a mark an older reconcile wrote into the file moves to the runtime marks (one commit for all)
-            if _str(raw, 'stale') and n not in marks['stale']:
-                marks['stale'][n] = {'why': _str(raw, 'stale'), 'since': _str(raw, 'stale_since') or today,
-                                     'as_of': file_as_of}
-            try:
-                with open(p, encoding='utf-8', newline='') as fh:
-                    text = fh.read()
-                with open(p, 'w', encoding='utf-8', newline='') as fh:
-                    fh.write(drop_front_matter(text, 'stale', 'stale_since'))
-                moved.append(rel)
-            except OSError:
-                pass
         if n in marks['stale'] and not kn.stale_mark(marks, n, file_as_of):
-            marks['stale'].pop(n)       # stamped (a new as_of) since it was marked
+            marks['stale'].pop(n)       # stamped since it was marked
         if n in marks['stamp'] and kn.effective_as_of(marks, n, file_as_of) == file_as_of:
             marks['stamp'].pop(n)
         fm = kn.with_marks(raw, n, marks)
@@ -848,11 +897,6 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
         marked.append(n)
         stale.append((n, kn.with_marks(raw, n, marks)))
     lap('entries')
-    moved += [r for r in st.pop('moved', ()) if r not in moved and r.split('/', 1)[-1] in live]
-    if moved and not _commit(kh, moved, f'reconcile: move stale marks of {len(moved)} entr'
-                                        f'{"y" if len(moved) == 1 else "ies"} out of the files into '
-                                        '_runtime/knowledge-marks.json (R11095-3)'):
-        st['moved'] = moved     # R11095-3: the one-time move; the base lock was held: committed on the next pass
     for part in ('stale', 'stamp'):
         for n in [x for x in marks[part] if x not in live]:
             marks[part].pop(n)
@@ -866,7 +910,9 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
     if renames_seen or 'renames_seen' in st:
         st['renames_seen'] = sorted(k for k in renames_seen if k.split('|', 1)[0] in live)
     lap('commit')
-    out = [f'marked {len(marked)}'] if marked else []
+    out = [f'headers {headers}'] if headers else []
+    if marked:
+        out.append(f'marked {len(marked)}')
     if restamped:
         out.append(f're-stamped {len(restamped)}')
     if cleared:
@@ -920,8 +966,8 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
 
 # R13311-1 (the user, R13368 A): one keep / rewrite / delete pass for every entry, called up at three moments: the
 # entry is written or changed (here), the code it is about changed (the stale mark above), it is listed to workers
-# again and again and opened by none (unused). The write trigger keeps each entry's text hash (as_of and the
-# runtime marks left out: a stamp is no new text) as last seen in state 'seen'; an entry whose hash differs is
+# again and again and opened by none (unused). The write trigger keeps each entry's text hash (a
+# stamp changes no text; old header lines left out) as last seen in state 'seen'; an entry whose hash differs is
 # listed in the next review. The first pass only records the hashes (the stock was gone through by R13376), and the
 # entries a review listed are taken as seen at the first pass after that review is over and cooled down (by then
 # its knowledge branch has landed), so the reviewer's own rewrite does not call up the next review.
@@ -929,7 +975,13 @@ _ASOF_LINE_RE = re.compile(r'^as_of\s*:.*$', re.M)
 
 
 def entry_sig(text):
-    """-> a short hash of an entry's text without its as_of line (a stamp alone is not a change)."""
+    """-> a short hash of an entry's text as it is without old header lines (knowlog.strip: taking them out is no
+    change)."""
+    return hashlib.sha1(knowlog.strip(text or '')[0].encode('utf-8')).hexdigest()[:16]
+
+
+def _old_sig(text):
+    """The hash state 'seen' held before R17953 (only the as_of line left out): _move_headers reads it once."""
     return hashlib.sha1(_ASOF_LINE_RE.sub('', text or '').encode('utf-8')).hexdigest()[:16]
 
 

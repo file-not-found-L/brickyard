@@ -96,15 +96,14 @@ def test_same_repo_warning_counts_a_brickyard_dir_in_the_code_repo(tmp_path):
     assert sorted(w['what'] for w in ws) == ['repos.fam', 'repos.out']
 
 
-def test_knowstale_commits_in_the_home(tmp_path):
-    from brickyard.control import knowstale
+def test_a_check_is_committed_in_the_home(tmp_path):
+    from brickyard import knowlog
     fam, repo = _family(tmp_path)
     h = kn.home(fam)
     for k, v in (('user.email', 't@t'), ('user.name', 't')):
         subprocess.run(['git', '-C', h, 'config', k, v], check=True)
-    subprocess.run(['git', '-C', h, 'add', 'knowledge'], check=True)
-    assert knowstale._commit(h, ['knowledge/moved.md'], 'add')
-    assert knowstale._git(['ls-files', '--error-unmatch', '--', 'knowledge/moved.md'], h)[0] == 0
+    assert knowlog.record(h, 'R7: checked', [('moved.md', 'abc1234', [])])[0]
+    assert kn.checks(kn.knowledge_dir(fam))['moved.md']['as_of'] == 'abc1234'
 
 
 def test_denied_skill_commits_in_the_knowledge_repo(tmp_path):

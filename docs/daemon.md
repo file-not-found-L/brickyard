@@ -149,7 +149,7 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
     (`briefs.flush_step`, used by the rotate and pause turns) is: findings into findings.md, progress onto
     the board (`ab note`); task_plan.md and progress.md are not hand-edited.
     **knowledge/ (R1027, R1351):** a plan dir with a `knowledge/` subdir (one `<slug>.md` per entry, front
-    matter `title:`/`evidence:`) switches the knowledge rules over (`brickyard/knowledge.py`): briefs, flush
+    matter `title:`/`anchor:`) switches the knowledge rules over (`brickyard/knowledge.py`): briefs, flush
     and the successor brief say "edit/add knowledge/<slug>.md, run the plan lint (runtime `tool_cmds()['lint']`,
     exported to instances as `AB_PLAN_LINT`), `git -C <plan> commit … -- knowledge/<file>`"; the R1025 check
     turns on with knowledge/ alone and then needs the line to name an entry (slug, title, or an old findings.md
@@ -711,7 +711,7 @@ here is this machine's run setting.
 | `manual_skills` | `[]` | Playbooks | Playbooks that are off unless a plan turns them on, comma-separated: each gets a row in the Playbooks menu. |
 | `runtime` | — | file only | `{adapter, options}`: the adapter `path.py:Class` (or `module:Class`) and its options, passed to it unchanged. Not in the console panel on purpose: the options hold the allowed tools, add_dirs and the permission mode, and an editable permission key would let an instance widen its own. |
 | `worktrees` | `{}` | file only | Per workload `{repo, base, dir, name, branch}`: one git worktree per instance (R261, see "One git worktree per instance"). Console: settings drawer, "Code (needs Allow changes)". |
-| `code_repos` | `{}` | file only | `{name: checkout}`: repos instances only read (no worktree). `ab code map` and knowledge anchors `<name>:<path>` (as_of, staleness) resolve through them, besides each `worktrees.*.repo`. Never `AB_REPOS`: `ab done` does not auto-commit here. Console: settings drawer, "Reference (read only)" (R1109, R1124, R3676). |
+| `code_repos` | `{}` | file only | `{name: checkout}`: repos instances only read (no worktree). `ab code map` and knowledge anchors `<name>:<path>` (checks, staleness) resolve through them, besides each `worktrees.*.repo`. Never `AB_REPOS`: `ab done` does not auto-commit here. Console: settings drawer, "Reference (read only)" (R1109, R1124, R3676). |
 | `workdir` | project root | file only | Working dir of every instance. |
 | `workdirs` | `{}` | file only | Per workload: its working dir, over `workdir`. |
 | `repos` | `{}` | file only | Per workload: git repos (a path or a list) passed as `AB_REPOS`; `ab claim` records their HEADs, `ab done` auto-commits leftovers and records the task's commits for Rewind (`src/brickyard/gittrack.py`). |

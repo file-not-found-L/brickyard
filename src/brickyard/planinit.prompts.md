@@ -11,7 +11,7 @@ class: interface
 watch: [#FINDINGS_POINTER, #setup, brickyard:src/brickyard/plan.py#knowledge_lint]
 
 # Findings
-Kept in `knowledge/` (one file per entry, front matter `title:`, `anchor:` and `evidence:`). Check with `ab plan lint <plan_dir>` before committing.{nl}
+Kept in `knowledge/` (one file per entry, front matter `title:` and `anchor:`). Check with `ab plan lint <plan_dir>` before committing.{nl}
 
 @@ blank.goal
 class:

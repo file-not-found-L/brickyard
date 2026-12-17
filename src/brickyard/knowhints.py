@@ -136,6 +136,23 @@ def _names(path, anchor):
     return anchor == path or anchor.endswith('/' + path) or path.startswith(anchor + '/')
 
 
+def _whole(fm, text):
+    """The text of an entry its pairings go by: title, keywords, body."""
+    t = fm.get('title')
+    return f'{kn._unquote(t if isinstance(t, str) else "")}\n{" ".join(kn.as_list(fm.get("keywords")))}\n{kn.body(text)}'
+
+
+def _sig(whole):
+    return hashlib.sha1(whole.encode('utf-8')).hexdigest()[:12]
+
+
+def text_sig(text):
+    """-> the `sig` load() gives an entry file with this text."""
+    from .plan import front_matter
+    text = text.replace('\r\n', '\n')
+    return _sig(_whole(front_matter(text) or {}, text))
+
+
 def load(plan_dir):
     """-> [{'name', 'title', 'anchor', 'head': terms, 'body': terms, 'noncode', 'stale', 'text', 'sig'}] of the
     entries of the plan's knowledge/. noncode: anchored on user:/env:/tool:; text: title + body (for cross_pairs);
@@ -143,6 +160,7 @@ def load(plan_dir):
     from .plan import front_matter
     kd = kn.knowledge_dir(plan_dir)
     marks = kn.read_marks(plan_dir)     # R11095-3: stale marks are runtime state
+    log = kn.checks(kd)                 # R17953: who changed it and its last check, from git
     out = []
     for p in kn.entry_files(kd) if kd else ():
         n = os.path.basename(p)
@@ -153,18 +171,18 @@ def load(plan_dir):
                 text = fh.read()
         except OSError:
             continue
-        fm = front_matter(text) or {}
+        fm = kn.recorded(front_matter(text) or {}, n, log)
         s = lambda k: fm[k] if isinstance(fm.get(k), str) else ''
         anchor = _anchor_path(s('anchor')) if s('anchor').strip() else ''
         head = terms(' '.join([s('title'), n[:-3], os.path.basename(anchor), *kn.as_list(fm.get('keywords'))]))
-        rest = terms(' '.join([kn.body(text), s('evidence'), *kn.as_list(fm.get('watch'))])) - head
+        rest = terms(' '.join([kn.body(text), s('cites'), *kn.as_list(fm.get('watch'))])) - head
         kind = kn.norm_anchor(s('anchor')).partition(':')[0] if ':' in s('anchor') else ''
         title = kn._unquote(s('title'))
-        whole = f'{title}\n{" ".join(kn.as_list(fm.get("keywords")))}\n{kn.body(text)}'
+        whole = _whole(fm, text)
         out.append({'name': n, 'title': title, 'anchor': anchor, 'head': head, 'body': rest,
                     'noncode': kind in kn.NON_CODE_KINDS + ('tool',),
                     'stale': bool(marks and kn.stale_mark(marks, n, s('as_of').strip())),
-                    'text': whole, 'sig': hashlib.sha1(whole.encode('utf-8')).hexdigest()[:12],
+                    'text': whole, 'sig': _sig(whole),
                     'size': len(text.encode('utf-8'))})
     return out
 

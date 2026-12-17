@@ -210,9 +210,7 @@ def _stale(plan, kd, names):
     the cached index). Never raises."""
     from brickyard import knowledge as kn
     try:
-        marks = kn.read_marks(plan)
-        return {n for n in names if n in (marks.get('stale') or {})
-                and kn.stale_mark(marks, n, kn.entry_as_of(os.path.join(kd, n)))}
+        return kn.holding(kn.read_marks(plan), kd, names)
     except Exception:
         return set()
 

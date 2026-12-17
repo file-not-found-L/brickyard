@@ -6,7 +6,7 @@ class:
   - interface: the rest (what the mark means, stamp and commit)
 watch: [#STALE_NOTE, #_knowledge]
 
-(stale): a commit touched its anchor since it was stamped. If you read that code this turn, compare the entry with it sentence by sentence: still right, stamp it; wrong, rewrite it (then stamp and commit it as the knowledge rules say). Did not read that code: leave it, rely on it with care.
+(stale): a commit touched its anchor since it was stamped. If you read that code this turn, compare the entry with it sentence by sentence: still right, stamp it (that commits the check; nothing else to commit); wrong, rewrite it (then commit and stamp it as the knowledge rules say). Did not read that code: leave it, rely on it with care.
 
 @@ recheck
 class: interface
