@@ -58,7 +58,7 @@ watch: [#frame_text]
 class: interface
 watch: [#settle, #planned_cause]
 
---confirm takes over the cause of the plan item this card was posted for, and this card has none that is a fix: record the cause with the five fields or --not-a-fix
+--confirm takes over the cause of the plan item this card does, and this card has none that is a fix: record the cause with the five fields or --not-a-fix
 
 @@ settle.confirm-alone
 class: interface

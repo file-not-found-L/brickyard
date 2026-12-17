@@ -296,7 +296,7 @@ this card fixes nothing wrong (a new feature, a change the user asked for): why;
 class: interface
 watch: [#_parser, brickyard:src/brickyard/causegate.py#settle]
 
-R12148-3: the plan item this card was posted for carries a cause and its repro still fails: its failing output now; takes that cause over, alone
+R12148-3: the plan item this card does carries a cause and its repro still fails: its failing output now; takes that cause over, alone
 
 @@ help.cause.not-reproduced
 class: interface
