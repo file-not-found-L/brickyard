@@ -344,6 +344,13 @@ class KeepTest(unittest.TestCase):
         open(os.path.join(self.tmp.name, 'stop'), 'w').close()
         while pid_alive(pid) is not False:             # R11189: no deadline
             time.sleep(0.05)
+        # On Windows an exit code can be visible before the process leaves the
+        # snapshot read by kept_scan. Wait for that snapshot before the next tick.
+        if os.name == 'nt':
+            deadline = time.monotonic() + 10
+            while ProcTable.read().alive(pid) is not False:
+                self.assertLess(time.monotonic(), deadline, f'pid {pid} still in the Windows snapshot')
+                time.sleep(0.05)
 
     def test_daemon_restarts_a_gone_process_then_gives_up(self):
         p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
