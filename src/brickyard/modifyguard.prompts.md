@@ -52,12 +52,12 @@ it is inside the code repo {repo}
 
 @@ refusal
 class:
-  - wish: what a family maintains changes only with the user's authorization
+  - wish: what a family maintains changes only with the user's authorization; a change is proposed only as a checklist with its root cause
   - habit: Do not get around it with a shell command or a script
   - interface: the rest
 watch: [#refusal, "brickyard:src/brickyard/promptscope.py", "brickyard:src/brickyard/board.py#Board.grant"]
 
-[brickyard modify guard] {ids} is not authorized to modify what this family maintains (its code, runbooks, skills, policy), so this write to {path} is refused: {where}. Outside the families' code repos, skills and policy files you may write. Do not get around it with a shell command or a script. Put the change you would make (file, what, why) in your explain or in a question to the user; the user authorizes it by ticking Allow changes with the answer (or on a Quote), and an authorized worker then makes it.
+[brickyard modify guard] {ids} is not authorized to modify what this family maintains (its code, runbooks, skills, policy), so this write to {path} is refused: {where}. Outside the families' code repos, skills and policy files you may write. Do not get around it with a shell command or a script. Propose the change only as your result's `checklist`, each to-do with its root cause (`ab rules checklist` prints the form); the user has it made by Quoting the result with Allow changes ticked.
 
 @@ git.reference
 class:
@@ -76,12 +76,12 @@ it names no repo (in a repo that is not code, and for knowledge/, write `git -C 
 
 @@ git.refusal
 class:
-  - wish: what a family maintains changes only with the user's authorization
+  - wish: what a family maintains changes only with the user's authorization; a change is proposed only as a checklist with its root cause
   - habit: Do not get around it with another spelling or a script
   - interface: the rest
 watch: [#git_refusal, "brickyard:src/brickyard/gitcmd.py", "brickyard:src/brickyard/board.py#Board.grant"]
 
-[brickyard modify guard] {ids} is not authorized to modify what this family maintains, so this `git {verb}` is refused: {where}. Nothing of this command line has run. Do not get around it with another spelling or a script. Put the change you would make (file, what, why) in your explain or in a question to the user; the user authorizes it by ticking Allow changes.
+[brickyard modify guard] {ids} is not authorized to modify what this family maintains, so this `git {verb}` is refused: {where}. Nothing of this command line has run. Do not get around it with another spelling or a script. Propose the change only as your result's `checklist`, each to-do with its root cause (`ab rules checklist` prints the form); the user has it made by Quoting the result with Allow changes ticked.
 
 @@ git.unknown
 class: interface
