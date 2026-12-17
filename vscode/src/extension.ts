@@ -1,6 +1,8 @@
-// Brickyard for VS Code: the brickyard console in a tab, its tasks / questions / instances in the side bar.
-// Everything goes through the console's HTTP API or the brickyard CLI; this extension keeps no board state of
-// its own.
+// Brickyard for VS Code: the brickyard console in a tab, its tasks / questions / instances in the side bar,
+// and the Claude Code hooks for interactive sessions. Everything goes through the console's HTTP API or the
+// brickyard CLI; this extension keeps no board state of its own.
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import * as claude from './claude';
@@ -8,10 +10,13 @@ import { ConsoleClient } from './client';
 import { Controller, sleep } from './controller';
 import { posix, samePath } from './env';
 import * as files from './files';
+import * as i18n from './i18n';
 import * as model from './model';
 import { consoleHtml, isWebUrl } from './page';
 import * as proc from './proc';
+import { brickyardHooks, mergeSettings, OtherSettings } from './settingsFile';
 import * as shared from './shared';
+import * as update from './update';
 
 const t = (m: string, ...a: Array<string | number>) => vscode.l10n.t(m, ...a);
 const tr: model.Translate = t;
@@ -144,7 +149,35 @@ export function activate(ctx: vscode.ExtensionContext) {
     return c.family ? shared.joinedBoard(c.family.dir) : undefined;
   }
 
-  // the shared board's local server keeps its port (per board): the page's storage (drafts, theme) belongs to it
+  // the pages' language (i18n.ts): Chinese under a Chinese VS Code until the 中/EN button picks one; both tabs follow
+  const PAGE_LANG = 'brickyard.pageLang';
+  const pageLang = (): i18n.Lang => {
+    const v = ctx.globalState.get<string>(PAGE_LANG);
+    return i18n.isLang(v) ? v : vscode.env.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  };
+  let dict: i18n.Dict | null | undefined;
+  const zhDict = (): i18n.Dict | undefined => {
+    if (dict === undefined) {
+      try {
+        dict = i18n.readDict(path.join(ctx.extensionPath, 'i18n', 'zh-cn.json'));
+      } catch (e) {
+        dict = null;
+        c.log(String((e as any)?.message ?? e));
+      }
+    }
+    return dict ?? undefined;
+  };
+  const pageLangHooks: shared.PageLang = {
+    script: () => {
+      const d = zhDict();
+      return d ? i18n.i18nScript(d, pageLang()) : undefined;
+    },
+    setLang: (l) => {
+      void ctx.globalState.update(PAGE_LANG, l);
+      for (const p of [panel, sharedPanel]) void p?.webview.postMessage({ type: 'brickyard.lang', lang: l });
+    },
+  };
+  // each local server keeps its port (per page address): the page's storage (drafts, theme) belongs to it
   const PORTS = 'brickyard.proxyPorts';
   const portFor = (target: string) => ctx.globalState.get<Record<string, number>>(PORTS)?.[target];
   const keepPort = (target: string, port: number) => {
@@ -160,7 +193,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       const board = joined();
       if (!board) return notJoined();
       if (sharedServer && sharedServer.target !== board.url) closeShared();
-      sharedServer ??= new shared.SharedBoardServer(board.url, { port: portFor(board.url) });
+      sharedServer ??= new shared.SharedBoardServer(board.url, { lang: pageLangHooks, port: portFor(board.url) });
       await sharedServer.start();
       keepPort(board.url, sharedServer.port);
       // the token stays in the #fragment: the page reads it, the address handed on carries none
@@ -188,12 +221,30 @@ export function activate(ctx: vscode.ExtensionContext) {
     }
   }
 
+  // this machine's console comes through a local server too (shared.ts), which adds the language script; the
+  // page keeps that address (its storage, as drafts, belongs to it) even without a dictionary
+  let consoleServer: shared.SharedBoardServer | undefined;
+  const closeConsoleServer = () => {
+    consoleServer?.close();
+    consoleServer = undefined;
+  };
+  ctx.subscriptions.push({ dispose: closeConsoleServer });
+
   async function openConsole() {
     try {
       const cl = await c.ensureConsole(true);
       if (!cl) return;
       // embed=vscode: the console draws its own dialogs (the webview sandbox blocks confirm / prompt / alert)
-      const page = cl.url('/', { embed: 'vscode' });
+      let page = cl.url('/', { embed: 'vscode' });
+      const target = new URL(cl.base).origin;
+      if (consoleServer && consoleServer.target !== target) closeConsoleServer();
+      {
+        consoleServer ??= new shared.SharedBoardServer(target, { localConsole: true, lang: zhDict() ? pageLangHooks : undefined, port: portFor(target) });
+        await consoleServer.start();
+        keepPort(target, consoleServer.port);
+        const u = new URL(page);
+        page = `http://127.0.0.1:${consoleServer.port}${u.pathname}${u.search}`;
+      }
       const ext = await vscode.env.asExternalUri(vscode.Uri.parse(page));
       const src = ext.toString(true);
       const origin = `${ext.scheme}://${ext.authority}`;
@@ -205,6 +256,7 @@ export function activate(ctx: vscode.ExtensionContext) {
         p.onDidDispose(() => {
           sub.dispose();
           panel = undefined;
+          closeConsoleServer();
         });
         panel = p;
       }
@@ -254,6 +306,105 @@ export function activate(ctx: vscode.ExtensionContext) {
     }
   });
 
+  // ------------------------------------------------------------ update (update.ts)
+  let updating = false;
+  /** Pull the checkout (brickyard.repoPath), build and install a newer extension, restart a console whose code
+   * changed. `manual`: from the command (says what it found, may ask for the checkout); else the background check
+   * (silent unless it installed something). `reload`: reload the window after an install without asking. */
+  async function runUpdate(manual: boolean, reload = false): Promise<void> {
+    if (updating) {
+      if (manual) void vscode.window.showInformationMessage(t('Brickyard is updating already.'));
+      return;
+    }
+    const repo = await c.repo(manual);
+    if (!repo) return;
+    const release = update.lock(repo);
+    if (!release) {
+      if (manual) void vscode.window.showInformationMessage(t('Another VS Code window is updating Brickyard.'));
+      return;
+    }
+    updating = true;
+    try {
+      const res = await vscode.window.withProgress({
+        location: manual ? vscode.ProgressLocation.Notification : vscode.ProgressLocation.Window, title: t('Updating Brickyard'),
+      }, async (prog) => {
+        prog.report({ message: t('checking {0}', repo) });
+        const st = await update.status(repo);
+        const depsBefore = update.deps(repo);
+        let changed: string[] = [];
+        if (st.behind > 0) {
+          if (st.dirty) throw new update.UpdateError(t('{0} has changed files. Commit or stash them, then update again.', repo));
+          if (st.ahead > 0) throw new update.UpdateError(t('{0} has {1} commits that {2} lacks. Push or rebase them, then update again.', repo, st.ahead, st.upstream));
+          prog.report({ message: t('pulling {0} commits', st.behind) });
+          changed = await update.pull(repo, st);
+          c.log(t('Pulled {0} commits into {1} ({2} files changed)', st.behind, repo, changed.length));
+        }
+        const running = String(ctx.extension.packageJSON.version ?? '0');
+        const v = update.repoVersion(repo);
+        let installed: string | undefined;
+        let waiting: string | undefined;   // installed before, the window not reloaded yet
+        if (v && update.newer(v, running)) {
+          if (update.installedBeside(ctx.extension.extensionPath, ctx.extension.id.toLowerCase(), v)) {
+            waiting = v;
+          } else {
+            prog.report({ message: t('building {0}', v) });
+            const vsix = await update.build(repo, update.deps(repo) !== depsBefore, c.cfg.get<string>('npmCache', '').trim());
+            prog.report({ message: t('installing {0}', v) });
+            await vscode.commands.executeCommand('workbench.extensions.installExtension', vscode.Uri.file(vsix));
+            c.log(t('Installed Brickyard {0} from {1}', v, vsix));
+            installed = v;
+          }
+        }
+        let restarted: string | undefined;
+        if (update.consoleCodeChanged(changed) && c.family && c.consoleUp) {
+          prog.report({ message: t('restarting the console') });
+          const r = await c.python(repo, ['-c', 'import sys\nfrom brickyard.daemon import console\nok, msg = console.restart(sys.argv[1], 20)\nprint(msg)\nsys.exit(0 if ok else 1)', c.family.dir]);
+          restarted = r.code === 0 ? t('the console restarted with the new code') : t('the console did not restart: {0}', (r.stderr || r.stdout).trim().slice(0, 200));
+          if (r.code === 0 && panel) await openConsole();
+        }
+        return { behind: st.behind, installed, waiting, console: restarted };
+      });
+      const reloadNow = t('Reload Window');
+      const ready = res.installed ?? res.waiting;
+      if (ready) {
+        if (reload) {
+          await vscode.commands.executeCommand('workbench.action.reloadWindow');
+          return;
+        }
+        const msg = t('Brickyard {0} is installed. Reload the window to use it.', ready) + (res.console ? ` (${res.console})` : '');
+        if (await vscode.window.showInformationMessage(msg, reloadNow) === reloadNow) {
+          await vscode.commands.executeCommand('workbench.action.reloadWindow');
+        }
+      } else if (res.console) {
+        void vscode.window.showInformationMessage(t('Brickyard pulled {0} commits; {1}.', res.behind, res.console));
+      } else if (manual) {
+        void vscode.window.showInformationMessage(res.behind
+          ? t('Brickyard pulled {0} commits; the extension is up to date ({1}).', res.behind, String(ctx.extension.packageJSON.version))
+          : t('Brickyard is up to date ({0}).', String(ctx.extension.packageJSON.version)));
+      }
+    } catch (e) {
+      const msg = t('Brickyard update: {0}', String((e as any)?.message ?? e));
+      c.log(msg);
+      if (manual) void vscode.window.showWarningMessage(msg);
+    } finally {
+      updating = false;
+      release();
+    }
+  }
+  reg('brickyard.update', () => runUpdate(true));
+  // vscode://file-not-found-l.brickyard-vscode/update[?reload=1]: the same from outside VS Code (code --open-url)
+  ctx.subscriptions.push(vscode.window.registerUriHandler({
+    handleUri(uri: vscode.Uri) {
+      if (uri.path === '/update') void runUpdate(true, new URLSearchParams(uri.query).get('reload') === '1');
+    },
+  }));
+  const autoUpdate = () => {
+    if (c.cfg.get<boolean>('autoUpdate', true)) void runUpdate(false);
+  };
+  const firstCheck = setTimeout(autoUpdate, 60 * 1000);
+  const hourly = setInterval(autoUpdate, 60 * 60 * 1000);
+  ctx.subscriptions.push({ dispose: () => { clearTimeout(firstCheck); clearInterval(hourly); } });
+
   reg('brickyard.selectFamily', async () => {
     const pick = await vscode.window.showQuickPick(
       c.families.map((f) => ({ label: f.name, description: f.dir, f })), { placeHolder: t('Family to show') });
@@ -275,6 +426,20 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (res?.id) done(res.to && res.to !== 'user' ? t('{0} posted to {1}', res.id, res.to) : t('{0} posted; choose its workload under Needs You', res.id));
   });
 
+  /** Upstream R14079: a question whose every answer changes code (`ab post --needs-changes`). The page's answer box
+   * asks for the Allow changes tick there; the side bar asks the same once the answer is chosen. Without it the
+   * answer authorizes nothing. {} = answer only, { modify: true } = Allow changes, undefined = dismissed. */
+  async function allowChanges(it: any): Promise<{ modify?: true } | undefined> {
+    if (!it.needs_changes || it.discuss) return {};
+    const pick = await vscode.window.showQuickPick([
+      { label: t('Allow changes'), detail: t('The task that asked may change code to carry out this answer.'), modify: true },
+      { label: t('Answer only'), detail: t('The answer authorizes nothing: the task can only propose.'), modify: false },
+    ], { title: t('{0}: every answer here changes code', it.id), ignoreFocusOut: true });
+    return pick && (pick.modify ? { modify: true } : {});
+  }
+  const answered = (id: string, grant: { modify?: true }) =>
+    grant.modify ? t('Answered {0} (changes allowed)', id) : t('Answered {0}', id);
+
   reg('brickyard.answer', async (n?: any) => {
     const it = itemOf(n);
     if (!it?.id) return;
@@ -291,14 +456,17 @@ export function activate(ctx: vscode.ExtensionContext) {
       const pick = await vscode.window.showQuickPick(items, { title, placeHolder: model.oneLine(it.body, 200) });
       if (!pick) return;
       if (pick.key) {
-        await post('/api/answer', { id: it.id, option: pick.key, text: '' }, t('Answered {0}', it.id));
+        const grant = await allowChanges(it);
+        if (grant) await post('/api/answer', { id: it.id, option: pick.key, text: '', ...grant }, answered(it.id, grant));
         return;
       }
     }
     const text = await vscode.window.showInputBox({
       title: it.title, prompt: model.oneLine(it.body, 300) || undefined, ignoreFocusOut: true,
     });
-    if (text?.trim()) await post('/api/answer', { id: it.id, text }, t('Answered {0}', it.id));
+    if (!text?.trim()) return;
+    const grant = await allowChanges(it);
+    if (grant) await post('/api/answer', { id: it.id, text, ...grant }, answered(it.id, grant));
   });
 
   for (const decision of ['approve', 'reject'] as const) {
@@ -500,6 +668,29 @@ export function activate(ctx: vscode.ExtensionContext) {
     }
   });
 
+  reg('brickyard.startSuccessor', async () => {
+    const fam = c.family;
+    const repo = await c.repo();
+    if (!fam || !repo) return;
+    const plans = files.planDirs(fam);
+    const pick = plans.length === 1 ? { dir: plans[0] } : await vscode.window.showQuickPick(
+      plans.map((d) => ({ label: files.workloadOf(d), description: d, dir: d })), { placeHolder: t('Workload to continue') });
+    if (!pick) return;
+    const r = await c.python(repo, [path.join(repo, 'adapters', 'claude_code', 'rotation_hook.py'), '--successor-prompt', pick.dir]);
+    const prompt = r.stdout.trim();
+    if (r.code !== 0 || !prompt) {
+      fail(t('Could not build the successor brief: {0}', (r.stderr || r.stdout).trim().slice(0, 300)));
+      return;
+    }
+    if (claude.installed()) {
+      await claude.openTab(undefined, prompt);
+      done(t('The brief is in the new Claude Code tab. Send it to start.'));
+    } else {
+      await vscode.env.clipboard.writeText(prompt);
+      void vscode.window.showInformationMessage(t('Claude Code is not installed. The successor brief is on the clipboard.'));
+    }
+  });
+
   /** Start Daemon, after a modal. -> true when the daemon runs afterwards. Whether the daemon is down
    * (model.daemonDown: then the console's can_start, which counts a daemon that died as running, is skipped) is
    * read after client() has refreshed the state, unless the caller says so. Paused workloads are resumed only
@@ -611,15 +802,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     });
     if (!name) return;
     const fdir = path.join(root, '.planning', name);
-    const rel = posix(path.relative(root, fdir));
     // a new plan (ab plan init), an existing task_plan.md without a board (ab plan adopt), or both there
     const step = files.planStep(fdir);
-    if (step === 'none') {
-      await c.discover();
-      await c.refresh();
-      void vscode.window.showInformationMessage(t('{0} has a plan and a board already.', rel));
-      return;
-    }
     let goal = '';
     if (step === 'init') {
       const g = await vscode.window.showInputBox({
@@ -629,19 +813,80 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (g === undefined) return;
       goal = g.trim();
     }
+    const settingsRel = '.claude/settings.local.json';
+    const settingsPath = path.join(root, settingsRel);
+    let current: any;
+    if (fs.existsSync(settingsPath)) {
+      try {
+        current = JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
+      } catch {
+        fail(t('{0} is not valid JSON; fix it and run this again.', settingsPath));
+        return;
+      }
+    }
+    // Claude Code runs the hooks of every settings file, so hooks already in these are not added again
+    const others: OtherSettings[] = [];
+    for (const [label, p] of [['.claude/settings.json', path.join(root, '.claude', 'settings.json')],
+                              ['~/.claude/settings.json', path.join(os.homedir(), '.claude', 'settings.json')]]) {
+      try {
+        others.push({ name: label, settings: JSON.parse(fs.readFileSync(p, 'utf-8')) });
+      } catch {
+        /* missing or not JSON: nothing in it counts */
+      }
+    }
+    const adapter = posix(path.join(repo, 'adapters', 'claude_code'));
+    let merged: ReturnType<typeof mergeSettings>;
+    try {
+      merged = mergeSettings(current, brickyardHooks(c.pythonExe(), adapter),
+        { AB_DEFAULT_PLAN_DIR: posix(fdir), AB_HANDOFF_HOST: 'vscode' }, others);
+    } catch (e) {
+      fail(t('{0} cannot be merged: {1}. Fix it and run this again.', settingsPath, String((e as any)?.message ?? e)));
+      return;
+    }
+    // the file holds this machine's paths: keep it out of git (info/exclude, not a tracked .gitignore change)
+    const ignore = await proc.gitExcludeTarget(root, settingsRel);
+    const rel = (p: string) => posix(path.relative(root, p));
     const lines = [
       t('Writes (no daemon is started):'),
-      '• ' + (step === 'init' ? t('{0}: plan and board', rel) : t('{0}: a board for the existing task_plan.md (ab plan adopt)', rel)),
+      '• ' + (step === 'init' ? t('{0}: plan and board', rel(fdir))
+        : step === 'adopt' ? t('{0}: a board for the existing task_plan.md (ab plan adopt)', rel(fdir))
+          : t('{0}: has a plan and a board already', rel(fdir))),
+      '• ' + t('{0}: Claude Code hooks for the board, and AB_DEFAULT_PLAN_DIR / AB_HANDOFF_HOST', settingsRel),
     ];
+    if (ignore) lines.push('• ' + t('{0}: the line {1}, so git ignores {2}', rel(ignore.exclude), ignore.pattern, settingsRel));
+    lines.push(t('It adds only what is missing; of what is there, it only rewrites hooks an older version of this extension wrote. Hooks already in .claude/settings.json or ~/.claude/settings.json are not added again.'));
     const yes = t('Set Up');
     const ok = await vscode.window.showWarningMessage(t('Set up Brickyard in {0}?', wf.name), { modal: true, detail: lines.join('\n') }, yes);
     if (ok !== yes) return;
-    const args = ['-m', 'brickyard', 'plan', step, fdir, '--workload', name];
-    if (goal) args.push('--goal', goal);
-    const r = await c.python(repo, args, root);
-    if (r.code !== 0) {
-      fail(t('ab plan {0} failed: {1}', step, (r.stderr || r.stdout).trim().slice(0, 300)));
-      return;
+
+    if (step !== 'none') {
+      const args = [path.join(repo, 'adapters', 'claude_code', 'abx.py'), 'ab', 'plan', step, fdir, '--workload', name];
+      if (goal) args.push('--goal', goal);
+      const r = await c.python(repo, args, root);
+      if (r.code !== 0) {
+        fail(t('ab plan {0} failed: {1}', step, (r.stderr || r.stdout).trim().slice(0, 300)));
+        return;
+      }
+    }
+    const { settings, added, elsewhere, stale } = merged;
+    if (added.length) {
+      fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+      fs.writeFileSync(settingsPath, JSON.stringify(settings, null, 2) + '\n', 'utf-8');
+    }
+    c.log(t('Set up {0}: {1}', fdir, added.join(', ') || t('nothing to add')));
+    if (elsewhere.length) c.log(t('Already set in another settings file, not added: {0}', elsewhere.join(', ')));
+    if (stale.length) {
+      const msg = t('These hooks do nothing since 0.4.0; remove them: {0}', stale.join(', '));
+      c.log(msg);
+      void vscode.window.showWarningMessage(msg);
+    }
+    if (ignore) {
+      try {
+        proc.appendExclude(ignore.exclude, ignore.pattern);
+        c.log(t('Added {0} to {1}', ignore.pattern, ignore.exclude));
+      } catch (e) {
+        c.log(String((e as any)?.message ?? e));
+      }
     }
     await c.discover();
     await c.refresh();
@@ -649,7 +894,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       fail(t('No board was made in {0}. See the Brickyard log.', fdir));
       return;
     }
-    done(t('Brickyard is set up in {0}.', rel));
+    done(t('Brickyard is set up. New Claude Code sessions in this folder see the board.'));
   });
 
   // ------------------------------------------------------------ start
@@ -665,7 +910,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.window.onDidChangeWindowState((w) => { if (w.focused) c.wake(); }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => void c.discover()),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration('brickyard.familyDir')) void c.discover();
+      // a value set only under the name before 0.5.0 (agentboard.*) still counts
+      if (e.affectsConfiguration('brickyard.familyDir') || e.affectsConfiguration('agentboard.familyDir')) void c.discover();
     }),
   );
   void (async () => {

@@ -1,4 +1,4 @@
-# Brickyard · 独立版
+# Brickyard · 中文 VS Code 版
 
 这是 [ftttank/brickyard](https://github.com/ftttank/brickyard) 的公开分支。Brickyard 让多个编码会话通过共享看板协作。守护进程调度任务，执行器在独立的工作树中运行实例。Claude Code、Codex、DeepSeek 和 Gemini CLI 等后端的接入方式见下文。
 
@@ -8,7 +8,17 @@
 | [`standalone`](https://github.com/file-not-found-L/brickyard/tree/standalone) | 保留本项目的交互会话 hook 和本机适配，附上游的英文扩展 |
 | [`vscode`](https://github.com/file-not-found-L/brickyard/tree/vscode) | 在独立版基础上提供中文扩展、控制台翻译和交互会话交接 |
 
-需要中文 VS Code 扩展时，请切换到 [`vscode` 分支](https://github.com/file-not-found-L/brickyard/tree/vscode)，按其中的安装说明操作。
+## 安装中文扩展
+
+需要 Python 3.11 或更高版本、Git 和 VS Code。在 [GitHub Actions](https://github.com/file-not-found-L/brickyard/actions/workflows/ci.yml?query=branch%3Avscode) 中选择 `vscode` 分支构建，下载 `brickyard-vscode-0.8.7`，解压后在扩展视图中选择“从 VSIX 安装”。也可用 Node.js 22 或更高版本在本机[构建扩展](docs/vscode.md)。
+
+```powershell
+git clone -b vscode https://github.com/file-not-found-L/brickyard.git
+cd brickyard
+python -m pip install -e .
+```
+
+把 `brickyard.repoPath` 设为上面克隆的仓库目录，重新加载 VS Code 窗口。已使用旧仓库的用户可另建目录，保留原有看板和项目文件。只想手动更新时，请将 `brickyard.autoUpdate` 设为 `false`。
 
 ## 组成
 
@@ -18,18 +28,19 @@
 
 ## 这个 fork 的改动
 
+- `vscode/` 是 VS Code 扩展 Brickyard。控制台在编辑器标签页中打开；侧边栏列出待处理事项、任务和实例，可以直接回答提问、批准提议、分配工作线、停止实例，启动、暂停或终止守护进程，选择 agent 后端，或打开 Claude Code、Codex 实例的会话。命令“设置工作区”为项目建好看板并装上 Claude Code hook。上下文快满时，由新的 Claude Code 标签页接手。上游 `main` 里也有这个扩展（来自本 fork 的 PR #1），但没有中文界面、自动更新和交互会话的 hook。详见 [docs/vscode.md](docs/vscode.md)。
 - 没有 planning-with-files 时，hook 和 `abx.py` 也能找到计划和实例 id（`adapters/claude_code/session_resolve.py`）；装了 planning-with-files 时，两者只用它的脚本，和上游相同。
 - `python -m brickyard.ui --detach` 在调用者的进程树之外启动控制台。控制台的 `/api/start` 接受 `{"resume": false}`：启动守护进程，但不恢复已暂停的工作线（VS Code 扩展用）。控制台在 VS Code 标签页中用页面内对话框，不用浏览器的 `confirm()`、`prompt()`、`alert()`。这几项和下面的 `api_key`、`login` 已由上游合入（R14205），现与上游相同。
 - 保留交互模式：`ab_inbox.py`、`rotation_hook.py --hook` 和 `rules_interactive.md`。上游在 R1305 删除了交互模式，本 fork 的 VS Code 扩展会为交互会话安装这两个 hook。`handoff_hook.py` 与上游相同（守护进程的 `--checkpoint`），交互会话的轮换在 `rotation_hook.py` 里。`rules_interactive.md` 按上游现在的命令写（`done --fields-file`、`--kind changed`、`ab rules <topic>`）；上游删除了 Jobs（R2108），交互会话的独立任务改为发到看板，由守护进程开实例。
 - 适配器的 `adapter.json` 保留 `api_key` 和 `login` 字段，VS Code 扩展用它们询问 key 和登录 Codex。
-- 测试和调试用的内容都在 `tests/` 下，测量脚本在 `tests/metrics/`（上游放在 `metrics/`，`ab_bench.py` 上游放在 `tools/`）。
+- 测试和调试用的内容都在 `tests/` 下，测量脚本在 `tests/metrics/`（上游放在 `metrics/`，`ab_bench.py` 上游放在 `tools/`），VS Code 扩展的测试在 `tests/vscode/`。
 - 上游在 R11254 把知识库移出了代码仓库，现在放在 `<计划文件夹>/.brickyard`，是单独的 git 仓库。本 fork 的分支里也没有它。
 
 每个版本的改动见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 接入的 agent
 
-执行器通过 `adapters/` 下的适配器启动和驱动实例。一个家族用哪个后端写在全局的 `~/.config/brickyard/policy.json` 里（`families.<计划文件夹名>.runtime`，没写时用顶层的 `runtime`；上游在 R4805 去掉了每个家族自己的 `policy.json`）。切换后端可以用 `ab --board <project>/.planning/<family>/_board adapter use <名称>` 或控制台的设置，守护进程重启后生效。
+执行器通过 `adapters/` 下的适配器启动和驱动实例。一个家族用哪个后端写在全局的 `~/.config/brickyard/policy.json` 里（`families.<计划文件夹名>.runtime`，没写时用顶层的 `runtime`；上游在 R4805 去掉了每个家族自己的 `policy.json`）。切换后端可以用 `ab --board <project>/.planning/<family>/_board adapter use <名称>`、控制台的设置或扩展的“选择 agent 后端”，守护进程重启后生效。
 
 | 后端 | 适配器 | 需要什么 | 运行方式 |
 |---|---|---|---|
@@ -50,10 +61,10 @@ Codex 默认使用你自己的 Codex 目录（`$CODEX_HOME`，否则 `~/.codex`�
 
 **从 0.8.6 或更早版本升级**　新版控制台要求本机令牌。使用 VS Code 时，请按 [安装说明](docs/vscode.md) 重新构建并安装扩展，再重新加载窗口。旧扩展的侧边栏无法读取新版控制台。令牌保存在本机的 `<家族目录>/_runtime/owner.token`，无需复制到设置或仓库。
 
-不需要账号，也不调用模型。需要 Python 3.11 或更高和 git，核心只用标准库。
+不需要账号，也不调用模型。需要 Python 3.11 或更高和 git，核心只用标准库。不需要 VS Code 扩展时，把 `-b vscode` 换成 `-b standalone`。
 
 ```
-git clone -b standalone https://github.com/file-not-found-L/brickyard.git brickyard
+git clone -b vscode https://github.com/file-not-found-L/brickyard.git brickyard
 cd brickyard
 pip install -e .[test]
 python -m brickyard.ui.demo <空文件夹>
@@ -70,7 +81,7 @@ ab --board <dir>/_board --as scripts inbox
 
 `ab` 和 `brickyard` 是同一个命令，全部子命令见 `ab --help`。退出码：0 成功，2 用法或身份错误，3 冲突（CAS 认领失败），4 不存在或不允许。看板文件 `<project>/.planning/<family>/_board/board.jsonl` 每行一个事件，状态每次都从日志重新计算，`board.md` 是生成的视图。上游在 R11347 去掉了旧名兼容：不再读取 `~/.config/agentboard`、环境变量 `AGENTBOARD_REPO` 和 `import agentboard`。
 
-接上真正的 Claude Code（终端或 Claude 桌面版）的步骤见 [docs/setup-claude-code.md](docs/setup-claude-code.md)，内容与上游 README 的“试用”一节相同，另加交互会话的 hook：建看板、在 `task_plan.md` 里写工作线表、（可选）在项目的 `.claude/settings.json` 里加三条 hook 并在 `CLAUDE.md` 里指向规则，然后用 `python -m brickyard.daemon --family-dir <project>/.planning/<family> init-policy`、`tick --dry-run`、`run` 启动守护进程。`docs/` 中其余的英文文档来自上游：协作规则 `rules.md`，守护进程 `daemon.md`，控制面 `control.md`，计划格式 `plan.md`，交接 `handoff.md`，控制台 `ui.md`，接入新后端 `adapters.md`，上游的 VS Code 扩展 `vscode.md`，以及 `ingress.md`。
+接上真正的 Claude Code：在 VS Code 中见 [docs/vscode.md](docs/vscode.md)，在终端或 Claude 桌面版中见 [docs/setup-claude-code.md](docs/setup-claude-code.md)。`docs/` 中其余的英文文档来自上游：协作规则 `rules.md`，守护进程 `daemon.md`，控制面 `control.md`，计划格式 `plan.md`，交接 `handoff.md`，控制台 `ui.md`，接入新后端 `adapters.md`，以及 `ingress.md`。
 
 ## 目录
 
@@ -82,10 +93,10 @@ ab --board <dir>/_board --as scripts inbox
 | `adapters/deepseek/` | DeepSeek 适配器：用 `claude_code` 的运行时连接 DeepSeek |
 | `adapters/acp/` | ACP 适配器：驱动 Gemini CLI 等支持 Agent Client Protocol 的 CLI |
 | `desktop/` | 上游的桌面程序（Electron）：在单独的窗口里打开控制台，见 [docs/ui.md](docs/ui.md) |
-| `vscode/` | 上游的 VS Code 扩展（英文），见 [docs/vscode.md](docs/vscode.md)；本 fork 的版本在 `vscode` 分支 |
+| `vscode/` | VS Code 扩展 |
 | `docs/` | 文档 |
 | `tests/` | 测试和调试用的全部内容：pytest 测试（不花 token），测量脚本 `metrics/`，VS Code 扩展的测试 `vscode/` |
-| `tools/` | `mcp-gateway/`（可选组件：用一个 MCP 服务器代理多个，让会话的工具列表保持简短） |
+| `tools/` | `mcp-gateway/`（可选组件：用一个 MCP 服务器代理多个，让会话的工具列表保持简短）；`upstream_sync/`（自动同步上游，用法见 `sync.py` 开头的说明） |
 
 ## 限制
 

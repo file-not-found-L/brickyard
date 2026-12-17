@@ -12,4 +12,5 @@ build/
 vscode/node_modules/
 vscode/out/
 vscode/LICENSE
-vscode/*.vsix
+*.vsix
+tools/upstream_sync/sync.json

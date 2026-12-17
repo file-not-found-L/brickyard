@@ -1,7 +1,7 @@
 {
  "now": 1796675492.280303,
  "family": "demo",
- "family_dir": "/demo/.planning/demo",
+ "family_dir": "C:/demo\\.planning\\demo",
  "tasks": {
   "live": 4,
   "total": 4,
@@ -1144,7 +1144,7 @@
  },
  "gateway": {
   "present": false,
-  "path": "~/.mcp-gateway/state",
+  "path": "C:\\Users\\someone\\.mcp-gateway\\state",
   "reason": "no gateway state yet"
  },
  "mcp": {
@@ -1159,7 +1159,7 @@
  "families": [
   {
    "name": "demo",
-   "dir": "/demo/.planning/demo",
+   "dir": "C:/demo\\.planning\\demo",
    "home": true,
    "current": true,
    "needs_you": 3,

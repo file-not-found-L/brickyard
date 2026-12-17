@@ -33,9 +33,28 @@ export function cleanEnv(env: NodeJS.ProcessEnv, repo?: string): NodeJS.ProcessE
   return out;
 }
 
-/** Forward slashes, as the brickyard docs write paths. */
+/** Forward slashes: what the hooks and the brickyard docs use, and what both Bash and PowerShell accept. */
 export function posix(p: string): string {
   return p.replace(/\\/g, '/');
+}
+
+export interface HookEntry {
+  type: 'command';
+  command: string;
+  args?: string[];
+}
+
+/** A settings.json hook that runs `python <script> args`. Claude Code runs a hook's command line in Bash (Git
+ * Bash on Windows) or PowerShell, so it is written for both: forward slashes (Bash drops unquoted backslashes)
+ * and a bare python path (PowerShell rejects a quoted first word). A path that needs quoting (spaces, quotes,
+ * $ …) gets the exec form instead, `command` + `args`, which no shell parses. */
+export function hookEntry(python: string, script: string, ...args: string[]): HookEntry {
+  const exe = posix(python);
+  const file = posix(script);
+  if (/^[\p{L}\p{N}_.:/+~-]+$/u.test(exe) && !/["$`\\]/.test(file)) {
+    return { type: 'command', command: [exe, `"${file}"`, ...args].join(' ') };
+  }
+  return { type: 'command', command: exe, args: [file, ...args] };
 }
 
 export function samePath(a: string, b: string, win = process.platform === 'win32'): boolean {

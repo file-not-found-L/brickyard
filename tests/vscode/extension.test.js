@@ -1,6 +1,7 @@
 // The parts of the VS Code extension that need no VS Code, run against its compiled output:
 //   cd vscode && npm test        (compiles, then node --test ../tests/vscode/*.test.js)
 const assert = require('assert');
+const cp = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
@@ -10,14 +11,16 @@ const { test } = require('node:test');
 
 const EXT = path.join(__dirname, '..', '..', 'vscode');
 const out = (m) => require(path.join(EXT, 'out', m));
-const { cleanEnv, samePath } = out('env.js');
+const { cleanEnv, hookEntry, samePath } = out('env.js');
 const files = out('files.js');
 const model = out('model.js');
 const page = out('page.js');
 const proc = out('proc.js');
 const { ConsoleClient } = out('client.js');
+const { brickyardHooks, mergeSettings } = out('settingsFile.js');
+const { withFallback } = out('settings.js');
 const WIN = process.platform === 'win32';
-const APP_JS = path.join(EXT, '..', 'src', 'brickyard', 'ui', 'static', 'app.js');
+const hasGit = cp.spawnSync('git', ['--version'], { windowsHide: true }).status === 0;
 
 // a demo family's /api/state (python -m brickyard.ui.demo), local paths replaced
 const state = JSON.parse(fs.readFileSync(path.join(__dirname, 'state.json'), 'utf-8'));
@@ -32,7 +35,7 @@ test("needs-you count: the console's Waiting items and the unrouted tasks", () =
 test('waiting items and unrouted tasks map to nodes with the right context values', () => {
   const nodes = model.waitingNodes(state);
   const cards = state.tasks.tasks.filter((c) => c.unrouted);
-  // R9064: an unrouted task is a card in Tasks' Needs you, no longer a Waiting item
+  // upstream R9064: an unrouted task is a card in Tasks' Needs you, no longer a Waiting item
   assert.ok(cards.length && !state.waiting.items.some((i) => i.type === 'unrouted'));
   assert.strictEqual(nodes.length, state.waiting.items.length + cards.length);
   const ctx = (type) => nodes.filter((n) => n.item.type === type).map((n) => n.contextValue);
@@ -47,7 +50,7 @@ test('waiting items and unrouted tasks map to nodes with the right context value
   assert.deepStrictEqual([...candidates, ...others].sort(), [...state.workloads.known].sort());
   assert.deepStrictEqual(model.routeChoices({ route: { candidates: ['b'] } }, { workloads: { known: ['a', 'b', 'c'] } }),
     { candidates: ['b'], others: ['a', 'c'] });
-  // a console from before R9064: the Waiting item carries both lists, and its card is not listed twice
+  // a console from before 0.4.0: the Waiting item carries both lists, and its card is not listed twice
   const old = { waiting: { count: 1, items: [{ type: 'unrouted', id: 'R4', title: 'x', candidates: ['a'], others: ['b'] }] },
     tasks: { tasks: [{ id: 'R4', state: 'open', unrouted: true }] } };
   assert.strictEqual(model.waitingNodes(old).length, 1);
@@ -294,6 +297,34 @@ test('Set Up Workspace: init a new plan, adopt a plan without a board, else noth
   }
 });
 
+test('settings.local.json is added to info/exclude when git does not ignore it yet', { skip: !hasGit && 'no git' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abvs-git-'));
+  // no global or system git config here: a global excludes file may list .claude/settings.local.json already
+  const saved = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'XDG_CONFIG_HOME'].map((k) => [k, process.env[k]]);
+  Object.assign(process.env, { GIT_CONFIG_GLOBAL: path.join(root, 'none.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
+    XDG_CONFIG_HOME: path.join(root, 'xdg') });
+  try {
+    assert.strictEqual(await proc.gitExcludeTarget(root, '.claude/settings.local.json'), undefined);   // no repository
+    const git = (...a) => cp.execFileSync('git', a, { cwd: root, windowsHide: true, stdio: 'pipe' });
+    git('init', '-q');
+    const sub = path.join(root, 'sub dir');
+    fs.mkdirSync(sub);
+    const got = await proc.gitExcludeTarget(sub, '.claude/settings.local.json');
+    assert.ok(samePath(got.exclude, path.join(root, '.git', 'info', 'exclude')), got.exclude);
+    assert.strictEqual(got.pattern, '/sub dir/.claude/settings.local.json');
+    fs.writeFileSync(got.exclude, '# git ls-files --others --exclude-from=.git/info/exclude');   // no newline at the end
+    proc.appendExclude(got.exclude, got.pattern);
+    assert.match(fs.readFileSync(got.exclude, 'utf-8'), /exclude\n\/sub dir\/\.claude\/settings\.local\.json\n$/);
+    assert.strictEqual(await proc.gitExcludeTarget(sub, '.claude/settings.local.json'), undefined);   // ignored now
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('API key status: a variable, else the key file; writeKey creates it', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abvs-key-'));
   try {
@@ -312,7 +343,7 @@ test('API key status: a variable, else the key file; writeKey creates it', () =>
 test('every manifest with an api_key or login entry has what the extension reads', () => {
   const repo = path.join(EXT, '..');
   const found = fs.readdirSync(path.join(repo, 'adapters')).filter((d) => files.manifest(repo, d)?.api_key);
-  assert.deepStrictEqual(found, ['deepseek']);   // gemini and vertex: removed in R12838
+  assert.deepStrictEqual(found, ['deepseek']);   // gemini and vertex: removed upstream (R12838)
   for (const folder of found) {
     const k = files.manifest(repo, folder).api_key;
     assert.ok(k.env.length && k.file.startsWith('~/') && k.label && k.url, folder);
@@ -321,8 +352,8 @@ test('every manifest with an api_key or login entry has what the extension reads
 });
 
 test('translations are applied with {0} placeholders', () => {
-  const t = (m, ...a) => model.plain(m === 'context {0}%' ? 'ctx {0} %' : m, ...a);
-  assert.match(model.instanceNode({ id: 'x', context_pct: 12 }, 'w', t).description, /ctx 12 %/);
+  const t = (m, ...a) => model.plain(m === 'context {0}%' ? '上下文 {0}%' : m, ...a);
+  assert.match(model.instanceNode({ id: 'x', context_pct: 12 }, 'w', t).description, /上下文 12%/);
 });
 
 test('editor variables are not passed on; PYTHONPATH gets the repo src', () => {
@@ -334,7 +365,115 @@ test('editor variables are not passed on; PYTHONPATH gets the repo src', () => {
   assert.deepStrictEqual(Object.keys(env).sort(), ['PATH', 'PYTHONIOENCODING', 'PYTHONPATH']);
   assert.strictEqual(env.PYTHONPATH, `${path.join('R', 'repo', 'src')}${path.delimiter}old`);
   assert.strictEqual(cleanEnv({ GIT_ASKPASS: 'C:\\mine.exe' }).GIT_ASKPASS, 'C:\\mine.exe');
+});
+
+test('hook commands work in Bash and PowerShell: forward slashes, a bare python, else the exec form', () => {
+  assert.deepStrictEqual(hookEntry('python', 'C:\\a b\\ab_inbox.py', '--hook', 'prompt'),
+    { type: 'command', command: 'python "C:/a b/ab_inbox.py" --hook prompt' });
+  // Bash drops unquoted backslashes; forward slashes work unquoted in both shells
+  assert.deepStrictEqual(hookEntry('C:\\Users\\me\\Python311\\python.exe', 'D:/ab/x.py', '--hook'),
+    { type: 'command', command: 'C:/Users/me/Python311/python.exe "D:/ab/x.py" --hook' });
+  // PowerShell rejects a quoted first word, Bash needs one for a space: no shell, then
+  assert.deepStrictEqual(hookEntry('C:\\Program Files\\Py\\python.exe', 'D:\\ab\\x.py', '--hook', 'prompt'),
+    { type: 'command', command: 'C:/Program Files/Py/python.exe', args: ['D:/ab/x.py', '--hook', 'prompt'] });
+  assert.ok(hookEntry('python', 'D:/a$b/x.py').args);
   assert.ok(samePath('C:\\A\\b\\', 'c:/a/b', true));
+});
+
+test("settings merge adds the hooks once and keeps the user's own", () => {
+  const mine = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'echo mine' }] }] }, model: 'x' };
+  const hooks = brickyardHooks('python', 'C:/ab/adapters/claude_code');
+  const first = mergeSettings(mine, hooks, { AB_DEFAULT_PLAN_DIR: 'C:/p/.planning/fam' });
+  assert.strictEqual(first.settings.model, 'x');
+  const ups = first.settings.hooks.UserPromptSubmit;
+  assert.strictEqual(ups.length, 1);
+  assert.deepStrictEqual(ups[0].hooks.map((h) => h.command.split(' ')[1]),
+    ['mine', '"C:/ab/adapters/claude_code/ab_inbox.py"', '"C:/ab/adapters/claude_code/rotation_hook.py"']);
+  assert.strictEqual(first.settings.hooks.PostToolUse[0].matcher, 'Write|Edit');
+  assert.strictEqual(first.added.length, 4);
+  const again = mergeSettings(first.settings, hooks, { AB_DEFAULT_PLAN_DIR: 'C:/p/.planning/other' });
+  assert.deepStrictEqual(again.added, []);
+  assert.deepStrictEqual(again.settings, first.settings);   // the value already there is kept
+  assert.throws(() => mergeSettings([], hooks, {}));
+  // exec-form hooks are found by their args
+  const spaced = brickyardHooks('C:\\Program Files\\Py\\python.exe', 'C:/ab/adapters/claude_code');
+  const ex = mergeSettings(undefined, spaced, {});
+  assert.deepStrictEqual(ex.settings.hooks.PostToolUse[0].hooks[0],
+    { type: 'command', command: 'C:/Program Files/Py/python.exe', args: ['C:/ab/adapters/claude_code/ab_inbox.py', '--hook', 'posttool'] });
+  assert.deepStrictEqual(mergeSettings(ex.settings, spaced, {}).added, []);
+});
+
+test('hooks 0.3.0 wrote for a backslash or spaced python are rewritten; other hooks of ours stay', () => {
+  const py = 'C:\\Py311\\python.exe';
+  const old = { hooks: {
+    UserPromptSubmit: [{ hooks: [
+      { type: 'command', command: 'C:\\Py311\\python.exe "C:/ab/ab_inbox.py" --hook prompt', timeout: 9 },
+      { type: 'command', command: 'py -3 C:/ab/handoff_hook.py --hook', timeout: 5 },   // the user's own form
+    ] }],
+  } };
+  const r = mergeSettings(old, brickyardHooks(py, 'C:/ab'), {});
+  // the 0.3.x handoff_hook.py --hook does nothing since 0.4.0: only the script name changes
+  assert.deepStrictEqual(r.settings.hooks.UserPromptSubmit[0].hooks, [
+    { type: 'command', timeout: 9, command: 'C:/Py311/python.exe "C:/ab/ab_inbox.py" --hook prompt' },
+    { type: 'command', timeout: 5, command: 'py -3 C:/ab/rotation_hook.py --hook' },
+  ]);
+  assert.deepStrictEqual(r.added, ['hooks.UserPromptSubmit: ab_inbox.py (fixed)',
+    'hooks.UserPromptSubmit: rotation_hook.py (replaces handoff_hook.py)', 'hooks.PostToolUse (Write|Edit): ab_inbox.py']);
+  assert.deepStrictEqual(r.stale, []);
+  assert.deepStrictEqual(mergeSettings(r.settings, brickyardHooks(py, 'C:/ab'), {}).added, []);
+  // the exec form, and a 0.3.0 command line: one label, the new form
+  const exec = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'C:/Program Files/Py/python.exe',
+    args: ['C:/ab/handoff_hook.py', '--hook'] }] }] } };
+  const e = mergeSettings(exec, brickyardHooks('C:\\Program Files\\Py\\python.exe', 'C:/ab'), {});
+  assert.deepStrictEqual(e.settings.hooks.UserPromptSubmit[0].hooks[0].args, ['C:/ab/rotation_hook.py', '--hook']);
+  const o30 = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'C:\\Py311\\python.exe "C:/ab/handoff_hook.py" --hook' }] }] } };
+  const f = mergeSettings(o30, brickyardHooks(py, 'C:/ab'), {});
+  assert.deepStrictEqual(f.settings.hooks.UserPromptSubmit[0].hooks[0], { type: 'command', command: 'C:/Py311/python.exe "C:/ab/rotation_hook.py" --hook' });
+  assert.ok(f.added.includes('hooks.UserPromptSubmit: rotation_hook.py (replaces handoff_hook.py)'));
+  assert.ok(!f.added.some((a) => a.startsWith('hooks.UserPromptSubmit: rotation_hook.py (fixed)')));
+});
+
+test('a 0.3.x handoff_hook.py --hook left elsewhere or beside the new hook is reported; --checkpoint is not ours', () => {
+  const hooks = brickyardHooks('python', 'C:/ab');
+  const user = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'python "C:/x/handoff_hook.py" --hook' }] }] } };
+  const r = mergeSettings(undefined, hooks, {}, [{ name: '~/.claude/settings.json', settings: user }]);
+  assert.deepStrictEqual(r.stale, ['handoff_hook.py --hook (in ~/.claude/settings.json)']);
+  assert.ok(r.added.includes('hooks.UserPromptSubmit: rotation_hook.py'));
+  const both = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'python "C:/ab/handoff_hook.py" --hook' },
+    { type: 'command', command: 'python "C:/ab/rotation_hook.py" --hook' }] }] } };
+  const b = mergeSettings(both, hooks, {});
+  assert.deepStrictEqual(b.stale, ['handoff_hook.py --hook (in this file)']);
+  assert.deepStrictEqual(b.settings.hooks.UserPromptSubmit[0].hooks.map((h) => h.command), ['python "C:/ab/handoff_hook.py" --hook',
+    'python "C:/ab/rotation_hook.py" --hook', 'python "C:/ab/ab_inbox.py" --hook prompt']);   // reported, not removed
+  const cp = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'python C:/ab/handoff_hook.py --checkpoint' }] }] } };
+  const c = mergeSettings(cp, hooks, {});
+  assert.deepStrictEqual(c.stale, []);
+  assert.strictEqual(c.settings.hooks.UserPromptSubmit[0].hooks[0].command, 'python C:/ab/handoff_hook.py --checkpoint');
+});
+
+test('hooks already in .claude/settings.json or ~/.claude/settings.json are not added again', () => {
+  const hooks = brickyardHooks('python', 'C:/ab');
+  const project = { hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'python "C:/x/ab_inbox.py" --hook prompt' }] }] } };
+  const user = { hooks: { PostToolUse: [{ matcher: 'Write|Edit', hooks: [{ type: 'command', command: 'python', args: ['C:/x/ab_inbox.py'] }] }] } };
+  const r = mergeSettings(undefined, hooks, {}, [{ name: '.claude/settings.json', settings: project },
+    { name: '~/.claude/settings.json', settings: user }, { name: 'broken', settings: { hooks: 'x' } }]);
+  assert.deepStrictEqual(r.added, ['hooks.UserPromptSubmit: rotation_hook.py']);
+  assert.deepStrictEqual(r.elsewhere, ['hooks.UserPromptSubmit: ab_inbox.py (in .claude/settings.json)',
+    'hooks.PostToolUse (Write|Edit): ab_inbox.py (in ~/.claude/settings.json)']);
+  assert.strictEqual(r.settings.hooks.PostToolUse, undefined);
+});
+
+test('a hooks / env value of the wrong shape is refused, not replaced', () => {
+  const hooks = brickyardHooks('python', 'C:/ab');
+  for (const bad of [{ hooks: [] }, { hooks: 'x' }, { hooks: null }, { env: 'x' }, { env: ['A'] },
+    { hooks: { UserPromptSubmit: { not: 'a list' } } }, { hooks: { PostToolUse: 'x' } },
+    { hooks: { UserPromptSubmit: [{ hooks: 'echo' }] } }]) {
+    assert.throws(() => mergeSettings(bad, hooks, { A: '1' }), /not/, JSON.stringify(bad));
+  }
+  // a group that is not an object is left alone; ours goes into a new group
+  const odd = mergeSettings({ hooks: { UserPromptSubmit: ['x'] } }, hooks, {});
+  assert.deepStrictEqual(odd.settings.hooks.UserPromptSubmit[0], 'x');
+  assert.strictEqual(odd.settings.hooks.UserPromptSubmit[1].hooks.length, 2);
 });
 
 test('a reply cut off mid-body rejects instead of hanging', async () => {
@@ -370,32 +509,37 @@ test('a reply cut off mid-body rejects instead of hanging', async () => {
   }
 });
 
-test('the console tab: http(s) links and copies from the page are handed to the extension', () => {
+test('the console tab: dialogs drawn in the page, http(s) links and copies handed to the extension', () => {
   const html = page.consoleHtml('http://127.0.0.1:8799/?embed=vscode', 'http://127.0.0.1:8799', 'N0nce');
   assert.match(html, /<iframe src="http:\/\/127\.0\.0\.1:8799\/\?embed=vscode" [^>]*allow="clipboard-read; clipboard-write"/);
-  assert.match(html, /default-src 'none'; frame-src http:\/\/127\.0\.0\.1:8799; style-src 'unsafe-inline'; script-src 'nonce-N0nce';/);
-  // only a message from the frame, sent by the page of the frame's own origin, of one of the two types
-  assert.match(html, /const ORIGIN = "http:\/\/127\.0\.0\.1:8799";/);
-  assert.match(html, /if \(e\.source === frame\.contentWindow\) \{\s*if \(e\.origin === ORIGIN && TYPES\.includes\(d\.type\)\) vscode\.postMessage/);
-  // the other way, the tab's visibility goes into the frame, to the frame's origin only
-  assert.match(html, /postMessage\(\{ type: 'brickyard\.visibility', visible: hostVisible && !document\.hidden \}, ORIGIN\)/);
+  assert.match(html, /script-src 'nonce-N0nce'/);
+  assert.match(html, /<script nonce="N0nce">[\s\S]*e\.source === frame\.contentWindow[\s\S]*TYPES\.includes\(d\.type\)\) vscode\.postMessage/);
+  // the extension's word that the page language changed goes into the frame
+  assert.match(html, /d\.type === 'brickyard\.lang'\) \{[\s\S]*frame\.contentWindow\.postMessage\(\{ type: 'brickyard\.lang', lang: String\(d\.lang\) \}, '\*'\)/);
   assert.deepStrictEqual(page.MESSAGE_TYPES, ['brickyard.open', 'brickyard.copy']);
+  // only the frame's own origin counts
+  assert.match(html, /const ORIGIN = "http:\/\/127\.0\.0\.1:8799";[\s\S]*e\.origin === ORIGIN && TYPES\.includes\(d\.type\)/);
   assert.ok(page.isWebUrl('https://example.com/a?b=1') && page.isWebUrl('http://127.0.0.1:1/'));
   for (const u of ['javascript:alert(1)', 'file:///C:/x', 'command:workbench.action.quit', 'vscode://x', '', 'nope', null]) {
     assert.ok(!page.isWebUrl(u), String(u));
   }
-  // what the console posts in embed mode (app.js; tests/test_vscode_support.py checks the page side)
-  const js = fs.readFileSync(APP_JS, 'utf-8');
-  const posted = [...new Set([...js.matchAll(/toFrame\(\{ type: '([^']+)'/g)].map((m) => m[1]))].sort();
-  assert.deepStrictEqual(posted, [...page.MESSAGE_TYPES].sort());
-});
-
-test('package.json uses only the texts of package.nls.json', () => {
-  const en = Object.keys(JSON.parse(fs.readFileSync(path.join(EXT, 'package.nls.json'), 'utf-8')));
-  const pkg = fs.readFileSync(path.join(EXT, 'package.json'), 'utf-8');
-  const refs = [...pkg.matchAll(/"%([^%"]+)%"/g)].map((m) => m[1]);
-  assert.deepStrictEqual(refs.filter((r) => !en.includes(r)), []);
-  assert.deepStrictEqual(en.filter((k) => !refs.includes(k)), []);
+  // the console page: no browser dialog outside the embed-aware wrappers, which the webview sandbox would block
+  const staticDir = path.join(EXT, '..', 'src', 'brickyard', 'ui', 'static');
+  const js = fs.readFileSync(path.join(staticDir, 'app.js'), 'utf-8');
+  const bare = js.split('\n').filter((l) => /\b(confirm|prompt|alert)\(/.test(l) && !/^\s*\/\//.test(l)
+    && !/^function (ask|askText|tell)\(/.test(l));
+  assert.deepStrictEqual(bare, []);
+  assert.match(js, /const EMBED = PARENT && new URLSearchParams\(location\.search\)\.get\('embed'\)/);
+  // embed mode and messages only for a VS Code webview parent, never to '*'
+  assert.match(js, /\/\^vscode-webview:\\\/\\\/\/\.test\(a\[0\]\)/);
+  assert.match(js, /function toFrame\(msg\) \{ if \(PARENT\) window\.parent\.postMessage\(msg, PARENT\); \}/);
+  assert.ok(!/postMessage\([^)]*'\*'\)/.test(js));
+  assert.match(js, /toFrame\(\{ type: 'brickyard\.open', url: a\.href \}\)/);
+  assert.match(js, /toFrame\(\{ type: 'brickyard\.copy', text: path \}\)/);
+  assert.match(fs.readFileSync(path.join(staticDir, 'index.html'), 'utf-8'), /<dialog id="ask-dlg"[\s\S]*id="ask-input"[\s\S]*id="ask-ok"/);
+  // OK / Cancel settle the dialog themselves; a late close event must not cancel the next one
+  assert.match(js, /\$\('#ask-ok'\)\.addEventListener\('click', \(\) => closeAsk\(true\)\)/);
+  assert.match(js, /addEventListener\('close', \(\) => \{ if \(!\$\('#ask-dlg'\)\.open\) closeAsk\(false\); \}\)/);
 });
 
 test('npm test needs Node 22 (node --test with a glob)', () => {
@@ -431,26 +575,44 @@ test('families: only board folders, not workload plans or the trash', () => {
   }
 });
 
-test('the brickyard checkout: src/brickyard and the adapter manifests', () => {
-  assert.ok(files.isRepo(path.join(EXT, '..')));
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'abvs-repo-'));
-  try {
-    assert.ok(!files.isRepo(root));
-    fs.mkdirSync(path.join(root, 'src', 'brickyard'), { recursive: true });
-    fs.writeFileSync(path.join(root, 'src', 'brickyard', 'board.py'), '');
-    assert.ok(!files.isRepo(root));
-    fs.mkdirSync(path.join(root, 'adapters'));
-    fs.writeFileSync(path.join(root, 'adapters', 'default_runtime.json'), '{}');
-    assert.ok(files.isRepo(root));
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
+// ---------------------------------------------------------------- translations
+function literals(file) {
+  const src = fs.readFileSync(path.join(EXT, 'src', file), 'utf-8');
+  return [...src.matchAll(/\bt\(('(?:[^'\\]|\\.)*')/g)].map((m) => Function(`return ${m[1]}`)());
+}
+
+// model.ts passes these through t() as values (task stages, buckets, registry and spec states)
+const DYNAMIC = ['Needs you', 'In progress', 'Done', 'working', 'waiting', 'queued', 'active', 'idle', 'starting',
+  'rotating', 'stopping', 'ending', 'stopped', 'failed', 'paused', 'running', 'cancelled'];
+
+test('zh-cn bundle covers every runtime string and holds nothing stale', () => {
+  const used = new Set([...['controller.ts', 'extension.ts', 'model.ts'].flatMap(literals), ...DYNAMIC]);
+  const bundle = JSON.parse(fs.readFileSync(path.join(EXT, 'l10n', 'bundle.l10n.zh-cn.json'), 'utf-8'));
+  assert.deepStrictEqual([...used].filter((k) => !(k in bundle)), []);
+  assert.deepStrictEqual(Object.keys(bundle).filter((k) => !used.has(k)), []);
 });
 
-test('Set Up Workspace runs ab plan init / adopt from the checkout, and writes nothing else', () => {
-  const ext = fs.readFileSync(path.join(EXT, 'src', 'extension.ts'), 'utf-8');
-  assert.match(ext, /const args = \['-m', 'brickyard', 'plan', step, fdir, '--workload', name\];/);
-  assert.ok(!/writeFileSync|settings\.local\.json/.test(ext));
+test('package.nls files have the same keys, and package.json uses only those', () => {
+  const read = (f) => JSON.parse(fs.readFileSync(path.join(EXT, f), 'utf-8'));
+  const en = Object.keys(read('package.nls.json')).sort();
+  assert.deepStrictEqual(Object.keys(read('package.nls.zh-cn.json')).sort(), en);
+  const pkg = fs.readFileSync(path.join(EXT, 'package.json'), 'utf-8');
+  assert.deepStrictEqual([...pkg.matchAll(/"%([^%"]+)%"/g)].map((m) => m[1]).filter((r) => !en.includes(r)), []);
+});
+
+test('settings: brickyard.* first; a value set only under the old agentboard.* name still counts', async () => {
+  const cfg = (vals, writes) => ({
+    get: (k, d) => (k in vals ? vals[k] : d),
+    inspect: (k) => (k in vals ? { globalValue: vals[k] } : {}),
+    update: async (k, v) => { writes?.push([k, v]); },
+  });
+  const writes = [];
+  const s = withFallback(cfg({ python: 'py-new' }, writes), cfg({ python: 'py-old', repoPath: 'old-repo' }));
+  assert.strictEqual(s.get('python', ''), 'py-new');
+  assert.strictEqual(s.get('repoPath', ''), 'old-repo');
+  assert.strictEqual(s.get('familyDir', 'default'), 'default');
+  await s.update('python', 'x');
+  assert.deepStrictEqual(writes, [['python', 'x']]);
 });
 
 const shared = out('shared.js');
@@ -489,7 +651,46 @@ test('shared board: the joined board comes from coordinator.json; only its own #
   }
 });
 
+const update = out('update.js');
+
 const listen = (srv, port = 0) => new Promise((r) => srv.listen(port, '127.0.0.1', () => r(srv.address().port)));
+
+test('only a same-origin local console page may ask for the owner token through the translation proxy', async () => {
+  const seen = [];
+  const host = http.createServer((req, res) => {
+    seen.push([req.method, req.url, req.headers.host, req.headers.origin, req.headers['x-ab-ui']]);
+    res.end('{}');
+  });
+  const addr = '127.0.0.1:' + await listen(host);
+  const local = new shared.SharedBoardServer('http://' + addr, { localConsole: true });
+  const joined = new shared.SharedBoardServer('http://' + addr);
+  const route = '/api/local_token';
+  try {
+    const port = await local.start();
+    const valid = { Origin: 'http://127.0.0.1:' + port, 'X-AB-UI': '1' };
+    for (const headers of [valid, { ...valid, 'Sec-Fetch-Site': 'same-origin' }]) {
+      assert.equal((await httpReq(port, 'POST', route, headers)).status, 200);
+      assert.deepEqual(seen.pop(), ['POST', route, addr, 'http://' + addr, '1']);
+    }
+    for (const headers of [
+      { 'X-AB-UI': '1' }, { Origin: valid.Origin }, { ...valid, Origin: 'http://' + addr },
+      { ...valid, Origin: 'null' }, { ...valid, 'Sec-Fetch-Site': 'cross-site' },
+      { ...valid, Host: 'other.invalid', Origin: 'http://other.invalid' },
+    ]) {
+      assert.equal((await httpReq(port, 'POST', route, headers)).status, 403);
+    }
+    assert.equal((await httpReq(port, 'GET', route, valid)).status, 403);
+    const other = await joined.start();
+    assert.equal((await httpReq(other, 'POST', route, { ...valid, Origin: 'http://127.0.0.1:' + other })).status, 403);
+    assert.deepEqual(seen, []);
+    await httpReq(port, 'POST', '/api/submit', valid);
+    assert.equal(seen.pop()[3], undefined);
+  } finally {
+    local.close();
+    joined.close();
+    host.close();
+  }
+});
 
 test('shared board server: every request passes on as it is, the page included (no shim, no dialogs here)', async () => {
   const seen = [];
@@ -523,6 +724,10 @@ test('shared board server: every request passes on as it is, the page included (
     for (const p of ['/__brickyard/shim.js', '/__brickyard/picker.js', '/__brickyard/models']) {
       assert.strictEqual((await httpReq(port, 'GET', p)).status, 201);   // nothing answered here: the host's answer
     }
+    // no language script given: none is served here, and the 中/EN pick is refused (i18n.test.js has the rest)
+    assert.strictEqual((await httpReq(port, 'GET', '/__brickyard/i18n.js')).status, 404);
+    assert.strictEqual((await httpReq(port, 'POST', '/__brickyard/lang', { 'Content-Type': 'application/json' }, '{"lang":"zh"}')).status, 400);
+    assert.strictEqual((await httpReq(port, 'POST', '/__brickyard/lang', {}, '{"lang":"zh"}')).status, 415);   // JSON only
     seen.splice(1);
     const r = await httpReq(port, 'POST', '/api/read?family=fam', {
       Authorization: 'Bearer abm_1', 'X-AB-UI': '1', 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${port}`,
@@ -628,6 +833,90 @@ test('shared board server: the next start asks for the same port and gets it whe
     again?.close();
     busy.close();
     host.close();
+  }
+});
+
+test('update: versions, dependency lists, console code, installed versions, the lock', () => {
+  assert.ok(update.newer('0.10.0', '0.9.3'));
+  assert.ok(update.newer('1.0', '0.99.9'));
+  assert.ok(!update.newer('0.6.0', '0.6.0'));
+  assert.ok(!update.newer('0.5.9', '0.6'));
+  assert.ok(update.consoleCodeChanged(['vscode/src/a.ts', 'src/brickyard/ui/static/app.js']));
+  assert.ok(!update.consoleCodeChanged(['vscode/src/a.ts', 'docs/src/brickyard.md']));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byd-'));
+  try {
+    const repo = path.join(root, 'repo');
+    fs.mkdirSync(path.join(repo, 'vscode'), { recursive: true });
+    const pj = (o) => fs.writeFileSync(path.join(repo, 'vscode', 'package.json'), JSON.stringify(o));
+    assert.deepStrictEqual([update.repoVersion(repo), update.deps(repo)], [undefined, '']);
+    pj({ version: '0.6.0', devDependencies: { b: '1', a: '2' } });
+    const d1 = update.deps(repo);
+    assert.strictEqual(update.repoVersion(repo), '0.6.0');
+    pj({ version: '0.6.1', devDependencies: { a: '2', b: '1' } });
+    assert.strictEqual(update.deps(repo), d1);   // a version bump (or another key order): no npm ci
+    pj({ version: '0.6.1', devDependencies: { a: '3', b: '1' } });
+    assert.notStrictEqual(update.deps(repo), d1);
+    const exts = path.join(root, 'extensions');
+    for (const v of ['0.6.0', '0.7.0']) fs.mkdirSync(path.join(exts, `pub.ext-${v}`), { recursive: true });
+    assert.ok(update.installedBeside(path.join(exts, 'pub.ext-0.6.0'), 'pub.ext', '0.7.0'));
+    assert.ok(!update.installedBeside(path.join(exts, 'pub.ext-0.6.0'), 'pub.ext', '0.8.0'));
+    const locks = path.join(root, 'locks');
+    fs.mkdirSync(locks);
+    const release = update.lock(repo, 60000, locks);
+    assert.ok(release);
+    assert.strictEqual(update.lock(repo, 60000, locks), undefined);   // held by another window
+    release();
+    const again = update.lock(repo, 60000, locks);
+    assert.ok(again);
+    const hourAgo = new Date(Date.now() - 3600e3);
+    for (const f of fs.readdirSync(locks)) fs.utimesSync(path.join(locks, f), hourAgo, hourAgo);
+    assert.ok(update.lock(repo, 60000, locks));   // a stale lock is taken over
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('update: status and fast-forward against a clone', { skip: !hasGit && 'no git' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'byd-git-'));
+  const saved = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'XDG_CONFIG_HOME'].map((k) => [k, process.env[k]]);
+  Object.assign(process.env, { GIT_CONFIG_GLOBAL: path.join(root, 'none.gitconfig'), GIT_CONFIG_NOSYSTEM: '1',
+    XDG_CONFIG_HOME: path.join(root, 'xdg') });
+  try {
+    const git = (cwd, ...a) => cp.execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a],
+      { cwd, windowsHide: true, stdio: 'pipe', encoding: 'utf-8' }).trim();
+    const origin = path.join(root, 'origin.git');
+    git(root, 'init', '-q', '--bare', '-b', 'main', origin);
+    const a = path.join(root, 'a');
+    git(root, 'clone', '-q', origin, a);
+    const commit = (file, text) => {
+      fs.mkdirSync(path.dirname(path.join(a, file)), { recursive: true });
+      fs.writeFileSync(path.join(a, file), text);
+      git(a, 'add', '-A');
+      git(a, 'commit', '-q', '-m', file);
+      git(a, 'push', '-q', 'origin', 'HEAD:main');
+    };
+    commit('f.txt', '1');
+    const b = path.join(root, 'b');
+    git(root, 'clone', '-q', origin, b);
+    let st = await update.status(b);
+    assert.deepStrictEqual([st.branch, st.upstream, st.ahead, st.behind, st.dirty], ['main', 'origin/main', 0, 0, false]);
+    commit('src/brickyard/x.py', 'x');
+    st = await update.status(b);
+    assert.deepStrictEqual([st.ahead, st.behind, st.dirty], [0, 1, false]);
+    fs.writeFileSync(path.join(b, 'f.txt'), 'changed');
+    assert.strictEqual((await update.status(b, false)).dirty, true);
+    git(b, 'checkout', '-q', '--', 'f.txt');
+    const changed = await update.pull(b, st);
+    assert.deepStrictEqual(changed, ['src/brickyard/x.py']);
+    assert.deepStrictEqual([(await update.status(b, false)).behind, fs.readFileSync(path.join(b, 'src', 'brickyard', 'x.py'), 'utf-8')], [0, 'x']);
+    git(b, 'checkout', '-q', '-b', 'loose');
+    await assert.rejects(update.status(b, false), /follows no remote branch/);
+  } finally {
+    for (const [k, v] of saved) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

@@ -1,0 +1,14 @@
+{
+ "clone": "<dir>/ab-sync/repo",
+ "state": "<dir>/ab-sync",
+ "tmp": "<dir>/tmp/ab-sync",
+ "origin": "https://github.com/<you>/brickyard.git",
+ "upstream": "https://github.com/ftttank/brickyard.git",
+ "upstream_branch": "main",
+ "gh_user": "<your GitHub login in gh>",
+ "python": "<venv with pip install -e .[test]>/Scripts/python.exe",
+ "claude": "<path to claude.exe>",
+ "npm_cache": "<dir>/npm-cache",
+ "author": {"name": "<you>", "email": "<you>@users.noreply.github.com"},
+ "model": "opus"
+}

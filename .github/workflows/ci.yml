@@ -16,7 +16,7 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch cancels the running job: Windows minutes count double on private repos.
+# A newer push to the same branch replaces the previous run.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -58,3 +58,57 @@ jobs:
         env:
           PYTHONPATH: src
           PYTHONIOENCODING: utf-8
+
+  extension:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: vscode
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - id: version
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - run: npm run package -- -o brickyard-vscode-${{ steps.version.outputs.version }}.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brickyard-vscode-${{ steps.version.outputs.version }}
+          path: vscode/brickyard-vscode-${{ steps.version.outputs.version }}.vsix
+
+  # A Release when a version tag v<package.json version> is pushed, once both jobs pass; the notes are that
+  # version's CHANGELOG.md section. Branch pushes never publish.
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [python, extension]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: brickyard-vscode-${{ needs.extension.outputs.version }}
+      - name: Publish the release if this version has none
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.extension.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "tag $GITHUB_REF_NAME does not match the package version $VERSION"; exit 1
+          fi
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION already released"; exit 0
+          fi
+          awk -v v="## $VERSION" '$0 == v {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          gh release create "v$VERSION" "brickyard-vscode-$VERSION.vsix" --title "$VERSION" --notes-file notes.md --target "$GITHUB_SHA"

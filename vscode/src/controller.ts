@@ -5,6 +5,7 @@ import * as vscode from 'vscode';
 import { ConsoleClient } from './client';
 import { cleanEnv } from './env';
 import * as files from './files';
+import { Settings, withFallback } from './settings';
 
 const t = (m: string, ...a: Array<string | number>) => vscode.l10n.t(m, ...a);
 
@@ -33,8 +34,9 @@ export class Controller implements vscode.Disposable {
 
   constructor(private readonly ctx: vscode.ExtensionContext) {}
 
-  get cfg(): vscode.WorkspaceConfiguration {
-    return vscode.workspace.getConfiguration('brickyard');
+  /** brickyard.*; a value set only under the name before 0.5.0 (agentboard.*) still counts */
+  get cfg(): Settings {
+    return withFallback(vscode.workspace.getConfiguration('brickyard'), vscode.workspace.getConfiguration('agentboard'));
   }
 
   log(line: string) {
@@ -293,24 +295,28 @@ export class Controller implements vscode.Disposable {
   }
 
   // ------------------------------------------------------------ python
-  /** The brickyard checkout: the setting, else an open workspace folder that is one, else ask once. */
+  /** The Brickyard checkout: the setting, else an open workspace folder that is one, else ask once. */
   async repo(ask = true): Promise<string | undefined> {
     const set = this.expand(this.cfg.get<string>('repoPath', '').trim());
     if (set) {
       if (files.isRepo(set)) return set;
-      void vscode.window.showErrorMessage(t('brickyard.repoPath does not point at a brickyard checkout: {0}', set));
+      void vscode.window.showErrorMessage(files.isOldRepo(set)
+        ? t('{0} is a checkout from before the rename to brickyard: update it (git pull) to 0.4.0 or later.', set)
+        : t('brickyard.repoPath does not point at a Brickyard checkout: {0}', set));
       return undefined;
     }
     const open = vscode.workspace.workspaceFolders?.map((f) => f.uri.fsPath).find(files.isRepo);
     if (open || !ask) return open;
     const pick = await vscode.window.showOpenDialog({
       canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
-      openLabel: t('Use this folder'), title: t('Select the brickyard checkout (the folder with src/brickyard)'),
+      openLabel: t('Use this folder'), title: t('Select the Brickyard checkout (the folder with src/brickyard)'),
     });
     const dir = pick?.[0]?.fsPath;
     if (!dir) return undefined;
     if (!files.isRepo(dir)) {
-      void vscode.window.showErrorMessage(t('No brickyard checkout in {0}.', dir));
+      void vscode.window.showErrorMessage(files.isOldRepo(dir)
+        ? t('{0} is a checkout from before the rename to brickyard: update it (git pull) to 0.4.0 or later.', dir)
+        : t('No Brickyard checkout in {0}.', dir));
       return undefined;
     }
     await this.cfg.update('repoPath', dir, vscode.ConfigurationTarget.Global);

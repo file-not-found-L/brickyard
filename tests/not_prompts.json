@@ -241,5 +241,19 @@
  "tools/mcp-gateway/mcp_gateway.py#Gateway.serve": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
  "tools/mcp-gateway/mcp_gateway.py#harvest": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
  "tools/mcp-gateway/mcp_gateway.py#main": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
- "tools/mcp-gateway/stub_backend.py": "the gateway's test backend"
+ "tools/mcp-gateway/stub_backend.py": "the gateway's test backend",
+ "tools/upstream_sync/i18n_skip.json#lower": "untranslated fragments for the dictionary checker",
+ "tools/upstream_sync/i18n_skip.json#text": "untranslated labels for the dictionary checker",
+ "tools/upstream_sync/i18n_skip.json#tpl": "untranslated templates for the dictionary checker",
+ "tools/upstream_sync/sync.example.json#(module)": "example paths for the person configuring the sync",
+ "tools/upstream_sync/sync.py#Ctx.cred": "Git credential helper command",
+ "tools/upstream_sync/sync.py#check": "release validation errors for the operator",
+ "tools/upstream_sync/sync.py#cmd_install": "PowerShell task registration command",
+ "tools/upstream_sync/sync.py#cmd_run": "sync status, logs and notifications for the operator",
+ "tools/upstream_sync/sync.py#cmd_stop": "stop confirmation for the operator",
+ "tools/upstream_sync/sync.py#main": "command line help and operator notices",
+ "tools/upstream_sync/sync.py#notify": "Windows notification command",
+ "tools/upstream_sync/sync.py#run_claude": "process logs and CLI errors for the operator, instructions in sync_prompt",
+ "tools/upstream_sync/sync.py#run_pytest": "test run logs and operator errors",
+ "tools/upstream_sync/sync.py#run_tests": "translation check failure for the operator"
 }

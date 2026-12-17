@@ -31,8 +31,8 @@ export function needsYouCount(state: any): number {
   return (typeof n === 'number' ? n : 0) + unroutedCards(state).length;
 }
 
-/** Since R9064 an unrouted task is a card in Tasks' Needs you, not a Waiting item. The Needs You view lists it as
- * well; a console from before R9064 has it among its Waiting items already. */
+/** Since upstream R9064 an unrouted task is a card in Tasks' Needs you, not a Waiting item. Needs You lists it as
+ * well, as before; a console from before 0.4.0 already has it among its Waiting items. */
 export function unroutedCards(state: any): any[] {
   const listed = new Set((state?.waiting?.items ?? []).filter((i: any) => i?.type === 'unrouted').map((i: any) => i.id));
   const cards: any[] = state?.tasks?.tasks ?? [];
@@ -118,8 +118,8 @@ export function waitingNodes(state: any, t: Translate = plain): TreeNode[] {
   return out;
 }
 
-/** The workloads an unrouted task can go to. A Waiting item (consoles before R9064) carries `candidates` and
- * `others`; since R9064 an unrouted task is a card in Tasks' Needs you with `route.candidates`, and the
+/** The workloads an unrouted task can go to. A Waiting item (consoles before 0.4.0) carries `candidates` and
+ * `others`; since upstream R9064 an unrouted task is a card in Tasks' Needs you with `route.candidates`, and the
  * other known workloads are the rest. */
 export function routeChoices(it: any, state: any): { candidates: string[]; others: string[] } {
   const candidates: string[] = it?.candidates ?? it?.route?.candidates ?? [];
@@ -197,7 +197,7 @@ function usd(v: unknown): string {
 
 export function daemonNode(state: any, t: Translate = plain): TreeNode {
   const d = state?.sessions?.daemon ?? {};
-  // an older console sends `age`; the console page works it out from `last_tick` and the state's `now`
+  // consoles before 0.4.0 send `age`; upstream's page works it out from `last_tick` and the state's `now`
   const age = typeof d.age === 'number' ? d.age
     : typeof state?.now === 'number' && typeof d.last_tick === 'number' ? state.now - d.last_tick : undefined;
   let description: string;
@@ -234,7 +234,7 @@ export function daemonNode(state: any, t: Translate = plain): TreeNode {
 
 const AGENT_NAMES: Record<string, string> = {
   claude: 'Claude Code', codex: 'Codex', deepseek: 'DeepSeek', acp: 'ACP',
-  gemini: 'Gemini', vertex: 'Vertex',   // removed in R12838: instances recorded before that
+  gemini: 'Gemini', vertex: 'Vertex',   // removed upstream (R12838): instances recorded before that
 };
 
 /** States with a process behind them: registry (starting, active, rotating, stopping) and status files (running,

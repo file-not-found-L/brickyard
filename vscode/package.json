@@ -2,13 +2,13 @@
   "name": "brickyard-vscode",
   "displayName": "Brickyard",
   "description": "%description%",
-  "version": "0.1.0",
-  "publisher": "brickyard",
+  "version": "0.8.7",
+  "publisher": "file-not-found-L",
   "private": true,
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ftttank/brickyard"
+    "url": "https://github.com/file-not-found-L/brickyard"
   },
   "engines": {
     "vscode": "^1.90.0"
@@ -19,10 +19,12 @@
   "categories": [
     "Other"
   ],
+  "l10n": "./l10n",
   "main": "./out/extension.js",
   "activationEvents": [
     "workspaceContains:**/.planning/*/_board/board.jsonl",
-    "onStartupFinished"
+    "onStartupFinished",
+    "onUri"
   ],
   "contributes": {
     "configuration": {
@@ -54,6 +56,16 @@
           "type": "boolean",
           "default": false,
           "markdownDescription": "%config.autoStartConsole%"
+        },
+        "brickyard.autoUpdate": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "%config.autoUpdate%"
+        },
+        "brickyard.npmCache": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "%config.npmCache%"
         }
       }
     },
@@ -63,6 +75,7 @@
       { "command": "brickyard.openSharedBoard", "title": "%cmd.openSharedBoard%", "category": "Brickyard" },
       { "command": "brickyard.openSharedBoardExternal", "title": "%cmd.openSharedBoardExternal%", "category": "Brickyard" },
       { "command": "brickyard.reloadPage", "title": "%cmd.reloadPage%", "category": "Brickyard", "icon": "$(refresh)" },
+      { "command": "brickyard.update", "title": "%cmd.update%", "category": "Brickyard", "icon": "$(cloud-download)" },
       { "command": "brickyard.newTask", "title": "%cmd.newTask%", "category": "Brickyard", "icon": "$(add)" },
       { "command": "brickyard.selectFamily", "title": "%cmd.selectFamily%", "category": "Brickyard" },
       { "command": "brickyard.answer", "title": "%cmd.answer%", "category": "Brickyard", "icon": "$(comment)" },
@@ -73,6 +86,7 @@
       { "command": "brickyard.cancelTask", "title": "%cmd.cancelTask%", "category": "Brickyard" },
       { "command": "brickyard.openSession", "title": "%cmd.openSession%", "category": "Brickyard", "icon": "$(comment-discussion)" },
       { "command": "brickyard.stopInstance", "title": "%cmd.stopInstance%", "category": "Brickyard", "icon": "$(debug-stop)" },
+      { "command": "brickyard.startSuccessor", "title": "%cmd.startSuccessor%", "category": "Brickyard" },
       { "command": "brickyard.startDaemon", "title": "%cmd.startDaemon%", "category": "Brickyard" },
       { "command": "brickyard.pauseFamily", "title": "%cmd.pauseFamily%", "category": "Brickyard" },
       { "command": "brickyard.terminateFamily", "title": "%cmd.terminateFamily%", "category": "Brickyard" },
@@ -117,10 +131,12 @@
         { "command": "brickyard.newTask", "when": "view == brickyard.tasks && brickyard.consoleUp", "group": "navigation@1" },
         { "command": "brickyard.openConsole", "when": "view == brickyard.tasks && brickyard.hasFamily", "group": "navigation@2" },
         { "command": "brickyard.openConsoleExternal", "when": "view == brickyard.tasks && brickyard.hasFamily" },
+        { "command": "brickyard.startSuccessor", "when": "view == brickyard.sessions && brickyard.hasFamily" },
         { "command": "brickyard.startDaemon", "when": "view == brickyard.sessions && brickyard.hasFamily", "group": "power@1" },
         { "command": "brickyard.pauseFamily", "when": "view == brickyard.sessions && brickyard.hasFamily", "group": "power@2" },
         { "command": "brickyard.terminateFamily", "when": "view == brickyard.sessions && brickyard.hasFamily", "group": "power@3" },
         { "command": "brickyard.chooseBackend", "when": "view == brickyard.sessions && brickyard.hasFamily" },
+        { "command": "brickyard.update", "when": "view == brickyard.sessions" },
         { "command": "brickyard.selectFamily", "when": "view =~ /^brickyard\\./ && brickyard.manyFamilies" }
       ],
       "view/item/context": [
@@ -143,6 +159,7 @@
         { "command": "brickyard.stopInstance", "when": "false" },
         { "command": "brickyard.newTask", "when": "brickyard.hasFamily" },
         { "command": "brickyard.openSession", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.startSuccessor", "when": "brickyard.hasFamily" },
         { "command": "brickyard.startDaemon", "when": "brickyard.hasFamily" },
         { "command": "brickyard.pauseFamily", "when": "brickyard.hasFamily" },
         { "command": "brickyard.terminateFamily", "when": "brickyard.hasFamily" },

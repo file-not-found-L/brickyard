@@ -1,19 +1,12 @@
-# Brickyard for VS Code
+# Brickyard
 
-The [brickyard](https://github.com/ftttank/brickyard) console in an editor tab, and its board in the side bar.
-In brickyard, coding agents (Claude Code, Codex, DeepSeek, and ACP agents such as Gemini CLI) work on the cards of
-a shared board, and a daemon starts and stops them.
+[Brickyard](https://github.com/file-not-found-L/brickyard/tree/vscode) 的 VS Code 扩展（0.4.0 及更早叫 AgentBoard）。上游 brickyard 让几个长时间运行的编码 agent 会话（Claude Code、Codex、DeepSeek、Gemini）通过共享看板协作，不需要一个负责转发的主会话。
 
-- Three side bar views: Needs You (questions for you, proposals to approve, tasks without a workload, alerts),
-  Tasks, and Sessions (the daemon, workloads and instances).
-- The console in an editor tab, or in a browser.
-- "Set Up Workspace" makes a plan and a board for a project (`ab plan init` or `ab plan adopt`).
-- Start, pause and terminate a family's daemon.
-- "Choose Agent Backend" switches between Claude Code, Codex, DeepSeek and ACP. It asks for a missing DeepSeek API
-  key and offers the Codex sign-in.
-- Open the conversation of a Claude Code or Codex instance.
-- A shared board that someone else hosts, in a tab.
+- 侧边栏有三个视图：待处理（问你的问题、等你批准的提议、未分配的任务、告警）、任务、会话（守护进程、工作线和实例）。
+- 控制台在编辑器标签页中打开，也可以在浏览器中打开。
+- 命令“设置工作区”为项目建立看板，并给 Claude Code 装上看板 hook。
+- 可以启动、暂停和终止家族的守护进程。
+- 用“选择 agent 后端”在 Claude Code、Codex、DeepSeek 和 ACP（Gemini CLI 等）之间切换，缺少 DeepSeek 的 API key 或 Codex 未登录时会提示。
+- 可以打开 Claude Code 和 Codex 实例的会话；上下文快满时，用“启动接手会话”在新的 Claude Code 标签页中继续。
 
-The extension needs a brickyard checkout (its folder goes in the setting `brickyard.repoPath`) and Python 3.11 or
-newer. Setup and details are in
-[docs/vscode.md](https://github.com/ftttank/brickyard/blob/HEAD/docs/vscode.md).
+使用前需要一份 Brickyard 仓库（`git clone -b vscode https://github.com/file-not-found-L/brickyard.git`，路径填在设置 `brickyard.repoPath` 中）和 Python 3.11 或更高。完整说明见仓库中的 [docs/vscode.md](https://github.com/file-not-found-L/brickyard/blob/vscode/docs/vscode.md)。

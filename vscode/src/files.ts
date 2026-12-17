@@ -213,7 +213,8 @@ export function claudeInExtension(dir: string, plat: string = process.platform, 
   return tries.find((p) => fs.existsSync(p));
 }
 
-/** The claude.exe of the npm package beside npm's claude.cmd: Node starts no .cmd without a shell. */
+/** The claude.exe of the npm package beside npm's claude.cmd (runtime_claude.npm_native_exe): Node starts no .cmd
+ * without a shell. */
 function npmNative(shim: string): string | undefined {
   if (!/\.(cmd|bat)$/i.test(shim)) return undefined;
   const exe = path.join(path.dirname(shim), 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
@@ -337,10 +338,18 @@ export function boardEnv(fam: Family, rec: InstanceRecord, repo?: string, env: N
   return out;
 }
 
-/** A brickyard checkout: src/brickyard (the console runs from it) and adapters/ (the backend manifests). */
+/** The agentboard checkout (0.4.0 on, after upstream renamed the package to brickyard): has src/brickyard/board.py and the Claude
+ * Code adapter with the interactive hooks. */
 export function isRepo(dir: string): boolean {
   return fs.existsSync(path.join(dir, 'src', 'brickyard', 'board.py'))
-    && fs.existsSync(path.join(dir, 'adapters', 'default_runtime.json'));
+    && fs.existsSync(path.join(dir, 'adapters', 'claude_code', 'ab_inbox.py'))
+    && fs.existsSync(path.join(dir, 'adapters', 'claude_code', 'rotation_hook.py'));
+}
+
+/** A checkout from before the rename (0.3.x): src/agentboard/board.py, no src/brickyard. */
+export function isOldRepo(dir: string): boolean {
+  return fs.existsSync(path.join(dir, 'src', 'agentboard', 'board.py'))
+    && !fs.existsSync(path.join(dir, 'src', 'brickyard'));
 }
 
 /** This computer's own token (brickyard.members.owner_token): what makes a call to the console the owner's. The

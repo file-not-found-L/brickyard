@@ -14,6 +14,9 @@
 - 看板主人可分别授权成员在主机执行任务、提交代码，两项默认关闭。每个执行器有独立的机器令牌，已有的 `runner.json` 在第一次运行时自动补齐（R16744、R16747）。
 - 合并测试和预检轮流运行，单项测试超时会结束本轮测试（R15510、R15512）。提示文字移入模块旁的 `*.prompts.md`，构建 Python 包时一并收录（R17242）。
 - 修复了 Windows 上等待测试锁后立即取得锁时，队列日志可能遗漏等待记录的问题。保留的 Claude Code 交互 hook 也改用独立的提示文件。
+- VS Code 扩展：侧边栏读取本机令牌，中文控制台代理仅为通过同源检查的本机标签页转发令牌请求。共享看板使用独立的成员令牌。
+- VS Code 扩展：补齐设备注册、协作权限、任务执行位置、计划验收、重连和主屏幕安装等界面的中文翻译。
+- VS Code 扩展：同步工具的指令移入独立文件。检查新译文时区分本项目的改动和上游原文。
 
 ## 0.8.6
 
@@ -26,12 +29,25 @@
 - 控制台：每张卡写明实例用的模型和 effort，`ab show` 也显示（R14213）；New task 和 Quote 合用一个输入框（R14492），Effort 改为滑块（R14308）；`?` 帮助补充如何把已有项目变成计划家族、如何与他人协作（R14562）。
 - 上游新增的测量脚本 `tools/ab_bench.py`（R14770，`ab` 常用命令的冷启动耗时）在本 fork 放在 `tests/metrics/ab_bench.py`。
 - README 的限制一节改写成员端的说法（原来的“成员端还没做完”已不对），分支表写明 `standalone` 带上游的扩展。
+- VS Code 扩展：侧边栏改为推送（与上游相同）：保持控制台的 `GET /api/events` 连接，控制台通知有变化时，侧边栏可见就重新读取，不可见就等下次打开时读取；状态栏和角标的待处理数量由推送带来。0.8.5 的 `brickyard.autoRefresh`、`brickyard.refreshSeconds` 两个设置和“刷新”命令随之删除。
+- VS Code 扩展：共享看板标签页改为显示主机自己的页面（`?embed=vscode`，与控制台标签页相同），本地服务把请求原样转给主机，变化流不设超时（R14217、R14225）。0.8.5 随扩展打包的页面、对 `/api/summary` 的限制和标签页隐藏时的暂停随之删除；本地服务仍给页面加上界面语言的脚本。
+- VS Code 扩展：删除共享看板的模型菜单、`<家族>/_runtime/model_picks.json` 和 `adapters/claude_code/agent_pick.py`。上游删除了扩展的模型菜单和取模型列表的请求（R14225），成员机器上的实例总用本机的模型和 effort（R14570），runner 的 `agent` 命令也不再使用（R14574），这几项已不起作用。新任务框的 Model 和 Effort 由页面自己按主人的模型列表显示。
+- VS Code 扩展：页面发给扩展的消息改名为 `brickyard.open`、`brickyard.copy`（与上游相同），标签页只转发来自页面所在地址的消息。
+- VS Code 扩展：页面词典补上上游新增的界面文字：连接断开和控制台重启时的提示及“Reconnect”、`?` 帮助按钮和对话框标题、成员控制台的“你的实例”一栏及说明、卡片上实例所用模型和 effort 的一行、新任务框的提交和思考强度提示；删去 0.8.5 刷新按钮的词条。
 
 ## 0.8.5
 
 - 控制台不再每秒轮询。顶栏新增“Refresh”和“Auto off”两个按钮：页面打开时读取一次，之后点“Refresh”手动重新加载；点“Auto off”可为当前标签页开启 5 分钟定时刷新，页面隐藏时暂停，关闭或重新载入后恢复为关闭。加入请求、本机 runner 状态和实例对话的定时请求一并取消，改为随刷新更新。
 - 成员的控制台不再每 30 秒向共享看板的主机请求完整状态来更新家族列表里的待办数。待办数和运行状态只在打开共享看板或请求摘要时更新。
 - 新增 `GET /api/summary`：只返回当前读者的待办数和运行状态（`needs_you`、`power`），不生成完整状态，成员凭自己的令牌即可请求。共享看板开启定时刷新后只请求这个接口；主机没有这个接口、返回异常、重定向或响应超过 4 KiB 时，定时刷新自动关闭，不会改为下载完整看板。
+- VS Code 扩展：侧边栏默认不再定时刷新，也不再监视看板文件，打开时读取一次，之后用“刷新”手动读取。新设置 `brickyard.autoRefresh`（默认关闭）打开后，仅在侧边栏可见且窗口在前台时按 `brickyard.refreshSeconds` 刷新；间隔默认 300 秒，旧设置低于 300 秒时按 300 秒处理。
+- VS Code 扩展：标签页隐藏或窗口失去焦点时，本地服务中断进行中的读取，并拒绝新的 `/api/` 读取，页面的定时器同时暂停。
+- VS Code 扩展：共享看板标签页改用扩展自带的控制台页面，只向主机请求数据，主机仍在用旧版每秒刷新的页面也不受影响。“在浏览器中打开共享看板”改为经本机控制台转发，地址里不再带令牌。
+- VS Code 扩展：读取状态和模型菜单时不再启动 Claude Code CLI 取模型列表，改为打开共享看板时取一次。
+
+## 0.8.4
+
+- VS Code 扩展：共享看板标签页和控制台标签页背后的本地服务，其对话框接口和语言接口只接受 JSON 请求，其他类型一律返回 415（与上游 PR #1 相同）。别的网站的页面要发 JSON 请求必须先过 CORS 预检，本地服务和控制台都不放行，因此这类页面无法借这两个接口弹出 VS Code 对话框或改页面语言。
 
 ## 0.8.3
 
@@ -39,6 +55,9 @@
 - `ab wait --on user` 在这次领取期间没有向用户发过卡片时被拒绝（R14077、R14066-1）：这样的等待没有可显示、可回答的内容，卡片会一直停在领取状态。问用户时先发问题卡，再 `ab wait <卡片> --on after:<问题卡>`；只有用户能做的步骤用 `ab post --to user --type unblock --parent <卡片>` 交出，再 `--on children`。合并队列发给实例的说明随之改写。
 - 新增 `ab post --needs-changes`（R14079）：每个回答都要改代码的问题卡带上它后，控制台在回答框上方提示勾选 Allow changes，不勾则回答不授权任何修改。还不能改代码的实例发问题卡而没带它时，`ab post` 的输出会提示。
 - `rules_interactive.md` 随之写明：`--on user` 只在这次领取发过卡片后可用，否则用 `after:<问题卡>`；每个回答都要改代码的问题加 `--needs-changes`。
+- VS Code 扩展：侧边栏回答带 `--needs-changes` 的问题时，选好回答后再问“允许修改”还是“只回答”。侧边栏原来的回答从不授予修改权限，这类问题这样回答等于没有授权。
+- VS Code 扩展：页面词典补上回答框的“需要允许修改”提示及其说明。
+- VS Code 扩展：安装说明改为本地构建 .vsix（本 fork 已停用 GitHub Actions，不再生成工件）。
 
 ## 0.8.2
 
@@ -68,6 +87,11 @@
 - DeepSeek 实例的登记信息里写明 `agent: "deepseek"`，与 Codex、ACP 的实例一致。它的会话编号与 Claude 实例格式相同，没有这一项会被当成 Claude 实例。
 - 修复：Windows 上用 npm 安装的 Claude Code，PATH 上只有 `claude.cmd`，cmd.exe 会把 `--settings` 里的 `|` 当成管道，后台实例无法启动。现在直接运行 npm 包里的 `claude.exe`。
 - 修复：上游的两个测试依赖运行环境：`test_backend_is_listed_and_loads_without_credentials` 要求仓库文件夹名含 `brickyard`，现在改为核对仓库的实际路径；`test_a_folder_outside_any_repo_is_quietly_not_tracked` 在临时目录位于其他用户的 git 仓库内时失败，现在不再向上查找仓库。
+- VS Code 扩展：“选择 agent 后端”随上游改为 Claude Code、Codex、DeepSeek 和 ACP，只有 DeepSeek 会询问 API key。会话视图把 ACP 的实例标为“ACP”，DeepSeek 和 ACP 的实例不提供“打开会话”。
+- VS Code 扩展：上游的成员 runner 现在总是带上本机的默认模型和 effort（R12888），`agent_pick.py` 改为用你在共享看板标签页里的选择替换它们，否则选择会失效。主机不再把卡片上的选择发给成员，所以去掉了向主机查询的步骤。
+- VS Code 扩展：共享看板的模型菜单中，“默认”改为显示 runner 实际使用的默认模型和思考强度。
+- VS Code 扩展：页面词典补上上游新增的文字：设置里的“记忆”一节（条目的新建、编辑、删除和提示）、用户偏好表单、家族菜单的“待处理 + 警报”计数、卡片抽屉的“它指向的任务卡”、其他家族卡片的编号格式，以及合并失败的说明。
+- 修复：VS Code 扩展：用 npm 安装的 Claude Code（`claude.cmd`）取不到共享看板的模型列表，因为 Node 不能直接启动 `.cmd`。现在改用 npm 包里的 `claude.exe`。
 
 ## 0.8.0
 
@@ -75,6 +99,14 @@
 - 同步上游到 `8be53c4`，比 0.7.0 用的 `1114c88` 多约 50 个提交。主要改动：守护进程的 `core.py` 拆成多个 `core_*.py`（R11632）；卡片第一次改代码之前要先记下原因（causegate，R12158）；主机把家族的代码仓库和知识库作为 git 远程提供给成员，成员的交付经主机进入合并队列（R12043、R12044、R12075）；知识库提交检查（R11988）；每日护栏指标（R12178）；删除公开镜像功能（R11474）；成员 runner 提示 git 邮箱缺失或不是 GitHub noreply 地址（R12041）。
 - 修复：上游测试 `test_cooperate_off_and_merge_queue_stopped_are_shown` 在没有全局 git `user.email` 的机器上（包括 CI）失败：runner 的身份提示（R12041）取决于本机的 git 配置。测试最后一轮改用固定的 noreply 地址。
 - 去掉 0.7.0 对 `test_commit_loaded_by_content_when_rebased` 的修复：上游在 `tests/conftest.py` 里给所有测试设置了 git 身份（R12080）。
+- VS Code 扩展：页面词典补上上游新增的文字：卡片根因的五个字段和“不是修复”（R12159），重启等待的“无法判断”状态（R12137），Daemon 卡片摘要里下一轮合并的新写法。
+- `tools/upstream_sync/` 改为跟随公开仓库：配置新增 `upstream_branch`（默认 `main`），`sync.example.json` 的 `upstream` 改为 `https://github.com/ftttank/brickyard.git`。
+
+## 0.7.1
+
+- 新增 `tools/upstream_sync/`（只在 `vscode` 分支）：自动同步上游。`sync.py run` 发现上游 `master` 有新提交时，在单独的克隆里用 `claude -p` 按 `procedure.md` 合并到 `standalone` 和 `vscode`，补 VS Code 扩展和页面词典，写 CHANGELOG 并提交；随后脚本自己检查（历史、版本号、提交标题、冲突标记、原生对话框、页面词典、完整测试），全部通过则推送 `main`、`standalone`、`vscode`，失败时不推送并弹出通知。`sync.py install` 注册每天运行的计划任务。`sync.py stop` 中途停止，下次 `run` 从停下的阶段继续（`claude -p` 接着原会话，检查和测试重新跑），`run --fresh` 放弃这次同步重新开始。pytest 卡住超过 20 分钟就结束整个进程树；失败或卡住的测试重跑一次，两次都失败则判为失败。
+- `tools/upstream_sync/i18n_missing.js` 列出控制台页面上还没有中文的文字；有意保留英文的写在 `i18n_skip.json` 里。
+- VS Code 扩展：`package.json` 的许可证改为 Apache-2.0，与打包进扩展的 `LICENSE` 一致（上游在 0.7.0 改了许可证）。
 
 ## 0.7.0
 
@@ -85,11 +117,27 @@
 - 控制台在 VS Code 标签页中“删除 worktree”的确认改用页面内对话框（上游新增的这段代码用了原生 `confirm()`）。
 - 文档、hook 提示和适配器说明里的扩展名从 AgentBoard 改为 Brickyard，命令名改为“Brickyard: Start Successor Session”“Brickyard: Set Up Workspace”。
 - 修复：上游新增的测试 `test_commit_loaded_by_content_when_rebased` 在没有全局 git 身份的机器上失败（提交时缺 `user.name`），现在由测试自己设置。
+- VS Code 扩展：页面词典补上上游新增的文字：Daemon 卡片的摘要行、合并队列和关机提示，会话栏的步骤用时，成员 runner 卡片，共享看板的加入提示和“我的/全部”切换，删除 worktree 的确认。
+- VS Code 扩展：上游删除了控制台的 Open shared board 按钮，共享看板改用命令“Brickyard: 打开共享看板”打开；控制台家族列表里的“<家族> · shared”也能看，显示的是本机版本的页面。
+
+## 0.6.1
+
+- VS Code 扩展：VS Code 启动后即激活，自动更新按时检查。此前只在打开 Brickyard 侧栏或运行它的命令时激活。
+
+## 0.6.0
+
+- VS Code 扩展：共享看板在 VS Code 的标签页里打开（控制台的 Open shared board 和命令“打开共享看板”），显示对方当前版本的页面；页面的确认框、输入框和提示框改用 VS Code 的对话框。“在浏览器中打开共享看板”仍可用浏览器打开。
+- VS Code 扩展：共享看板的新任务框和引用框可以选模型和思考强度。模型列表用本机的 Claude Code CLI 动态获取（不消耗额度），思考强度用滑块调整；选择随任务发给对方，并按任务号记在 `<家族>/_runtime/model_picks.json`。新增 `adapters/claude_code/agent_pick.py`：作为 runner 的 agent 命令时，按任务号加上 `--model` 和 `--effort`。
+- VS Code 扩展：控制台和共享看板的标签页标题栏有刷新按钮（“重新加载页面”）。
+- VS Code 扩展：控制台和共享看板的页面可以显示中文。页面右上角的“中/EN”按钮一键切换，两个标签页一起切换，选择会记住；没选过时跟随 VS Code 的显示语言。任务标题、正文、消息和代码保持原样，词典里没有的文字显示英文。控制台标签页因此也经由本机的转发服务器打开，页面地址变了，之前在标签页里没发出的新任务草稿不会带过来。
+- VS Code 扩展：修正侧边栏工作线一行的“{0} ready”，现在显示就绪和已领取的任务数。
+- VS Code 扩展：自动更新。启动一分钟后和之后每小时，从 `brickyard.repoPath` 的仓库快进拉取，版本更新时构建并安装新的扩展，然后提示重新加载窗口；控制台代码变了就重启控制台。也可以运行“更新 Brickyard”，或用 `vscode://file-not-found-l.brickyard-vscode/update?reload=1` 触发。新设置 `brickyard.autoUpdate`、`brickyard.npmCache`。
 
 ## 0.5.0
 
 - 删除基准测试 `tests/bench`（上游在 R4632 删除的模拟器和评分脚本）、`tests/test_sim.py`，以及只为基准测试服务的测量脚本（`calibrate_transcripts.py`、`calibrate_v0.py`、`provenance.py`、`report_tier2.py`）。`tests/test_llm.py` 换回上游的版本。
 - 修复：Python 3.11 上，`test_restart_a_real_console` 在日志文件尚未释放时也会重试删除临时目录，不再偶尔失败。
+- VS Code 扩展：改名为 Brickyard，扩展 ID 改为 `file-not-found-l.brickyard-vscode`，命令、视图和设置都改用 `brickyard.*`。只在旧名字 `agentboard.*` 下设过的设置仍然有效。装过 AgentBoard 的，先卸载它再装 Brickyard。
 
 ## 0.4.0
 
@@ -101,7 +149,8 @@
 - 保留：`tests/bench`（上游删除的模拟器和基准测试）、`tests/metrics`、`--detach`、`/api/start` 的 `resume`。基准测试也把 `change` 改成了 `changed`。
 - 不再包含上游的知识库 `.brickyard/`（上游的公开镜像里也没有）。
 - 修复：`session_resolve.py` 调用 planning-with-files 的脚本时不再弹出控制台窗口（上游新增的测试要求每个子进程都隐藏窗口）。
-- VS Code 扩展：用 `python -m brickyard.ui` 启动控制台，用 `rotation_hook.py` 生成后继会话的第一条消息；“设置工作区”写入 `rotation_hook.py --hook`，并把 0.3.x 写入的 `handoff_hook.py --hook` 换成它。
+- VS Code 扩展：用 `python -m brickyard.ui` 启动控制台，用 `rotation_hook.py` 生成后继会话的第一条消息；“设置工作区”写入 `rotation_hook.py --hook`，并把 0.3.x 写入的 `handoff_hook.py --hook` 换成它；这条旧 hook 在 `.claude/settings.json` 或 `~/.claude/settings.json` 里时，只提示你删除。
+- VS Code 扩展：上游把还没分配工作线的任务从 Waiting 移进了任务的“待处理”组（R9064）。任务视图里也能分配或取消它们；待处理视图和状态栏的数量仍然包括它们。
 - VS Code 扩展：只接受改名后的仓库（含 `src/brickyard/board.py`）；`agentboard.repoPath` 指向改名前的旧版本时，提示先更新仓库。
 - VS Code 扩展：会话视图中守护进程的“上次 tick”改由 `last_tick` 计算（上游的状态里不再有 `age`）。
 
