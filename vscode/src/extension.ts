@@ -211,8 +211,10 @@ export function activate(ctx: vscode.ExtensionContext) {
           sharedPanel = undefined;
           closeShared();
         });
+        p.onDidChangeViewState(() => sharedServer?.setVisible(p.visible));
         sharedPanel = p;
       }
+      sharedServer.setVisible(true);
       sharedPanel.title = t('Shared board · {0}', board.family ?? new URL(board.url).hostname);
       sharedPanel.webview.html = consoleHtml(src, origin);
       sharedPanel.reveal();
@@ -258,8 +260,10 @@ export function activate(ctx: vscode.ExtensionContext) {
           panel = undefined;
           closeConsoleServer();
         });
+        p.onDidChangeViewState(() => consoleServer?.setVisible(p.visible));
         panel = p;
       }
+      consoleServer.setVisible(true);
       panel.title = `Brickyard · ${c.family?.name ?? ''}`;
       panel.webview.html = consoleHtml(src, origin);
       panel.reveal();
@@ -398,12 +402,9 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (uri.path === '/update') void runUpdate(true, new URLSearchParams(uri.query).get('reload') === '1');
     },
   }));
-  const autoUpdate = () => {
-    if (c.cfg.get<boolean>('autoUpdate', true)) void runUpdate(false);
-  };
-  const firstCheck = setTimeout(autoUpdate, 60 * 1000);
-  const hourly = setInterval(autoUpdate, 60 * 60 * 1000);
-  ctx.subscriptions.push({ dispose: () => { clearTimeout(firstCheck); clearInterval(hourly); } });
+  const schedule = () => update.scheduleUpdates(c.cfg.get<boolean>('autoUpdate', false), () => void runUpdate(false));
+  let stopUpdates = schedule();
+  ctx.subscriptions.push({ dispose: () => stopUpdates() });
 
   reg('brickyard.selectFamily', async () => {
     const pick = await vscode.window.showQuickPick(
@@ -912,6 +913,10 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.workspace.onDidChangeConfiguration((e) => {
       // a value set only under the name before 0.5.0 (agentboard.*) still counts
       if (e.affectsConfiguration('brickyard.familyDir') || e.affectsConfiguration('agentboard.familyDir')) void c.discover();
+      if (e.affectsConfiguration('brickyard.autoUpdate') || e.affectsConfiguration('agentboard.autoUpdate')) {
+        stopUpdates();
+        stopUpdates = schedule();
+      }
     }),
   );
   void (async () => {

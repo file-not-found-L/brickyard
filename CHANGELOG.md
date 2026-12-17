@@ -4,6 +4,8 @@
 
 ## 0.8.7
 
+- VS Code 扩展：默认手动更新。控制台或共享看板标签页隐藏时，代理会断开该标签页的事件流，停止转发状态查询，保留页面和输入草稿。
+
 - 独立版和中文 VS Code 版迁至 [file-not-found-L/brickyard](https://github.com/file-not-found-L/brickyard)，分别使用 `standalone` 与 `vscode` 分支。`main` 保持与公开上游一致。
 
 - 同步上游 `main`（`66922a1`，比 `72a9c07` 多 256 个提交）。

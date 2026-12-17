@@ -59,7 +59,7 @@
         },
         "brickyard.autoUpdate": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "markdownDescription": "%config.autoUpdate%"
         },
         "brickyard.npmCache": {

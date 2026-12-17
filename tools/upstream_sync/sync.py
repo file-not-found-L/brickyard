@@ -10,7 +10,7 @@ A run: fetch upstream's branch (config `upstream_branch`, default main) into a s
 `claude -p` follows procedure.md in that clone: merge into `standalone`, then into `vscode`, port the VS Code
 extension, translate new page text, tests, CHANGELOG, one commit per branch. This script then checks the result on
 its own (history, versions, commit titles, conflict markers, native dialogs, page dictionary, the full test
-suites) and pushes `main` = upstream, `standalone` and `vscode` in one atomic push. The extension's auto-update
+suites) and pushes `main` = upstream, `standalone` and `vscode` in one atomic push. If enabled, the extension's auto-update
 picks the new `vscode` up. A failed run pushes nothing; the same upstream commit is not tried again until
 upstream moves on (or --force). Every run ends with a Windows notification and a line in sync.log.
 

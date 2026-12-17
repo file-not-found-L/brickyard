@@ -18,7 +18,7 @@ cd brickyard
 python -m pip install -e .
 ```
 
-把 `brickyard.repoPath` 设为上面克隆的仓库目录，重新加载 VS Code 窗口。已使用旧仓库的用户可另建目录，保留原有看板和项目文件。只想手动更新时，请将 `brickyard.autoUpdate` 设为 `false`。
+把 `brickyard.repoPath` 设为上面克隆的仓库目录，重新加载 VS Code 窗口。已使用旧仓库的用户可另建目录，保留原有看板和项目文件。默认手动更新。需要自动拉取时，可将 `brickyard.autoUpdate` 设为 `true`。
 
 ## 组成
 

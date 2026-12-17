@@ -94,7 +94,18 @@ export interface BoardOptions {
 
 export class SharedBoardServer {
   private server?: http.Server;
+  private visible = true;
+  private streams = new Set<http.ServerResponse>();
   port = 0;
+
+  /** Retain the iframe and its drafts, but cut event subscriptions while the tab is hidden. */
+  setVisible(visible: boolean) {
+    this.visible = visible;
+    if (!visible) {
+      for (const stream of this.streams) stream.destroy();
+      this.streams.clear();
+    }
+  }
 
   /** `target`: the host's address (or this machine's console). */
   constructor(readonly target: string, readonly opts: BoardOptions = {}) {}
@@ -224,6 +235,9 @@ export class SharedBoardServer {
     const mod = t.protocol === 'https:' ? https : http;
     const route = new URL(req.url ?? '/', 'http://local').pathname;
     const stream = route === STREAM_PATH;
+    if (!this.visible && (stream || (req.method === 'GET' && route === '/api/state'))) {
+      return this.reply(res, 503, 'board tab hidden');
+    }
     const headers: http.OutgoingHttpHeaders = { ...passHeaders(req.headers), host: t.host };
     if (route === '/api/local_token') {
       // R16741: check the browser's origin against this proxy before translating
@@ -245,6 +259,10 @@ export class SharedBoardServer {
       if (stream) res.flushHeaders();
       r.pipe(res);
     });
+    if (stream) {
+      this.streams.add(res);
+      res.once('close', () => this.streams.delete(res));
+    }
     res.once('close', () => { if (!res.writableEnded) up.destroy(); });
     up.on('timeout', () => up.destroy(new Error('no answer in time')));
     up.on('error', (e) => this.fail(res, e.message));

@@ -26,9 +26,9 @@ code --install-extension brickyard-vscode-<版本>.vsix
 
 ### 更新
 
-扩展从 `brickyard.repoPath` 指向的仓库更新自己。VS Code 启动一分钟后检查一次，之后每小时一次（`brickyard.autoUpdate`）：仓库当前分支跟踪的远端分支有新提交时，先快进拉取；`vscode/package.json` 的版本比正在运行的扩展新时，构建并安装新的 .vsix（依赖有变化或还没有 `node_modules` 时先运行 `npm ci`），然后提示重新加载窗口；控制台代码（`src/brickyard/`）有变化时，重启正在运行的控制台。仓库有未提交的修改，或有远端分支没有的提交时，不拉取，只写日志。
+扩展从 `brickyard.repoPath` 指向的仓库更新自己。默认只在手动运行更新命令时检查。开启 `brickyard.autoUpdate` 后，扩展在启动或启用一分钟后检查一次，之后每小时检查一次。关闭设置时立即取消后续定时检查。仓库当前分支跟踪的远端分支有新提交时，先快进拉取；`vscode/package.json` 的版本比正在运行的扩展新时，构建并安装新的 .vsix（依赖有变化或还没有 `node_modules` 时先运行 `npm ci`），然后提示重新加载窗口；控制台代码（`src/brickyard/`）有变化时，重启正在运行的控制台。仓库有未提交的修改，或有远端分支没有的提交时，不拉取，只写日志。
 
-也可以手动运行“Brickyard: 更新 Brickyard”（会话视图标题栏的“…”菜单中），或在命令行触发：
+手动更新可运行“Brickyard: 更新 Brickyard”（会话视图标题栏的“…”菜单中），或在命令行触发：
 
 ```
 code --open-url "vscode://file-not-found-l.brickyard-vscode/update?reload=1"
@@ -148,7 +148,7 @@ Claude 桌面版的交接靠 `start_session` / `detach_session` 两个工具，V
 | `brickyard.familyDir` | 空 | 指定家族目录，可用 `${workspaceFolder}`；为空时自动查找 |
 | `brickyard.consolePort` | 0 | 扩展启动控制台时的端口，0 为自动选择 |
 | `brickyard.autoStartConsole` | 关闭 | 打开带看板的工作区时自动启动控制台 |
-| `brickyard.autoUpdate` | 开启 | 启动一分钟后和之后每小时，从仓库拉取新提交并安装新版本（见“更新”） |
+| `brickyard.autoUpdate` | 关闭 | 启动一分钟后和之后每小时，从仓库拉取新提交并安装新版本（见“更新”） |
 | `brickyard.npmCache` | 空 | 更新时构建扩展用的 npm 缓存目录；为空时用 npm 自己的设置 |
 
 ## 已知限制

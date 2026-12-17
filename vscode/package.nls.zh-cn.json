@@ -5,7 +5,7 @@
   "config.familyDir": "要显示的家族文件夹，例如 `${workspaceFolder}/.planning/myproject`。留空时使用工作区中第一个带看板的 `.planning/<family>`。",
   "config.consolePort": "本扩展启动控制台时使用的端口。0 表示自动选择空闲端口。",
   "config.autoStartConsole": "打开带看板的工作区时自动启动控制台。关闭时请用“打开控制台”启动。",
-  "config.autoUpdate": "VS Code 启动一分钟后检查一次 Brickyard 仓库（`brickyard.repoPath`）有没有新提交，之后每小时一次：有就拉取，版本更新时构建并安装扩展（然后提示重新加载窗口），控制台代码变了就重启控制台。关闭后请手动运行“更新 Brickyard”。",
+  "config.autoUpdate": "默认关闭。启用后，VS Code 启动一分钟后检查一次 Brickyard 仓库（`brickyard.repoPath`）有没有新提交，之后每小时一次：有就拉取，版本更新时构建并安装扩展（然后提示重新加载窗口），控制台代码变了就重启控制台。关闭后请手动运行“更新 Brickyard”。",
   "config.npmCache": "更新时构建扩展所用的 npm 缓存文件夹。留空则使用 npm 自己的设置。",
   "cmd.openConsole": "打开控制台",
   "cmd.openConsoleExternal": "在浏览器中打开控制台",

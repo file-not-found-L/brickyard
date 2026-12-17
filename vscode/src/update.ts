@@ -14,6 +14,14 @@ const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 
 export class UpdateError extends Error {}
 
+/** A disabled checkout must have no scheduled Git work. Reconfigure on settings changes. */
+export function scheduleUpdates(enabled: boolean, check: () => void): () => void {
+  if (!enabled) return () => {};
+  const first = setTimeout(check, 60_000);
+  const hourly = setInterval(check, 3_600_000);
+  return () => { clearTimeout(first); clearInterval(hourly); };
+}
+
 export interface Status {
   branch: string;
   upstream: string;

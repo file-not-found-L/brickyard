@@ -810,6 +810,43 @@ test('shared board server: state, posts and the change stream pass through; the 
   }
 });
 
+test('hidden board tabs disconnect active streams and never forward retries until visible', { timeout: 8000 }, async () => {
+  const seen = [];
+  let closed;
+  const disconnected = new Promise((resolve) => { closed = resolve; });
+  const host = http.createServer((req, res) => {
+    seen.push(req.url);
+    res.once('close', closed);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.write('data: {"hello":1}\n\n');
+  });
+  const server = new shared.SharedBoardServer(`http://127.0.0.1:${await listen(host)}`);
+  const route = '/api/events?family=test';
+  try {
+    const port = await server.start();
+    const connect = () => new Promise((resolve, reject) => {
+      http.get(`http://127.0.0.1:${port}${route}`, (r) => {
+        r.on('error', (e) => { if (e.code !== 'ECONNRESET') reject(e); });
+        r.once('data', (chunk) => resolve(chunk.toString()));
+      }).on('error', reject);
+    });
+    assert.match(await connect(), /hello/);
+    server.setVisible(false);
+    await disconnected;
+    for (const path of [route, '/api/state?family=test']) {
+      assert.strictEqual((await httpReq(port, 'GET', path)).status, 503);
+    }
+    assert.deepStrictEqual(seen, [route]);
+    server.setVisible(true);
+    assert.match(await connect(), /hello/);
+    assert.deepStrictEqual(seen, [route, route]);
+  } finally {
+    server.close();
+    host.closeAllConnections();
+    host.close();
+  }
+});
+
 test('shared board server: the next start asks for the same port and gets it when it is free', async () => {
   const host = http.createServer((req, res) => res.end('x'));
   const target = `http://127.0.0.1:${await listen(host)}`;
@@ -834,6 +871,30 @@ test('shared board server: the next start asks for the same port and gets it whe
     busy.close();
     host.close();
   }
+});
+
+test('Git updates are opt-in and disabling them cancels both timers', (t) => {
+  const cfg = require(path.join(EXT, 'package.json')).contributes.configuration.properties;
+  assert.strictEqual(cfg['brickyard.autoUpdate'].default, false);
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let checks = 0;
+  const check = () => { checks++; };
+  const off = update.scheduleUpdates(false, check);
+  t.mock.timers.tick(7_200_000);
+  assert.strictEqual(checks, 0);
+  off();
+  const stopEarly = update.scheduleUpdates(true, check);
+  stopEarly();
+  t.mock.timers.tick(60_000);
+  assert.strictEqual(checks, 0);
+  const stop = update.scheduleUpdates(true, check);
+  t.mock.timers.tick(60_000);
+  assert.strictEqual(checks, 1);
+  t.mock.timers.tick(3_540_000);
+  assert.strictEqual(checks, 2);
+  stop();
+  t.mock.timers.tick(7_200_000);
+  assert.strictEqual(checks, 2);
 });
 
 test('update: versions, dependency lists, console code, installed versions, the lock', () => {
