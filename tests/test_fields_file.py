@@ -378,6 +378,29 @@ class FieldsFileTests(unittest.TestCase):
         self.assertEqual(body_repeats_problem('c', '- 能在一页里看完并申请\n- 不能多开一个页面', lst), '')
         self.assertIn('to-do items again', body_repeats_problem('c', '- 把 a|b 两栏合并\n- 左上角加按钮，点了出申请', lst))
 
+    def test_unauthorized_card_proposes_a_change_only_with_its_cause(self):
+        """R17955: a plain card the user did not authorize (no Plan) proposes a change as a checklist: a to-do with no
+        cause, or half of one, is refused; an answer that proposes nothing needs no list."""
+        b = Board(self.dir)
+        rid, ask = (b.post('request', 'scripts', 'user', 'why?', instance='ui', modify=False)['id'] for _ in 'ab')
+        for i in (rid, ask):
+            self.assertEqual(ab(self.dir, 'scripts', 's1', 'claim', i)[0], 0)
+        d = good()
+        for cause, want in ((None, 'checklist[0].cause is missing'), ({'wrong': 'x'}, 'missing: first, lost, delete, repro')):
+            d['checklist'][0].pop('cause', None)
+            if cause:
+                d['checklist'][0]['cause'] = cause
+            rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file', self.file(d))
+            self.assertNotEqual(rc, 0)
+            self.assertIn(want, out)
+        self.assertEqual(b.fold()[rid]['state'], 'claimed')
+        d['checklist'][0]['cause'] = {k: 'v' for k in ('wrong', 'first', 'lost', 'delete', 'repro')}
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file', self.file(d))
+        self.assertEqual(rc, 0, out)
+        del d['checklist'], d['dropped']
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', ask, '--fields-file', self.file(d))
+        self.assertEqual(rc, 0, out)
+
     def test_plan_card_needs_the_checklist_key(self):
         rid = self.card()
         d = good()

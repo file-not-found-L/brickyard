@@ -56,14 +56,19 @@ def clean(cause, names=True):
 # records the plan's cause with that output. Not failing: the plan's premise is gone, so the card does not
 # follow it: it finds the cause again and records its own five fields with `--not-reproduced "<what the repro
 # shows now>"`. A plan item that is not a fix gives no repro to run: the card states --not-a-fix itself.
+# R17955: the same for the authorized card itself, when it does a to-do of the list it Quotes (own_todo).
 def plan_lists(it, items, iid):
     """-> the checklists (nearest first) that hold item `iid`, for card `it` posted from a plan: those of its
-    parent's Quote chain (the authorized round that split the list, then the rounds it quotes), then of the card
-    the id names. Each as (the list's items, the item, the member who wrote that list or None: R16637)."""
+    parent's Quote chain (the authorized round that split the list, then the rounds it quotes), then of its own
+    when it carries out the plan it Quotes, then of the card the id names. Each as (the list's items, the item, the
+    member who wrote that list or None: R16637)."""
     from .membertext import authored_rounds
-    from .thread_context import rounds
+    from .thread_context import makes_plan, rounds
     p = items.get(it.get('parent')) if it.get('parent') else None
-    cands = ([p] + [o for o, how in rounds(p, items) if how == 'ref']) if p else []
+    cands = []
+    own = it.get('id') and makes_plan(it, rounds(it, items, limit=1))      # no id: Board.post is still posting it
+    for x in (p, it if own else None):
+        cands += ([x] + [o for o, how in rounds(x, items) if how == 'ref']) if x else []
     named = items.get(iid.rsplit('-', 1)[0])
     if named is not None:
         cands.append(named)
@@ -113,15 +118,30 @@ def planned_files(it, items):
     return list(dict.fromkeys(out)) if asked else None
 
 
+def own_todo(it, items):
+    """R17955: -> the id of the to-do the authorized card `it` does itself: the one to-do of the list it carries out
+    (thread_context.carried_list) that no card under it was posted for. None when several are left (which one is its
+    own cannot be told yet), none is, or its to-dos went to plan cards of their own (split_into / split_part)."""
+    from .board_text import asked_items, in_frame
+    from .thread_context import carried_list, rounds, split_into, split_part
+    todos = [c['id'] for c in carried_list(it, items) if not in_frame(c)]
+    if not todos or split_part(it, rounds(it, items, limit=1)) or split_into(it, items):
+        return None
+    posted = {a['id'] for o in items.values() if o.get('parent') == it['id'] and o.get('state') != 'cancelled'
+              for a in asked_items(o)}
+    left = [i for i in todos if i not in posted]
+    return left[0] if len(left) == 1 else None
+
+
 def planned_cause(it, items):
-    """-> (item id, cause) of the checklist item card `it` was posted for (board_text.asked_item), as the
-    nearest list that has it holds it: its parent's Quote chain (the authorized round that split the list, then
-    the rounds it quotes), then the card the id names; (None, None) when the item or its cause is not found."""
+    """-> (item id, cause) of the checklist item card `it` was posted for (board_text.asked_item), else of the one it
+    does itself (own_todo), as the nearest list that has it holds it (plan_lists); (None, None) when the item or its
+    cause is not found."""
     from .board_text import asked_item
     ask = asked_item(it)
-    if not ask:
+    iid = ask['id'] if ask else own_todo(it, items)
+    if not iid:
         return None, None
-    iid = ask['id']
     for _, c, _member in plan_lists(it, items, iid):
         if isinstance(c.get('cause'), dict):
             try:
@@ -136,9 +156,11 @@ def planned_by(it, items, iid):
     return next((m for _, c, m in plan_lists(it, items, iid) if isinstance(c.get('cause'), dict)), None)
 
 
-def settle(cause, plan=None, planned=None):
+def settle(cause, plan=None, planned=None, named=True):
     """-> the cause to store for `ab cause` (`cause`: its options, `--confirm` / `--not-reproduced` among them)
-    given the card's planned cause (`plan` item id, `planned` from planned_cause). Raises ValueError."""
+    given the card's planned cause (`plan` item id, `planned` from planned_cause). `named`: the card's own text names
+    that item; not so (own_todo worked it out, R17955), the user's words may ask for something else that fixes
+    nothing, so `not_a_fix` stands. Raises ValueError."""
     c = {k: ' '.join(str(v or '').split()) for k, v in (cause or {}).items()}
     conf, nr = c.pop('confirm', ''), c.pop('not_reproduced', '')
     fix_plan = bool(planned) and not planned.get(NOT_FIX)
@@ -155,7 +177,7 @@ def settle(cause, plan=None, planned=None):
         if out.get(NOT_FIX):
             raise ValueError(TEXT('settle.not-reproduced-not-a-fix'))
         return dict(out, plan=plan, not_reproduced=nr)
-    if fix_plan:
+    if fix_plan and (named or not out.get(NOT_FIX)):
         raise ValueError(TEXT('settle.run-the-repro', plan=plan))
     return out
 

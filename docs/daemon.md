@@ -269,9 +269,10 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   now) or `ab cause <id> --not-a-fix "<why>"`. It is a note on the card in those words, so the console shows it
   with its time next to the result and commits; the folded item keeps it as `cause` (`brickyard/causegate.py`).
   A parked card (waiting), no card held, writes outside code and shell writes are not gated; it fails open.
-  R12148-3: every to-do of a Plan card's checklist carries a `cause` in the same form (refused without one). A card
+  R12148-3: every to-do of a checklist (a Plan card's, or an unauthorized card's that proposes a change, R17955) carries a `cause` in the same form (refused without one). A card
   posted for that item (its body starts `R<plan>-<n> | …`) inherits it (`causegate.planned_cause`: its parent's
-  Quote chain, then the card the id names); the brief and the gate show it. A fix cause is not taken on trust: the
+  Quote chain, then the card the id names); so does the authorized card that Quotes the list, for the one to-do no card
+  under it was posted for (`causegate.own_todo`). The brief and the gate show it. A fix cause is not taken on trust: the
   card runs its repro first, then `ab cause <id> --confirm "<failing output now>"`; a repro that no longer fails
   means the plan's premise is gone: the card finds the cause again and records it with the five fields plus
   `--not-reproduced "<what it shows now>"` (re-typing the plan's cause or --not-a-fix is refused).

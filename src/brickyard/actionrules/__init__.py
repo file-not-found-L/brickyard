@@ -192,7 +192,7 @@ FACTS = {
     'grant': '(ask) that question can authorize changes (the user ticks Allow changes with the answer): the card '
              'it is asked for is not a Plan (R7652)',
     'grant-unmarked': '(ask) that question was posted without `--needs-changes` by a worker whose cards may not '
-                      'change code yet (R14079)',
+                      'change code yet: a change is proposed as a checklist (R17955)',
     'discuss': '(ask) the post is a question card asked for a Plan card (R7652): a Plan card asks in its result '
                'instead (R12670-3), so `question` is not set for it',
     'unanswered': '(ask) the post is a task that names questions of this workload the user has not answered, '
@@ -649,7 +649,9 @@ def pointer(family=None):
 
 
 def main(argv=None):
-    """`ab rules [<topic> ...] [--plan-dir DIR]`: print the rules of the topics (no topic: the list)."""
+    """`ab rules [<topic> ...] [--plan-dir DIR]`: print the rules of the topics (no topic: the list). R17955:
+    `checklist` is no topic but prints the form of that result field (and `dropped`), for a card whose brief does not
+    list it: only a Plan card's does, the form is long and most cards propose nothing."""
     import argparse
     p = argparse.ArgumentParser(prog='ab rules', description=TEXT('main.what'))
     family = family_dir_of()     # R3438: the family's own skills (<family dir>/skills/) are topics here too
@@ -657,7 +659,7 @@ def main(argv=None):
     p.add_argument('topic', nargs='*', help=' | '.join(topics))
     p.add_argument('--plan-dir', dest='plan_dir', help=TEXT('main.plan-dir'))
     a = p.parse_args(argv)
-    bad = [t for t in a.topic if t not in topics]
+    bad = [t for t in a.topic if t not in topics and t != 'checklist']
     if bad:
         print(TEXT('main.no-topic', bad=", ".join(bad), topics=", ".join(topics)), file=sys.stderr)
         return 2
@@ -670,6 +672,8 @@ def main(argv=None):
     plan = plan.replace('\\', '/').rstrip('/') if plan else None
 
     def one(t):     # R2047/R3438: a family's own topic prints with its scope said first
+        if t not in topics:
+            return '\n'.join(field_text(f, {'ab': 'ab'}) for f in ('checklist', 'dropped'))
         note = '' if rs[t]['families'] is None else \
             TEXT('main.scope-note', topic=t, scope=scope(t, family), src=rs[t]["src"]).replace('\\', '/')
         return note + text(t, plan, os.environ.get('AB_PLAN_LINT') or None, family)

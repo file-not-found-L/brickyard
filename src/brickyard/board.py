@@ -138,7 +138,7 @@ from .board_text import (  # noqa: F401
     parse_checklist, qualify_ids, split_family_id,
     RESULT_FIELDS, basis_text, checklist_text, event_fields, event_text, fields_text, legacy_fields, make_fields,
     item_rounds, recheck_set,
-    answer_left_in_note, answer_taken, compose_result, delete_words, full_answer, direct_why, followups, has_recheck_line, host_tasks,
+    answer_left_in_note, answer_taken, asked_item, compose_result, delete_words, full_answer, direct_why, followups, has_recheck_line, host_tasks,
     is_question, is_user_task, knowledge_missing, late_user_notes, links, note_refs, question_owner, walk_links, round_questions, round_unanswered, subtree)
 from .board_waits import (  # noqa: F401
     WaitFacts, _Already, _children_only, awaiting_merge, merge_tracked, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
@@ -1226,7 +1226,7 @@ class Board:
         items = self.fold()
         plan, planned = planned_cause(items[item_id], items) if item_id in items else (None, None)
         try:
-            c = settle(cause, plan, planned)
+            c = settle(cause, plan, planned, named=bool(planned and asked_item(items[item_id])))
         except ValueError as e:
             raise BoardError(TEXT('cause.refused', why=e)) from None
 

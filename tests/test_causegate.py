@@ -168,6 +168,48 @@ class CauseGate(unittest.TestCase):
         self.assertIn('不照原计划改', it['notes'][-1]['text'])
         self.assertIn('did not reproduce', '\n'.join(item_lines(it)))
 
+    def test_authorized_card_takes_over_the_cause_of_the_todo_it_does_itself(self):
+        """R17955: an unauthorized card (not a Plan) proposes a change as a checklist; the card that Quotes it with
+        Allow changes does the one to-do left itself, with its cause, the repro run first."""
+        from brickyard.board_text import make_fields
+        p = self.b.post('request', 'w', 'user', 'why?', 'why does it fail?', modify=False)['id']
+        self.b.claim(p, 'w', 'asker')
+        f = make_fields('because', 'why', 'b', '')
+        other = dict(FIX, wrong='the other judgment')
+        f['checklist'] = [{'id': f'{p}-1', 'kind': 'acceptance', 'what': 'x', 'decided': [f'x ({p})']},
+                          {'id': f'{p}-2', 'kind': 'todo', 'what': 'a', 'under': f'{p}-1', 'after': [], 'cause': FIX},
+                          {'id': f'{p}-3', 'kind': 'todo', 'what': 'b', 'under': f'{p}-1', 'after': [], 'cause': other}]
+        self.b.done(p, 'asker', 'because', extra={'fields': f})
+        a = self.b.post('request', 'w', 'user', 'go', 'Authorized.', refs=[p], modify=True)['id']
+        self.b.claim(a, 'w', INST)
+
+        def planned(i):
+            items = self.b.fold()
+            return causegate.planned_cause(items[i], items)
+        self.assertEqual(planned(a), (None, None))        # two left: which one it does itself cannot be told
+        c = self.b.post('request', 'w', 'w', f'{p}-3 b', f'{p}-3 | b', parent=a, modify=True)['id']
+        self.assertEqual(planned(c), (f'{p}-3', other))
+        self.assertEqual(planned(a), (f'{p}-2', FIX))
+        self.assertIn(FIX['wrong'], self.reason(self.edit(self.code())))
+        with self.assertRaises(BoardError) as e:          # not re-typed: the repro is run first
+            self.b.record_cause(a, FIX, 'w', INST)
+        self.assertIn('run its repro first', str(e.exception))
+        self.b.record_cause(a, {'confirm': '1 failed: test_x'}, 'w', INST)
+        self.assertEqual(self.b.fold()[a]['cause']['plan'], f'{p}-2')
+        self.assertIsNone(self.reason(self.edit(self.code())))
+        # a card whose own words ask for something else is not held to the list's cause when it fixes nothing
+        z = self.b.post('request', 'w', 'user', 'only rename it', 'only rename it', refs=[p], modify=True)['id']
+        self.b.claim(z, 'w', 'other')
+        self.b.post('request', 'w', 'w', f'{p}-3 b', f'{p}-3 | b', parent=z, modify=True)
+        self.assertEqual(planned(z), (f'{p}-2', FIX))
+        self.b.record_cause(z, {'not_a_fix': 'a rename the user asked for'}, 'w', 'other')
+        # a later round that Quotes the authorized one carries no to-do of the list out again
+        self.b.claim(c, 'w', 'maker')
+        self.b.done(c, 'maker', 'done')
+        self.b.done(a, INST, 'done')
+        n = self.b.post('request', 'w', 'user', 'more', 'more', refs=[a], modify=True)['id']
+        self.assertEqual(planned(n), (None, None))
+
     def test_a_not_a_fix_plan_item_is_only_named(self):
         iid, c = self.plan_child({'not_a_fix': 'a new button'})
         why = self.reason(self.edit(self.code()))

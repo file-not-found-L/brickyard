@@ -773,6 +773,10 @@ class RulesCommandAndBrief(unittest.TestCase):
         self.assertEqual(ar.RULES['root-cause']['triggers'],
                          [('PreToolUse', ('Edit', 'Write', 'MultiEdit'), 'path', 'outside-plan')])
         self.assertIn('fails now', self.run_cli('rules', 'root-cause')[1])
+        # R17955: the form of a result's checklist, for a card whose brief does not list that field
+        out = self.run_cli('rules', 'checklist')[1]
+        self.assertIn('"not_a_fix": why', out)
+        self.assertIn('`"dropped"`', out)
         self.assertNotIn('No patches', ar.RULES['commit']['body'])
         # R1252: the knowledge writing rules are a topic too; `ab plan knowledge rules` prints the same text
         from brickyard import knowledge as kn

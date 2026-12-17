@@ -303,7 +303,7 @@ set: the click authorizes it, R3556); while one is open it posts no second. `POS
     checklist has acceptance or limits: `{id, state, evidence}` for each, `state` met / unmet / unverified; the board
     adds its kind and words; `thread_context.acceptance_problem` refuses to close the card while one is missing or
     `unmet` or one of the plan's cards still runs; drawn open under the explain), `basis` (1-6 `{fact, from, overturns?}`: each fact with where it came
-    from; there is no separate sources field), `checklist` (a Plan card: a tree, kept as a flat array, R16513: the user's
+    from; there is no separate sources field), `checklist` (a Plan card, or an unauthorized card that proposes a change, R17955: a tree, kept as a flat array, R16513: the user's
     `acceptance` and `limit` items, each with `decided` (the user's words and their card) or an `open` question, and
     `todo` items hung `under` one acceptance or `shared`, with `also`, `after`, `cause`; `result_schema._tree` checks
     the links, `thread_context.early_todos` refuses new to-dos while a question is open; a card posted for a to-do

@@ -292,7 +292,7 @@ def ask_dep_hint(items, new_id, to, wl, title, body, after):
         # R12670-3 (R12704): a Plan card asks in its result, not with a question card: that one gets only the
         # `discuss` line (cancel it), none of the lines on waiting for or authorizing with the answer
         question = asked and not it.get('discuss')
-        # R14079: an unauthorized asker's question that may mean code changes: say when to mark it --needs-changes
+        # R17955: an unauthorized asker proposes a change in its result's checklist, not with a question card: say so
         unmarked = (question and not it.get('needs_changes')
                     and _inherit_modify(items, it.get('poster'), it.get('parent')) is False)
         return actionrules.posted('ask', {'unblock': unblock, 'question': question,

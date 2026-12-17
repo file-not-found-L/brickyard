@@ -210,7 +210,7 @@ class HeadlessMustTests(unittest.TestCase):
         cause = b.index('`ab rules root-cause`', step)
         self.assertLess(cause, b.index('What you hand in is the `checklist`', step))
         self.assertIn('changing that text is a fix, never `not_a_fix`', b)
-        self.assertIn('copied from the four answers you wrote in `explain` before listing items', b)
+        self.assertIn('copied from the four answers you found before listing items', b)
         # R16030 (R16012, namo-physical-layer:R1760): a question back, or the instance granting it, triggers it too
         self.assertIn('The user says (even as a question) or you grant that an instance or the code did something '
                       'wrong', b)
@@ -297,12 +297,12 @@ class HeadlessMustTests(unittest.TestCase):
         # R3556 / R3578: `modify: no` = no worktree: answer or propose, never change
         b = self.item_brief('id: R1', 'modify: no (not authorized …)', answers=False)
         for want in (self.UNAUTH, 'change no code, process files, family skills',
-                     'answer it in `explain`, `ab done <id>`', 'write what you would change and how in `explain`', 'ticking Allow changes with the answer',
+                     'answer it in `explain`, `ab done <id>`', 'propose it only as a `checklist`', 'Allow changes ticked',   # R17955
                      self.NEEDS,
                      # R12642: a proposal is a change too, and the root-cause hook never fires without an edit
                      '`ab rules root-cause`'):
             self.assertIn(want, b)
-        for gone in (self.SELF_SORT, self.LIVE, 'intent', 'restart:daemon'):
+        for gone in (self.SELF_SORT, self.LIVE, 'intent', 'restart:daemon', 'what you would change and how in `explain`'):
             self.assertNotIn(gone, b)
         # a successor has no item lines: the daemon says it
         b = briefs.start_brief(self.FULL_POL, CMDS, [], 'fam', 'fam', '/b', self.plan, True, modify='no')

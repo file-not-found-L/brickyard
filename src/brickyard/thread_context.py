@@ -426,12 +426,10 @@ def files_text(f):
     return TEXT('checklist.files', rows='; '.join(rows)) if rows else ''
 
 
-def plan_frame(it, items, f=None):
-    """R16517: the acceptance and limits card `it` must meet before it closes, the limits first ([] when none): of the
-    plan it carries out (makes_plan), as the nearest list has them: the one it hands in now (`f`), the one it handed
-    in before it came back, else the latest on its Quote chain. An authorized round passed on the way carried that
-    list out already and checked it: not again here. A flat list (before R16513) has none: such a plan closes as
-    before."""
+def carried_list(it, items, f=None):
+    """-> the items of the checklist authorized card `it` carries out (makes_plan), [] when none: the one it hands in
+    now (`f`), the one it handed in before it came back, else the latest on its Quote chain. An authorized round
+    passed on the way carried that list out already and checked it: not again here."""
     rs = rounds(it, items)
     if not makes_plan(it, rs):
         return []
@@ -443,7 +441,13 @@ def plan_frame(it, items, f=None):
         if r:
             lst = r['checklist']
             break
-    return sorted((c for c in lst or () if in_frame(c)), key=lambda c: c['kind'] != 'limit')
+    return list(lst or ())
+
+
+def plan_frame(it, items, f=None):
+    """R16517: the acceptance and limits card `it` must meet before it closes, the limits first ([] when none): those of
+    carried_list. A flat list (before R16513) has none: such a plan closes as before."""
+    return sorted((c for c in carried_list(it, items, f) if in_frame(c)), key=lambda c: c['kind'] != 'limit')
 
 
 def checked_frame(frame, checks):
